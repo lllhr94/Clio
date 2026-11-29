@@ -1278,6 +1278,10 @@ final class TeamModel: ObservableObject {
             await self?.prepareToolImageResult(result, chat: key, epoch: epoch) ?? result
         }
         if Pref.temperature >= 0 { agent.temperature = Pref.temperature }
+        if Pref.topP >= 0 { agent.topP = Pref.topP }
+        if Pref.frequencyPenalty != 0 { agent.frequencyPenalty = Pref.frequencyPenalty }
+        if Pref.presencePenalty != 0 { agent.presencePenalty = Pref.presencePenalty }
+        agent.extraBody = ServiceExtras.extraBody(endpoint.id)
         if Pref.maxOutput > 0 { agent.outputLimit = Pref.maxOutput }
         agent.maxSteps = Pref.maxSteps
         let frozenCatalog = ModelsDev.currentSnapshot()
@@ -2327,6 +2331,10 @@ final class TeamModel: ObservableObject {
             }
         }
         if Pref.temperature >= 0 { agent.temperature = Pref.temperature }
+        if Pref.topP >= 0 { agent.topP = Pref.topP }
+        if Pref.frequencyPenalty != 0 { agent.frequencyPenalty = Pref.frequencyPenalty }
+        if Pref.presencePenalty != 0 { agent.presencePenalty = Pref.presencePenalty }
+        agent.extraBody = ServiceExtras.extraBody(found.endpoint.id)
         if Pref.maxOutput > 0 { agent.outputLimit = Pref.maxOutput }
         // Helper delegation never blindly forwards parent thinking onto another companion/model contract;
         // it runs under `.inheritDefault` compiled against the helper's own endpoint contract.

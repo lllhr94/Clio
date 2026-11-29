@@ -439,6 +439,10 @@ final class SubtaskManager: ObservableObject {
             }
         }
         if Pref.temperature >= 0 { agent.temperature = Pref.temperature }
+        if Pref.topP >= 0 { agent.topP = Pref.topP }
+        if Pref.frequencyPenalty != 0 { agent.frequencyPenalty = Pref.frequencyPenalty }
+        if Pref.presencePenalty != 0 { agent.presencePenalty = Pref.presencePenalty }
+        agent.extraBody = ServiceExtras.extraBody(found.endpoint.id)
         if Pref.maxOutput > 0 { agent.outputLimit = Pref.maxOutput }
         agent.thinking = .auto
         agent.contractKey = found.endpoint.contractKey(for: found.model)

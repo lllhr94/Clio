@@ -1048,30 +1048,15 @@ struct CarePage: View {
         probing = true
         Task {
             for endpoint in team.settings.endpoints {
-                probes[endpoint.id] = "在试…"
+                probes[endpoint.id] = "测速中…"
                 guard let model = endpoint.models.first, let key = await team.readAPIKey(for: endpoint), !key.isEmpty else {
                     probes[endpoint.id] = "没有模型或密钥"
                     continue
                 }
-                let started = Date()
-                do {
-                    var probe = Agent(provider: endpoint.provider(key: key), model: model, system: "只回答一个字。")
-                    probe.outputLimit = 16
-                    let agent = probe
-                    let answer = try await withThrowingTaskGroup(of: String.self) { group in
-                        group.addTask { try await agent.ask("回一个字：好") }
-                        group.addTask {
-                            try await Task.sleep(nanoseconds: 25_000_000_000)
-                            throw TeamError(message: "25 秒没回音")
-                        }
-                        let first = try await group.next()!
-                        group.cancelAll()
-                        return first
-                    }
-                    probes[endpoint.id] = "通了 · \(String(format: "%.1f", Date().timeIntervalSince(started))) 秒 · 「\(answer.prefix(8))」"
-                } catch {
-                    probes[endpoint.id] = "不通：\(error.localizedDescription.prefix(60))"
-                    Diag.note("试连 \(endpoint.name)：\(error.localizedDescription)")
+                let result = await EndpointProbe.run(endpoint: endpoint, model: model, apiKey: key)
+                probes[endpoint.id] = result.note
+                if !result.ok {
+                    Diag.note("试连 \(endpoint.name)：\(result.note)")
                 }
             }
             probing = false

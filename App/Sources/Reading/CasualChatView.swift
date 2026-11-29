@@ -745,6 +745,11 @@ final class CasualTrackController: ObservableObject {
         let provider = team.loggedAuxiliaryProvider(rawProvider, chat: TeamModel.key(bot: bot.id), system: systemPrompt)
         var agent = Agent(provider: provider, model: found.model, system: systemPrompt, tools: [])
         agent.thinking = .auto
+        if Pref.temperature >= 0 { agent.temperature = Pref.temperature }
+        if Pref.topP >= 0 { agent.topP = Pref.topP }
+        if Pref.frequencyPenalty != 0 { agent.frequencyPenalty = Pref.frequencyPenalty }
+        if Pref.presencePenalty != 0 { agent.presencePenalty = Pref.presencePenalty }
+        agent.extraBody = ServiceExtras.extraBody(found.endpoint.id)
         agent.customHeaders = found.endpoint.customNonSecretHeaders
 
         final class ReplyBuffer: @unchecked Sendable {

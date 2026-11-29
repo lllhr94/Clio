@@ -9,11 +9,11 @@ import Foundation
 enum Backup {
     private static let magic = Data("CLIO-BACKUP-1\n".utf8)
     private static let magicPrefix = Data("CLIO-BACKUP-".utf8)
-    private static let prefixes = ["look.", "chat.", "grant.", "mascot.", "always.allowed", "persona"]
+    private static let prefixes = ["look.", "chat.", "grant.", "mascot.", "always.allowed", "persona", "clio.endpoint.", "clio.models."]
     private static let folders = ["Team", "Portraits"]
     /// Settings a backup may bring back. Permissions (「以后都允许」, 应许) and the lock are not among them: a backup
     /// file from elsewhere must not be able to loosen them.
-    private static let restorable = ["look.", "chat.", "mascot.", "persona"]
+    private static let restorable = ["look.", "chat.", "mascot.", "persona", "clio.endpoint.", "clio.models."]
 
     static let maxBackupFileBytes = 512 * 1024 * 1024
     static let maxSkillSingleFileBytes = 8 * 1024 * 1024
@@ -995,6 +995,9 @@ enum Backup {
             TeamModel.discardCredentials(from: previousEndpoints, keeping: preparedEndpoints)
             if hasStagedSkills {
                 SkillShelf.invalidate()
+            }
+            Task { @MainActor in
+                PromptLibrary.shared.reload()
             }
         }
         if !lstatExists(old) {

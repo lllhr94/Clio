@@ -380,6 +380,9 @@ struct ServicePage: View {
             Kit.rule(inset: 0)
             ServiceHeaderEditor(endpointID: endpoint.id)
                 .id(endpoint.id)
+            Kit.rule(inset: 0)
+            ServiceExtraBodyEditor(endpointID: endpoint.id)
+                .id("extra-\(endpoint.id)")
         }
         .padding(Ink.Space.l)
         .paperCard()
@@ -607,6 +610,29 @@ private struct ServiceActiveModelsSection: View {
     let onManage: () -> Void
     let onRemove: (String) -> Void
 
+    @State private var searchText = ""
+    @State private var starRevision = 0
+
+    private var displayedModels: [String] {
+        _ = starRevision
+        let q = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let matching: [String]
+        if q.isEmpty {
+            matching = endpoint.models
+        } else {
+            matching = endpoint.models.filter { model in
+                model.lowercased().contains(q)
+                    || endpoint.distinguishableDisplayName(for: model).lowercased().contains(q)
+            }
+        }
+        return matching.sorted { lhs, rhs in
+            let lStar = StarredModelsStore.isStarred("\(endpoint.id)/\(lhs)")
+            let rStar = StarredModelsStore.isStarred("\(endpoint.id)/\(rhs)")
+            if lStar != rStar { return lStar }
+            return false
+        }
+    }
+
     var body: some View {
         let activeSet = Set(endpoint.models)
         let restCount = (endpoint.listed ?? []).filter { !activeSet.contains($0) }.count
@@ -617,8 +643,32 @@ private struct ServiceActiveModelsSection: View {
         let listedSet = endpoint.listed.map(Set.init)
         return VStack(alignment: .leading, spacing: Ink.Space.s) {
             SectionTitle(L.t("settings.activeModels"))
+            if endpoint.models.count > 4 {
+                HStack(spacing: Ink.Space.s) {
+                    Image(systemName: "magnifyingglass")
+                        .font(.system(size: Ink.Size.small))
+                        .foregroundStyle(Ink.inkFaint)
+                    TextField(L.t("services.searchModels"), text: $searchText)
+                        .font(.system(size: Ink.Size.sub))
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                    if !searchText.isEmpty {
+                        Button {
+                            searchText = ""
+                        } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .font(.system(size: Ink.Size.small))
+                                .foregroundStyle(Ink.inkFaint)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(.horizontal, Ink.Space.m)
+                .padding(.vertical, Ink.Space.s)
+                .paperCard()
+            }
             LazyVStack(spacing: 0) {
-                ForEach(endpoint.models, id: \.self) { model in
+                ForEach(displayedModels, id: \.self) { model in
                     VStack(spacing: 0) {
                         modelRow(endpoint, service: service, listedSet: listedSet, model)
                         Kit.rule(inset: Ink.Space.l)
@@ -642,50 +692,75 @@ private struct ServiceActiveModelsSection: View {
     }
 
     private func modelRow(_ endpoint: Endpoint, service: Service?, listedSet: Set<String>?, _ model: String) -> some View {
+        let _ = starRevision
+        let ref = "\(endpoint.id)/\(model)"
+        let starred = StarredModelsStore.isStarred(ref)
         let traits = endpoint.traits(model)
-        let isDefault = defaultModelRef == "\(endpoint.id)/\(model)"
+        let isDefault = defaultModelRef == ref
         let gone = listedSet.map { !$0.contains(model) } ?? false
         let custom = endpoint.customName(for: model)
         let title = endpoint.distinguishableDisplayName(for: model)
         let titleFont: Font = Ink.mono(Ink.Size.sub, weight: .semibold)
-        return Button {
-            Haptics.light()
-            onEdit(model)
-        } label: {
-            HStack(alignment: .center, spacing: Ink.Space.m) {
-                ModelIcon(model: model, service: service, size: Kit.badge, name: endpoint.name)
-                VStack(alignment: .leading, spacing: Ink.Space.xs) {
-                    HStack(spacing: Ink.Space.s) {
-                        Text(title).font(titleFont).foregroundStyle(Ink.ink).lineLimit(1)
-                        if isDefault {
-                            Text(L.t("settings.defaultModelBadge"))
-                                .font(.system(size: Ink.Size.micro, weight: .semibold))
-                                .foregroundStyle(Ink.accent)
-                                .padding(.horizontal, Ink.Space.s)
-                                .padding(.vertical, Ink.Space.xs / 4)
-                                .background(Ink.accentWash, in: .capsule)
+        return HStack(spacing: 0) {
+            Button {
+                Haptics.light()
+                onEdit(model)
+            } label: {
+                HStack(alignment: .center, spacing: Ink.Space.m) {
+                    ModelIcon(model: model, service: service, size: Kit.badge, name: endpoint.name)
+                    VStack(alignment: .leading, spacing: Ink.Space.xs) {
+                        HStack(spacing: Ink.Space.s) {
+                            Text(title).font(titleFont).foregroundStyle(Ink.ink).lineLimit(1)
+                            if isDefault {
+                                Text(L.t("settings.defaultModelBadge"))
+                                    .font(.system(size: Ink.Size.micro, weight: .semibold))
+                                    .foregroundStyle(Ink.accent)
+                                    .padding(.horizontal, Ink.Space.s)
+                                    .padding(.vertical, Ink.Space.xs / 4)
+                                    .background(Ink.accentWash, in: .capsule)
+                            }
+                        }
+                        if custom != nil {
+                            Text(model)
+                                .font(Ink.mono(Ink.Size.micro))
+                                .foregroundStyle(Ink.inkFaint)
+                                .lineLimit(1)
+                        }
+                        TraitChips(traits: traits, corrected: endpoint.corrected(model), positiveOnly: true)
+                        if gone {
+                            Text(L.t("settings.modelUnavailable")).font(Ink.footnote).foregroundStyle(Ink.warn)
                         }
                     }
-                    if custom != nil {
-                        Text(model)
-                            .font(Ink.mono(Ink.Size.micro))
-                            .foregroundStyle(Ink.inkFaint)
-                            .lineLimit(1)
-                    }
-                    TraitChips(traits: traits, corrected: endpoint.corrected(model), positiveOnly: true)
-                    if gone {
-                        Text(L.t("settings.modelUnavailable")).font(Ink.footnote).foregroundStyle(Ink.warn)
-                    }
+                    Spacer(minLength: 0)
                 }
-                Spacer(minLength: 0)
-                Kit.chevron
+                .padding(.leading, Ink.Space.l)
+                .padding(.vertical, Ink.Space.m)
+                .contentShape(Rectangle())
             }
-            .padding(.horizontal, Ink.Space.l)
-            .padding(.vertical, Ink.Space.m)
-            .contentShape(Rectangle())
+            .buttonStyle(TapStyle())
+
+            Button {
+                Haptics.tick(0.4)
+                _ = StarredModelsStore.toggle(ref)
+                starRevision &+= 1
+            } label: {
+                Image(systemName: starred ? "star.fill" : "star")
+                    .font(.system(size: Ink.Size.small, weight: .medium))
+                    .foregroundStyle(starred ? Ink.warn : Ink.inkFaint)
+                    .frame(width: 34, height: 34)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(starred ? L.t("services.unstarModel") : L.t("services.starModel"))
+
+            Kit.chevron
+                .padding(.trailing, Ink.Space.l)
         }
-        .buttonStyle(TapStyle())
         .contextMenu {
+            Button(starred ? L.t("services.unstarModel") : L.t("services.starModel"), systemImage: starred ? "star.slash" : "star") {
+                _ = StarredModelsStore.toggle(ref)
+                starRevision &+= 1
+            }
             Button(L.t("actions.removeModel"), systemImage: "minus.circle", role: .destructive) {
                 onRemove(model)
             }
@@ -1614,21 +1689,13 @@ extension TeamModel {
         try await quickAskDetailed(endpoint, model: model, message).text
     }
 
-    /// Does the key, address and model work: a one-word question requiring non-empty visible text.
+    /// Does the key, address and model work: measures TTFT, total duration, and classified errors via `EndpointProbe`.
     func probe(_ endpoint: Endpoint, model: String) async -> (ok: Bool, note: String) {
-        let started = Date()
-        do {
-            let result = try await quickAskDetailed(endpoint, model: model, .user("回一个字：好"))
-            return Self.formatProbeOutcome(
-                model: model,
-                text: result.text,
-                reasoningChars: result.reasoningChars,
-                elapsed: Date().timeIntervalSince(started)
-            )
-        } catch {
-            let advice = Explain.model(error, service: endpoint.name)
-            return (false, "不通：\(advice.displayTitle)\n\(advice.detail)")
+        guard let key = await readAPIKey(for: endpoint), !key.isEmpty else {
+            return (false, "不通：没有密钥。")
         }
+        let outcome = await EndpointProbe.run(endpoint: endpoint, model: model, apiKey: key)
+        return (outcome.ok, outcome.note)
     }
 
     /// Offers one tool and asks for something only it can give. `calls` is nil when the test itself failed.
@@ -1772,6 +1839,16 @@ struct ModelChoices: View {
     }
 
     var body: some View {
+        let starred = StarredModelsStore.starred(in: team)
+        if !starred.isEmpty {
+            Section(L.t("services.starredModels")) {
+                ForEach(starred, id: \.self) { ref in
+                    if let resolved = team.resolveActive(ref) {
+                        modelButton(resolved.endpoint, model: resolved.model)
+                    }
+                }
+            }
+        }
         let recent = RecentModelsStore.recent(in: team)
         if !recent.isEmpty {
             Section(L.t("services.recentModels")) {
@@ -1886,5 +1963,88 @@ private struct ServiceHeaderEditor: View {
         name = ""
         value = ""
         rejected = false
+    }
+}
+
+private struct ServiceExtraBodyEditor: View {
+    let endpointID: String
+
+    @State private var expanded = false
+    @State private var draft = ""
+    @State private var savedNotice: String?
+
+    private var report: ExtraBodySanitizer.ParseReport {
+        ExtraBodySanitizer.parseJSONObject(draft)
+    }
+
+    var body: some View {
+        DisclosureGroup(isExpanded: $expanded) {
+            VStack(alignment: .leading, spacing: Ink.Space.m) {
+                Text(L.t("services.extraBodyNote"))
+                    .font(Ink.footnote)
+                    .foregroundStyle(Ink.inkSoft)
+                    .fixedSize(horizontal: false, vertical: true)
+                TextEditor(text: $draft)
+                    .font(Ink.mono(Ink.Size.small))
+                    .foregroundStyle(Ink.ink)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .scrollContentBackground(.hidden)
+                    .frame(minHeight: 96)
+                    .padding(Ink.Space.s)
+                    .background(Ink.paper, in: .rect(cornerRadius: Ink.Radius.small, style: .continuous))
+                    .overlay {
+                        RoundedRectangle(cornerRadius: Ink.Radius.small, style: .continuous)
+                            .strokeBorder(Ink.rule, lineWidth: 0.5)
+                    }
+                if let err = report.errorMessage {
+                    Text(err)
+                        .font(Ink.footnote)
+                        .foregroundStyle(Ink.stop)
+                } else if !report.strippedKeys.isEmpty {
+                    Text("已自动过滤受保护字段：\(report.strippedKeys.joined(separator: "、"))")
+                        .font(Ink.footnote)
+                        .foregroundStyle(Ink.warn)
+                }
+                if let savedNotice {
+                    Text(savedNotice)
+                        .font(Ink.footnote)
+                        .foregroundStyle(Ink.ok)
+                }
+                HStack(spacing: Ink.Space.s) {
+                    Button(L.t("actions.save")) {
+                        Haptics.light()
+                        ServiceExtras.setExtraBodyJSON(draft, for: endpointID)
+                        savedNotice = draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                            ? "已清空 Extra Body。"
+                            : "已保存（生效字段：\(report.accepted.count) 项）。"
+                    }
+                    .buttonStyle(WideButtonStyle(filled: false))
+                    .disabled(!report.isValid)
+
+                    if !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        Button(L.t("actions.clear"), role: .destructive) {
+                            Haptics.tick(0.4)
+                            draft = ""
+                            ServiceExtras.setExtraBodyJSON("", for: endpointID)
+                            savedNotice = "已清空 Extra Body。"
+                        }
+                        .font(.system(size: Ink.Size.sub, weight: .medium))
+                        .padding(.horizontal, Ink.Space.m)
+                    }
+                }
+            }
+            .padding(.top, Ink.Space.m)
+        } label: {
+            Text(L.t("services.extraBody")).font(Ink.label).foregroundStyle(Ink.ink)
+        }
+        .tint(Ink.accent)
+        .onAppear {
+            draft = ServiceExtras.extraBodyJSON(endpointID)
+            savedNotice = nil
+        }
+        .onChange(of: draft) { _, _ in
+            savedNotice = nil
+        }
     }
 }

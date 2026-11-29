@@ -47,6 +47,14 @@ public struct ModelRequest: Sendable {
     public var maxTokens: Int
     /// Nil: the model's own default.
     public var temperature: Double?
+    /// Nil: the model's own default. Range 0...1.
+    public var topP: Double?
+    /// Nil: the model's own default. OpenAI Chat Completions range -2...2.
+    public var frequencyPenalty: Double?
+    /// Nil: the model's own default. OpenAI Chat Completions range -2...2.
+    public var presencePenalty: Double?
+    /// Non-protected extra top-level JSON body fields merged into the provider payload.
+    public var extraBody: [String: JSONValue]
     /// Set when the user chose a limit; providers that need one use `maxTokens` otherwise.
     public var outputLimit: Int?
     /// How hard to think; `.auto` leaves it to the model.
@@ -74,6 +82,10 @@ public struct ModelRequest: Sendable {
         tools: [ToolSpec] = [],
         maxTokens: Int = 8192,
         temperature: Double? = nil,
+        topP: Double? = nil,
+        frequencyPenalty: Double? = nil,
+        presencePenalty: Double? = nil,
+        extraBody: [String: JSONValue] = [:],
         outputLimit: Int? = nil,
         thinking: Thinking = .auto,
         thinkingBodyFields: [String: ThinkingWireValue]? = nil,
@@ -90,6 +102,10 @@ public struct ModelRequest: Sendable {
         self.tools = tools
         self.maxTokens = maxTokens
         self.temperature = temperature
+        self.topP = topP
+        self.frequencyPenalty = frequencyPenalty
+        self.presencePenalty = presencePenalty
+        self.extraBody = extraBody
         self.outputLimit = outputLimit
         self.thinking = thinking
         self.thinkingBodyFields = thinkingBodyFields
@@ -99,6 +115,65 @@ public struct ModelRequest: Sendable {
         self.customHeaders = customHeaders
         self.streamTimeouts = streamTimeouts
         self.isExplicitOff = isExplicitOff
+    }
+}
+
+/// Filters user-supplied `extraBody` JSON fields so custom vendor options can pass through
+/// without ever overriding protocol-critical, auth, or streaming keys.
+public enum ExtraBodySanitizer {
+    public static let protectedKeys: Set<String> = [
+        "model", "messages", "input", "tools", "tool_choice", "stream", "stream_options",
+        "system", "instructions", "thinking", "reasoning", "reasoning_effort", "enable_thinking",
+        "max_tokens", "max_completion_tokens", "max_output_tokens", "temperature", "top_p",
+        "frequency_penalty", "presence_penalty", "api_key", "authorization", "key", "token"
+    ]
+
+    public struct ParseReport: Equatable, Sendable {
+        public var accepted: [String: JSONValue]
+        public var strippedKeys: [String]
+        public var errorMessage: String?
+
+        public var isValid: Bool { errorMessage == nil }
+    }
+
+    public static func sanitize(_ raw: [String: JSONValue]) -> (accepted: [String: JSONValue], stripped: [String]) {
+        var clean: [String: JSONValue] = [:]
+        var stripped: [String] = []
+        for key in raw.keys.sorted() {
+            let trimmed = key.trimmingCharacters(in: .whitespacesAndNewlines)
+            let lower = trimmed.lowercased()
+            if trimmed.isEmpty || protectedKeys.contains(lower) {
+                if !trimmed.isEmpty { stripped.append(trimmed) }
+                continue
+            }
+            if let value = raw[key] {
+                clean[trimmed] = value
+            }
+        }
+        return (clean, stripped)
+    }
+
+    public static func parseJSONObject(_ text: String) -> ParseReport {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            return ParseReport(accepted: [:], strippedKeys: [], errorMessage: nil)
+        }
+        guard let parsed = JSONValue.parse(trimmed) else {
+            return ParseReport(accepted: [:], strippedKeys: [], errorMessage: "JSON 格式不正确，请检查花括号与引号。")
+        }
+        guard case .object(let dict) = parsed else {
+            return ParseReport(accepted: [:], strippedKeys: [], errorMessage: "Extra Body 必须是 JSON 对象（以 { ... } 包裹）。")
+        }
+        let filtered = sanitize(dict)
+        return ParseReport(accepted: filtered.accepted, strippedKeys: filtered.stripped, errorMessage: nil)
+    }
+
+    public static func merge(_ extraBody: [String: JSONValue], into body: inout [String: Any]) {
+        guard !extraBody.isEmpty else { return }
+        let clean = sanitize(extraBody).accepted
+        for (key, value) in clean where body[key] == nil {
+            body[key] = value.any
+        }
     }
 }
 

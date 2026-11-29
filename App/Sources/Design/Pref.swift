@@ -241,6 +241,12 @@ enum Pref {
     static var contextCount: Int { int("chat.contextCount", 0) }
     /// Below 0: the model's own default.
     static var temperature: Double { double("chat.temperature", -1) }
+    /// Below 0: the model's own default. Range 0...1.
+    static var topP: Double { double("chat.topP", -1) }
+    /// 0: the model's own default. Range -2...2 (OpenAI Chat Completions).
+    static var frequencyPenalty: Double { double("chat.frequencyPenalty", 0) }
+    /// 0: the model's own default. Range -2...2 (OpenAI Chat Completions).
+    static var presencePenalty: Double { double("chat.presencePenalty", 0) }
     /// 0: the model's own default.
     static var maxOutput: Int { int("chat.maxOutput", 0) }
     /// Tool-calling steps allowed in one turn before pausing; 40 covers most debugging and multi-file runs.

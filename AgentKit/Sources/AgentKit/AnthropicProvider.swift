@@ -631,6 +631,9 @@ public struct AnthropicProvider: ModelProvider {
         if let temperature = request.temperature,
            (!thinkingSentAsActive || capabilities.allowsTemperatureWithThinking) {
             body["temperature"] = min(1, temperature)
+        } else if let topP = request.topP, !thinkingSentAsActive {
+            // Anthropic rejects sending both temperature and top_p simultaneously on newer Claude models.
+            body["top_p"] = max(0, min(1, topP))
         }
 
         // Ordered cache tier 3: newest cacheable block of the conversation.
@@ -646,6 +649,7 @@ public struct AnthropicProvider: ModelProvider {
             turns[turns.count - 1] = last
             body["messages"] = turns.map { ["role": $0.role, "content": $0.blocks] }
         }
+        ExtraBodySanitizer.merge(request.extraBody, into: &body)
         return body
     }
 

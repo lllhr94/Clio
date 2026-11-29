@@ -1,3 +1,4 @@
+import AgentKit
 import Foundation
 
 enum ServiceCacheTier: String, CaseIterable, Codable, Sendable {
@@ -64,6 +65,69 @@ enum ServiceExtras {
     static func setCustomHeaders(_ headers: [String: String], for id: String, defaults: UserDefaults = .standard) {
         guard let data = try? JSONEncoder().encode(sanitizedHeaders(headers)) else { return }
         defaults.set(data, forKey: "clio.endpoint.customHeaders.\(id)")
+    }
+
+    static func extraBodyJSON(_ id: String, defaults: UserDefaults = .standard) -> String {
+        defaults.string(forKey: "clio.endpoint.extraBody.\(id)") ?? ""
+    }
+
+    static func setExtraBodyJSON(_ json: String, for id: String, defaults: UserDefaults = .standard) {
+        let trimmed = json.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty {
+            defaults.removeObject(forKey: "clio.endpoint.extraBody.\(id)")
+        } else {
+            defaults.set(trimmed, forKey: "clio.endpoint.extraBody.\(id)")
+        }
+    }
+
+    static func extraBody(_ id: String, defaults: UserDefaults = .standard) -> [String: JSONValue] {
+        let raw = extraBodyJSON(id, defaults: defaults)
+        return ExtraBodySanitizer.parseJSONObject(raw).accepted
+    }
+}
+
+@MainActor
+enum StarredModelsStore {
+    private static let key = "clio.models.starred"
+
+    static func isStarred(_ ref: String, defaults: UserDefaults = .standard) -> Bool {
+        stored(in: defaults).contains(ref)
+    }
+
+    @discardableResult
+    static func toggle(_ ref: String, defaults: UserDefaults = .standard) -> Bool {
+        var list = stored(in: defaults)
+        if let idx = list.firstIndex(of: ref) {
+            list.remove(at: idx)
+            save(list, defaults: defaults)
+            return false
+        }
+        list.insert(ref, at: 0)
+        save(Array(list.prefix(24)), defaults: defaults)
+        return true
+    }
+
+    static func starred(in team: TeamModel, defaults: UserDefaults = .standard) -> [String] {
+        starred(in: team.settings.endpoints, defaults: defaults)
+    }
+
+    static func starred(in endpoints: [Endpoint], defaults: UserDefaults = .standard) -> [String] {
+        stored(in: defaults).filter { ref in
+            guard let resolved = TeamModel.resolveActive(ref, in: endpoints) else { return false }
+            return !ServiceExtras.isPaused(resolved.endpoint.id, defaults: defaults)
+        }
+    }
+
+    private static func save(_ refs: [String], defaults: UserDefaults) {
+        guard let data = try? JSONEncoder().encode(refs) else { return }
+        defaults.set(data, forKey: key)
+    }
+
+    private static func stored(in defaults: UserDefaults) -> [String] {
+        guard let data = defaults.data(forKey: key),
+              let refs = try? JSONDecoder().decode([String].self, from: data) else { return [] }
+        var seen = Set<String>()
+        return refs.filter { seen.insert($0).inserted }
     }
 }
 

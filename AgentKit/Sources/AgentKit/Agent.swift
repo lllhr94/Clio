@@ -129,6 +129,10 @@ public struct Agent: Sendable {
     public var maxSteps: Int
     public var approve: @Sendable (ApprovalAsk, String) async -> Bool
     public var temperature: Double?
+    public var topP: Double?
+    public var frequencyPenalty: Double?
+    public var presencePenalty: Double?
+    public var extraBody: [String: JSONValue] = [:]
     public var outputLimit: Int?
     /// Converts native reply images to caller-owned text (for example local Markdown links).
     public var renderReplyImages: (@Sendable ([ReplyImage]) async throws -> String)?
@@ -175,6 +179,10 @@ public struct Agent: Sendable {
             system: system,
             messages: [.user(prompt)],
             temperature: temperature,
+            topP: topP,
+            frequencyPenalty: frequencyPenalty,
+            presencePenalty: presencePenalty,
+            extraBody: extraBody,
             outputLimit: outputLimit,
             thinking: thinking,
             thinkingBodyFields: thinkingBodyFields,
@@ -392,7 +400,9 @@ public struct Agent: Sendable {
             }
             var request = ModelRequest(
                 model: model, system: system, messages: requestMessages(startingAt: retainedStart),
-                tools: specs, temperature: temperature, outputLimit: outputLimit, thinking: thinking,
+                tools: specs, temperature: temperature, topP: topP,
+                frequencyPenalty: frequencyPenalty, presencePenalty: presencePenalty, extraBody: extraBody,
+                outputLimit: outputLimit, thinking: thinking,
                 thinkingBodyFields: thinkingBodyFields, contractKey: contractKey,
                 speakerOrThreadID: speakerOrThreadID, customHeaders: customHeaders,
                 streamTimeouts: streamTimeouts, isExplicitOff: explicitOffRequested

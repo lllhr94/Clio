@@ -741,6 +741,9 @@ struct ChatContextPage: View {
     @AppStorage("chat.keepRecent") private var keepRecent = 12
     @AppStorage("chat.contextCount") private var contextCount = 0
     @AppStorage("chat.temperature") private var temperature = -1.0
+    @AppStorage("chat.topP") private var topP = -1.0
+    @AppStorage("chat.frequencyPenalty") private var frequencyPenalty = 0.0
+    @AppStorage("chat.presencePenalty") private var presencePenalty = 0.0
     @AppStorage("chat.maxOutput") private var maxOutput = 0
     @AppStorage("chat.maxSteps") private var maxSteps = Pref.defaultMaxSteps
 
@@ -750,6 +753,8 @@ struct ChatContextPage: View {
     private static let counts = [20, 50, 100, 200, 0]
     private static let outputs = [4_096, 8_192, 16_384, 32_768, 65_536, 0]
     private static let temperatures = [-1.0, 0.2, 0.7, 1.0, 1.3]
+    private static let topPs = [-1.0, 0.5, 0.8, 0.9, 0.95, 1.0]
+    private static let penalties = [-0.5, 0.0, 0.3, 0.6, 1.0]
 
     /// The default model's window: what each share comes to is said in tokens of that model.
     private var window: Int { TeamModel.shared.defaultWindow }
@@ -784,6 +789,27 @@ struct ChatContextPage: View {
                 StopRow(title: L.t("settingsHome.temperature"), value: Stops.snapped($temperature, to: Self.temperatures),
                         stops: Self.temperatures.indices.map { Stop(value: Self.temperatures[$0], name: L.t("settingsHome.temperature\($0)"),
                                                                     detail: Self.temperatures[$0] < 0 ? nil : String(format: "%.1f", Self.temperatures[$0])) })
+                StopRow(title: L.t("settingsHome.topP"), value: Stops.snapped($topP, to: Self.topPs),
+                        stops: Self.topPs.map { value in
+                            Stop(
+                                value: value,
+                                name: value < 0 ? L.t("settings.modelDefault") : String(format: "%.2f", value)
+                            )
+                        })
+                StopRow(title: L.t("settingsHome.frequencyPenalty"), value: Stops.snapped($frequencyPenalty, to: Self.penalties),
+                        stops: Self.penalties.map { value in
+                            Stop(
+                                value: value,
+                                name: value == 0 ? L.t("settings.modelDefault") : String(format: "%+.1f", value)
+                            )
+                        })
+                StopRow(title: L.t("settingsHome.presencePenalty"), value: Stops.snapped($presencePenalty, to: Self.penalties),
+                        stops: Self.penalties.map { value in
+                            Stop(
+                                value: value,
+                                name: value == 0 ? L.t("settings.modelDefault") : String(format: "%+.1f", value)
+                            )
+                        })
                 StopRow(title: L.t("settingsHome.maxReply"), value: Stops.snapped($maxOutput, to: Self.outputs),
                         stops: Self.outputs.map { Stop(value: $0, name: $0 == 0 ? L.t("settings.modelDefault") : Tokens.short($0) + " token") })
                 StopRow(title: L.t("settingsHome.maxSteps"), value: Stops.snapped($maxSteps, to: Pref.maxStepStops),
@@ -815,6 +841,9 @@ struct ChatContextPage: View {
         keepRecent = 12
         contextCount = 0
         temperature = -1
+        topP = -1
+        frequencyPenalty = 0
+        presencePenalty = 0
         maxOutput = 0
         maxSteps = Pref.defaultMaxSteps
     }

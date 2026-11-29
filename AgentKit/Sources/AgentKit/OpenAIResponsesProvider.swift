@@ -302,6 +302,9 @@ public struct OpenAIResponsesProvider: ModelProvider, CatalogReportingProvider {
         if let temperature = request.temperature, !thinkingActive {
             body["temperature"] = temperature
         }
+        if let topP = request.topP, !thinkingActive {
+            body["top_p"] = max(0, min(1, topP))
+        }
 
         if !request.tools.isEmpty {
             body["tools"] = request.tools.map { tool in
@@ -314,6 +317,7 @@ public struct OpenAIResponsesProvider: ModelProvider, CatalogReportingProvider {
             }
         }
 
+        ExtraBodySanitizer.merge(request.extraBody, into: &body)
         return body
     }
 

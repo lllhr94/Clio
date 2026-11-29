@@ -267,6 +267,9 @@ public struct OpenAIProvider: ModelProvider {
             "stream_options": ["include_usage": true],
         ]
         if let temperature = request.temperature { body["temperature"] = temperature }
+        if let topP = request.topP { body["top_p"] = max(0, min(1, topP)) }
+        if let frequencyPenalty = request.frequencyPenalty { body["frequency_penalty"] = max(-2, min(2, frequencyPenalty)) }
+        if let presencePenalty = request.presencePenalty { body["presence_penalty"] = max(-2, min(2, presencePenalty)) }
         if let resolvedFields = request.thinkingBodyFields {
             for (field, value) in resolvedFields { body[field] = value.foundationValue }
         } else {
@@ -278,6 +281,7 @@ public struct OpenAIProvider: ModelProvider {
                 ["type": "function", "function": ["name": tool.name, "description": tool.description, "parameters": tool.parameters.any]]
             }
         }
+        ExtraBodySanitizer.merge(request.extraBody, into: &body)
         return body
     }
 

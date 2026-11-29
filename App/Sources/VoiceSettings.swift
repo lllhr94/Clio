@@ -122,7 +122,7 @@ enum VoiceTranscription {
     }
 
     /// Rejects cross-origin redirects and protocol downgrades so audio and Bearer credentials never leave the configured origin.
-    private final class SameOriginRedirectGuard: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+    final class SameOriginRedirectGuard: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
         let origin: URL
         init(origin: URL) { self.origin = origin }
 
@@ -372,6 +372,7 @@ struct VoiceSettingsPage: View {
                     keySection
                     languageSection
                 }
+                SpeechTTSSettingsSection()
             }
             .padding(.horizontal, Ink.Space.page)
             .padding(.vertical, Ink.Space.l)
@@ -720,6 +721,332 @@ struct VoiceSettingsPage: View {
         Task {
             await VoiceTranscription.saveKey("", for: parsed.endpoint)
             guard activeOriginKey == expectedOrigin, originVersion == version else { return }
+            savedMasked = ""
+            keyNotice = L.t("voiceSettings.keyClearedNotice")
+            Haptics.lock()
+        }
+    }
+}
+
+/// Unified TTS settings embedded inside `VoiceSettingsPage`: system voice/rate + optional OpenAI `/audio/speech` cloud TTS.
+private struct SpeechTTSSettingsSection: View {
+    @AppStorage(SpeechPlayer.modeKey) private var modeRaw = SpeechPlayer.Mode.system.rawValue
+    @AppStorage(SpeechPlayer.rateKey) private var rate = 1.0
+    @AppStorage(SpeechPlayer.systemVoiceKey) private var systemVoiceID = ""
+    @AppStorage(SpeechPlayer.modelKey) private var cloudModel = "tts-1"
+    @AppStorage(SpeechPlayer.voiceKey) private var cloudVoice = "alloy"
+
+    @State private var savedBaseURL = SpeechPlayer.baseURL
+    @State private var baseURLDraft = SpeechPlayer.baseURL
+    @State private var endpointNotice: String?
+    @State private var savedMasked = ""
+    @State private var keyInput = ""
+    @State private var keyNotice: String?
+    @State private var player = SpeechPlayer.shared
+
+    private var mode: SpeechPlayer.Mode {
+        SpeechPlayer.Mode(rawValue: modeRaw) ?? .system
+    }
+
+    private var trimmedDraft: String {
+        baseURLDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private var draftValidation: Result<VoiceEndpoint.Parsed, VoiceEndpointError> {
+        VoiceEndpoint.parse(baseURLDraft)
+    }
+
+    private var savedParsed: VoiceEndpoint.Parsed? {
+        try? VoiceEndpoint.parse(savedBaseURL).get()
+    }
+
+    private var hasUnsavedEndpoint: Bool {
+        trimmedDraft != savedBaseURL
+    }
+
+    private var canSaveDraft: Bool {
+        guard hasUnsavedEndpoint else { return false }
+        if trimmedDraft.isEmpty { return true }
+        if case .success = draftValidation { return true }
+        return false
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Ink.Space.l) {
+            VStack(alignment: .leading, spacing: Ink.Space.s) {
+                SectionTitle(L.t("tts.sectionTitle"))
+                VStack(spacing: 0) {
+                    ForEach(Array(SpeechPlayer.Mode.allCases.enumerated()), id: \.element.id) { index, item in
+                        if index > 0 { Kit.divider }
+                        ttsModeRow(item)
+                    }
+                    Kit.divider
+                    StopRow(
+                        title: L.t("tts.rateTitle"),
+                        value: Stops.snapped($rate, to: SpeechPlayer.rateStops),
+                        stops: SpeechPlayer.rateStops.map { Stop(value: $0, name: String(format: "%.2g×", $0)) }
+                    )
+                    .padding(.horizontal, Ink.Space.l)
+                    .padding(.vertical, Ink.Space.s)
+                    if mode == .system {
+                        Kit.divider
+                        systemVoiceRow
+                    }
+                }
+                .paperCard()
+            }
+
+            if mode == .cloud {
+                cloudSection
+            }
+
+            Button {
+                Haptics.light()
+                if player.isActive {
+                    player.stop()
+                } else {
+                    player.testSpeak()
+                }
+            } label: {
+                Label(
+                    player.isActive ? L.t("tts.stopPreview") : L.t("tts.preview"),
+                    systemImage: player.isActive ? "stop.circle" : "speaker.wave.2"
+                )
+            }
+            .buttonStyle(WideButtonStyle(filled: false))
+        }
+        .task {
+            await loadSavedKey()
+        }
+    }
+
+    private func ttsModeRow(_ item: SpeechPlayer.Mode) -> some View {
+        let active = item == mode
+        return Button {
+            Haptics.tick(0.5)
+            modeRaw = item.rawValue
+        } label: {
+            HStack(spacing: Ink.Space.m) {
+                IconBadge(symbol: item == .system ? "speaker.wave.2" : "waveform.badge.mic", tint: active ? Ink.Tile.mo : Ink.Tile.dai)
+                VStack(alignment: .leading, spacing: Ink.Space.xs / 2) {
+                    Text(item.title)
+                        .font(.system(size: Ink.Size.body, weight: active ? .semibold : .regular))
+                        .foregroundStyle(Ink.ink)
+                    Text(item.subtitle)
+                        .font(.system(size: Ink.Size.small))
+                        .foregroundStyle(Ink.inkSoft)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer(minLength: Ink.Space.s)
+                if active {
+                    Image(systemName: "checkmark")
+                        .font(.system(size: Ink.Size.sub, weight: .semibold))
+                        .foregroundStyle(Ink.accent)
+                }
+            }
+            .padding(.horizontal, Ink.Space.l)
+            .padding(.vertical, Ink.Space.m)
+            .frame(minHeight: Kit.rowHeight)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(PressStyle(haptic: false))
+    }
+
+    private var systemVoiceRow: some View {
+        let voices = SpeechPlayer.installedSystemVoices()
+        let currentName = voices.first(where: { $0.identifier == systemVoiceID })?.name ?? L.t("tts.voiceAuto")
+        return HStack(spacing: Ink.Space.m) {
+            Text(L.t("tts.voiceTitle"))
+                .font(.system(size: Ink.Size.body))
+                .foregroundStyle(Ink.ink)
+            Spacer(minLength: Ink.Space.s)
+            Menu {
+                Button {
+                    systemVoiceID = ""
+                } label: {
+                    if systemVoiceID.isEmpty {
+                        Label(L.t("tts.voiceAuto"), systemImage: "checkmark")
+                    } else {
+                        Text(L.t("tts.voiceAuto"))
+                    }
+                }
+                ForEach(voices, id: \.identifier) { voice in
+                    Button {
+                        systemVoiceID = voice.identifier
+                    } label: {
+                        let label = "\(voice.name) (\(voice.language))"
+                        if systemVoiceID == voice.identifier {
+                            Label(label, systemImage: "checkmark")
+                        } else {
+                            Text(label)
+                        }
+                    }
+                }
+            } label: {
+                HStack(spacing: Ink.Space.xs) {
+                    Text(currentName)
+                        .font(.system(size: Ink.Size.sub, weight: .medium))
+                        .foregroundStyle(Ink.accent)
+                        .lineLimit(1)
+                    Image(systemName: "chevron.up.chevron.down")
+                        .font(.system(size: Ink.Size.micro, weight: .semibold))
+                        .foregroundStyle(Ink.inkFaint)
+                }
+            }
+        }
+        .padding(.horizontal, Ink.Space.l)
+        .padding(.vertical, Ink.Space.m)
+        .frame(minHeight: Kit.rowHeight)
+    }
+
+    private var cloudSection: some View {
+        VStack(alignment: .leading, spacing: Ink.Space.m) {
+            SectionTitle(L.t("tts.cloudSection"))
+            VStack(alignment: .leading, spacing: Ink.Space.m) {
+                TextField("https://api.openai.com/v1", text: $baseURLDraft)
+                    .font(Ink.mono(Ink.Size.sub))
+                    .keyboardType(.URL)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .paperField()
+
+                if !trimmedDraft.isEmpty, case .failure(let err) = draftValidation {
+                    Text(err.localizedDescription)
+                        .font(Ink.footnote)
+                        .foregroundStyle(Ink.stop)
+                } else if let endpointNotice {
+                    Text(endpointNotice)
+                        .font(Ink.footnote)
+                        .foregroundStyle(Ink.ok)
+                }
+
+                if hasUnsavedEndpoint {
+                    Button(L.t("actions.save")) {
+                        saveBaseURL()
+                    }
+                    .buttonStyle(WideButtonStyle(filled: false))
+                    .disabled(!canSaveDraft)
+                }
+
+                Kit.rule(inset: 0)
+
+                HStack(spacing: Ink.Space.s) {
+                    Text(L.t("tts.modelLabel"))
+                        .font(.system(size: Ink.Size.sub))
+                        .foregroundStyle(Ink.inkSoft)
+                        .frame(width: 48 * UIScale.factor, alignment: .leading)
+                    TextField("tts-1", text: $cloudModel)
+                        .font(Ink.mono(Ink.Size.sub))
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                }
+
+                Kit.rule(inset: 0)
+
+                HStack(spacing: Ink.Space.s) {
+                    Text(L.t("tts.voiceTitle"))
+                        .font(.system(size: Ink.Size.sub))
+                        .foregroundStyle(Ink.inkSoft)
+                        .frame(width: 48 * UIScale.factor, alignment: .leading)
+                    TextField("alloy", text: $cloudVoice)
+                        .font(Ink.mono(Ink.Size.sub))
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                }
+
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: Ink.Space.s) {
+                        ForEach(SpeechPlayer.defaultCloudVoices, id: \.self) { presetVoice in
+                            let selected = cloudVoice.lowercased() == presetVoice
+                            Button(presetVoice) {
+                                Haptics.tick(0.4)
+                                cloudVoice = presetVoice
+                            }
+                            .font(Ink.mono(Ink.Size.small))
+                            .foregroundStyle(selected ? Ink.accent : Ink.inkSoft)
+                            .padding(.horizontal, Ink.Space.m)
+                            .frame(height: 28 * UIScale.factor)
+                            .background(selected ? Ink.accentWash : Ink.paper, in: Capsule())
+                        }
+                    }
+                }
+
+                if savedParsed != nil {
+                    Kit.rule(inset: 0)
+                    HStack(spacing: Ink.Space.s) {
+                        SecureField(savedMasked.isEmpty ? L.t("tts.apiKeyPlaceholder") : savedMasked, text: $keyInput)
+                            .font(Ink.mono(Ink.Size.sub))
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                        if !keyInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                            Button(L.t("actions.save")) { saveKey() }
+                                .font(.system(size: Ink.Size.sub, weight: .semibold))
+                                .foregroundStyle(Ink.accent)
+                        } else if !savedMasked.isEmpty {
+                            Button(L.t("actions.clear"), role: .destructive) { clearKey() }
+                                .font(.system(size: Ink.Size.small, weight: .medium))
+                        }
+                    }
+                    if let keyNotice {
+                        Text(keyNotice)
+                            .font(Ink.footnote)
+                            .foregroundStyle(Ink.inkSoft)
+                    }
+                    Text(L.t("tts.keyVaultNote"))
+                        .font(Ink.footnote)
+                        .foregroundStyle(Ink.inkFaint)
+                }
+            }
+            .padding(Ink.Space.l)
+            .paperCard()
+        }
+    }
+
+    private func saveBaseURL() {
+        let next = trimmedDraft
+        if next.isEmpty {
+            SpeechPlayer.baseURL = ""
+            savedBaseURL = ""
+            baseURLDraft = ""
+            savedMasked = ""
+            endpointNotice = L.t("tts.endpointCleared")
+            return
+        }
+        guard case .success(let parsed) = VoiceEndpoint.parse(next) else { return }
+        SpeechPlayer.baseURL = parsed.baseURL
+        savedBaseURL = parsed.baseURL
+        baseURLDraft = parsed.baseURL
+        endpointNotice = L.t("tts.endpointSaved")
+        Task { await loadSavedKey() }
+    }
+
+    private func loadSavedKey() async {
+        guard let parsed = savedParsed else {
+            savedMasked = ""
+            return
+        }
+        let key = await SpeechPlayer.readKey(for: parsed.endpoint)
+        savedMasked = VoiceTranscription.mask(key)
+    }
+
+    private func saveKey() {
+        guard let parsed = savedParsed else { return }
+        let trimmed = keyInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        keyInput = ""
+        Task {
+            await SpeechPlayer.saveKey(trimmed, for: parsed.endpoint)
+            savedMasked = VoiceTranscription.mask(trimmed)
+            keyNotice = L.t("voiceSettings.keySavedNotice")
+            Haptics.thud()
+        }
+    }
+
+    private func clearKey() {
+        guard let parsed = savedParsed else { return }
+        keyInput = ""
+        Task {
+            await SpeechPlayer.saveKey("", for: parsed.endpoint)
             savedMasked = ""
             keyNotice = L.t("voiceSettings.keyClearedNotice")
             Haptics.lock()
