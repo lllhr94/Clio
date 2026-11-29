@@ -75,7 +75,14 @@ extension ChatPage {
             botName: bot.name,
             largeText: largeText,
             typing: $typing,
-            onPasteChange: { old, new in keepLongPaste(old, new) }
+            onPasteChange: { old, new in keepLongPaste(old, new) },
+            onPasteImage: { data in
+                Task {
+                    if await addPhoto(data, revision: attachmentRevision) != nil {
+                        ToastCenter.shared.show(L.t("chat.imagePasted"), symbol: "photo", tint: Ink.ok)
+                    }
+                }
+            }
         )
     }
 
@@ -123,6 +130,13 @@ extension ChatPage {
             onListen: listen,
             onRedoFrom: { entry, text in redo(from: entry, text: text) },
             onPasteChange: { old, new in keepLongPaste(old, new) },
+            onPasteImage: { data in
+                Task {
+                    if await addPhoto(data, revision: attachmentRevision) != nil {
+                        ToastCenter.shared.show(L.t("chat.imagePasted"), symbol: "photo", tint: Ink.ok)
+                    }
+                }
+            },
             onReceiveURLs: { urls in receive(urls) },
             fileNote: { fileNote },
             outgoingText: { outgoing }
@@ -402,7 +416,7 @@ struct ChatBottomStackView<FindBar: View>: View {
     var topBarHeight: CGFloat = 0
     let coveredByPage: Bool
     let baseSheetOpen: Bool
-    let typing: FocusState<Bool>.Binding
+    let typing: Binding<Bool>
 
     @Binding var usageOpen: Bool
     @Binding var pickerShown: Bool
@@ -427,6 +441,7 @@ struct ChatBottomStackView<FindBar: View>: View {
     let onListen: () -> Void
     let onRedoFrom: (String, String) -> Bool
     let onPasteChange: (String, String) -> Void
+    var onPasteImage: ((Data) -> Void)? = nil
     let onReceiveURLs: ([URL]) -> Void
     let fileNote: () -> String
     let outgoingText: () -> String
@@ -544,6 +559,7 @@ struct ChatBottomStackView<FindBar: View>: View {
                             onListen: onListen,
                             onRedoFrom: onRedoFrom,
                             onPasteChange: onPasteChange,
+                            onPasteImage: onPasteImage,
                             onReceiveURLs: onReceiveURLs,
                             fileNote: fileNote,
                             outgoingText: outgoingText
@@ -826,7 +842,7 @@ struct ChatComposerBarView: View {
     let calmPetMotion: Bool
     let viewportMetrics: ChatViewportMetrics
     var cardBudget: ChatDockCardBudget.Allocation? = nil
-    let typing: FocusState<Bool>.Binding
+    let typing: Binding<Bool>
 
     @Binding var usageOpen: Bool
     @Binding var pickerShown: Bool
@@ -849,9 +865,26 @@ struct ChatComposerBarView: View {
     let onListen: () -> Void
     let onRedoFrom: (String, String) -> Bool
     let onPasteChange: (String, String) -> Void
+    var onPasteImage: ((Data) -> Void)? = nil
     let onReceiveURLs: ([URL]) -> Void
     let fileNote: () -> String
     let outgoingText: () -> String
+
+    @State private var thinkingPopoverOpen = false
+
+    private var thinkingSliderModel: ThinkingSliderModel {
+        let offered = ChatPage.offeredThinkingSelections(in: chat, team: team, fallback: bot)
+        let saved = team.options(chat.key).effectiveThinkingSelection
+        return ThinkingSliderModel(offeredSelections: offered, savedSelection: saved)
+    }
+
+    private var activeModelLabel: String {
+        let speaker = ChatPage.speakerForModel(in: chat, team: team, fallback: bot)
+        if let current = team.current(chat.key, bot: speaker) {
+            return current.endpoint.distinguishableDisplayName(for: current.model)
+        }
+        return L.t("settings.models")
+    }
 
     var body: some View {
         VStack(spacing: Ink.Space.s) {
@@ -874,6 +907,20 @@ struct ChatComposerBarView: View {
             .padding(.horizontal, Ink.Space.page)
             ChatDictationProblemView(dictationSlot: dictationSlot)
                 .padding(.horizontal, Ink.Space.page)
+            if thinkingPopoverOpen && (thinkingSliderModel.hasAdjustableStops || thinkingSliderModel.isUnfulfilled) {
+                ChatComposerThinkingPopoverCard(
+                    model: thinkingSliderModel,
+                    modelLabel: activeModelLabel,
+                    onSelect: { next in
+                        team.setThinkingSelection(next, in: chat.key)
+                    },
+                    onDismiss: {
+                        withAnimation(Ink.Motion.quick) { thinkingPopoverOpen = false }
+                    }
+                )
+                .padding(.horizontal, Ink.Space.page)
+                .transition(.opacity.combined(with: .move(edge: .bottom)))
+            }
             ChatComposerMainCard(
                 chat: chat,
                 team: team,
@@ -896,16 +943,53 @@ struct ChatComposerBarView: View {
                 quote: $quote,
                 photos: $photos,
                 files: $files,
+                thinkingPopoverOpen: $thinkingPopoverOpen,
                 onPasteChange: onPasteChange,
+                onPasteImage: onPasteImage,
                 onReceiveURLs: onReceiveURLs,
                 onListen: onListen,
-                onClearComposer: onClearComposer,
+                onClearComposer: {
+                    thinkingPopoverOpen = false
+                    onClearComposer()
+                },
                 onRedoFrom: onRedoFrom,
                 fileNote: fileNote,
                 outgoingText: outgoingText
             )
         }
         .padding(.bottom, 8 * UIScale.factor)
+        .onChange(of: chat.key) { _, _ in
+            thinkingPopoverOpen = false
+        }
+    }
+}
+
+private struct ChatComposerThinkingPopoverCard: View {
+    let model: ThinkingSliderModel
+    let modelLabel: String
+    let onSelect: (ThinkingSelection) -> Void
+    let onDismiss: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Ink.Space.xs) {
+            ThinkingEffortSlider(
+                model: model,
+                modelLabel: modelLabel,
+                compact: false,
+                onSelect: onSelect
+            )
+        }
+        .padding(.horizontal, Ink.Space.l)
+        .padding(.vertical, Ink.Space.m)
+        .frostedChatChrome(in: RoundedRectangle(cornerRadius: Ink.Radius.card, style: .continuous))
+        .simultaneousGesture(
+            DragGesture(minimumDistance: 36, coordinateSpace: .local)
+                .onEnded { value in
+                    if value.translation.height > 32 && abs(value.translation.height) > abs(value.translation.width) {
+                        onDismiss()
+                    }
+                }
+        )
     }
 }
 
@@ -920,7 +1004,7 @@ private struct ChatDockAreaView: View {
     var cardBudget: ChatDockCardBudget.Allocation? = nil
 
     @Binding var dockOpen: Bool
-    let typing: FocusState<Bool>.Binding
+    let typing: Binding<Bool>
     @Binding var roaming: Bool
     let followState: ChatFollowState
 
@@ -1209,7 +1293,7 @@ private struct ChatComposerMainCard: View {
     let contextMetrics: ChatContextMetrics
     let largeText: Bool
     let confirmStop: Bool
-    let typing: FocusState<Bool>.Binding
+    let typing: Binding<Bool>
 
     @Binding var usageOpen: Bool
     @Binding var pickerShown: Bool
@@ -1222,8 +1306,10 @@ private struct ChatComposerMainCard: View {
     @Binding var quote: String?
     @Binding var photos: [Data]
     @Binding var files: [String]
+    @Binding var thinkingPopoverOpen: Bool
 
     let onPasteChange: (String, String) -> Void
+    var onPasteImage: ((Data) -> Void)? = nil
     let onReceiveURLs: ([URL]) -> Void
     let onListen: () -> Void
     let onClearComposer: () -> Void
@@ -1273,7 +1359,8 @@ private struct ChatComposerMainCard: View {
                     botName: bot.name,
                     largeText: largeText,
                     typing: typing,
-                    onPasteChange: onPasteChange
+                    onPasteChange: onPasteChange,
+                    onPasteImage: onPasteImage
                 )
             }
             ChatComposerAccessoryRow(
@@ -1295,9 +1382,11 @@ private struct ChatComposerMainCard: View {
                 askingStop: $askingStop,
                 editing: $editing,
                 quote: $quote,
+                thinkingPopoverOpen: $thinkingPopoverOpen,
                 photos: photos,
                 files: files,
                 onPasteChange: onPasteChange,
+                onPasteImage: onPasteImage,
                 onReceiveURLs: onReceiveURLs,
                 onListen: onListen,
                 onClearComposer: onClearComposer,
@@ -1539,7 +1628,7 @@ private struct ChatComposerAccessoryRow: View {
     let contextMetrics: ChatContextMetrics
     let largeText: Bool
     let confirmStop: Bool
-    let typing: FocusState<Bool>.Binding
+    let typing: Binding<Bool>
 
     @Binding var usageOpen: Bool
     @Binding var pickerShown: Bool
@@ -1549,10 +1638,12 @@ private struct ChatComposerAccessoryRow: View {
     @Binding var askingStop: Bool
     @Binding var editing: String?
     @Binding var quote: String?
+    @Binding var thinkingPopoverOpen: Bool
     let photos: [Data]
     let files: [String]
 
     let onPasteChange: (String, String) -> Void
+    var onPasteImage: ((Data) -> Void)? = nil
     let onReceiveURLs: ([URL]) -> Void
     let onListen: () -> Void
     let onClearComposer: () -> Void
@@ -1582,9 +1673,11 @@ private struct ChatComposerAccessoryRow: View {
                 askingStop: $askingStop,
                 editing: $editing,
                 quote: $quote,
+                thinkingPopoverOpen: $thinkingPopoverOpen,
                 photos: photos,
                 files: files,
                 onPasteChange: onPasteChange,
+                onPasteImage: onPasteImage,
                 onReceiveURLs: onReceiveURLs,
                 onListen: onListen,
                 onClearComposer: onClearComposer,
@@ -1613,9 +1706,11 @@ private struct ChatComposerAccessoryRow: View {
                 askingStop: $askingStop,
                 editing: $editing,
                 quote: $quote,
+                thinkingPopoverOpen: $thinkingPopoverOpen,
                 photos: photos,
                 files: files,
                 onPasteChange: onPasteChange,
+                onPasteImage: onPasteImage,
                 onReceiveURLs: onReceiveURLs,
                 onListen: onListen,
                 onClearComposer: onClearComposer,
@@ -1638,7 +1733,7 @@ private struct ChatActiveComposerAccessoryRow: View {
     let contextMetrics: ChatContextMetrics
     let largeText: Bool
     let confirmStop: Bool
-    let typing: FocusState<Bool>.Binding
+    let typing: Binding<Bool>
 
     @Binding var usageOpen: Bool
     @Binding var pickerShown: Bool
@@ -1648,10 +1743,12 @@ private struct ChatActiveComposerAccessoryRow: View {
     @Binding var askingStop: Bool
     @Binding var editing: String?
     @Binding var quote: String?
+    @Binding var thinkingPopoverOpen: Bool
     let photos: [Data]
     let files: [String]
 
     let onPasteChange: (String, String) -> Void
+    var onPasteImage: ((Data) -> Void)? = nil
     let onReceiveURLs: ([URL]) -> Void
     let onListen: () -> Void
     let onClearComposer: () -> Void
@@ -1680,9 +1777,11 @@ private struct ChatActiveComposerAccessoryRow: View {
             askingStop: $askingStop,
             editing: $editing,
             quote: $quote,
+            thinkingPopoverOpen: $thinkingPopoverOpen,
             photos: photos,
             files: files,
             onPasteChange: onPasteChange,
+            onPasteImage: onPasteImage,
             onReceiveURLs: onReceiveURLs,
             onListen: onListen,
             onClearComposer: onClearComposer,
@@ -1704,7 +1803,7 @@ private struct ChatComposerAccessoryCore: View {
     let largeText: Bool
     let confirmStop: Bool
     let isDictating: Bool
-    let typing: FocusState<Bool>.Binding
+    let typing: Binding<Bool>
 
     @Binding var usageOpen: Bool
     @Binding var pickerShown: Bool
@@ -1714,10 +1813,12 @@ private struct ChatComposerAccessoryCore: View {
     @Binding var askingStop: Bool
     @Binding var editing: String?
     @Binding var quote: String?
+    @Binding var thinkingPopoverOpen: Bool
     let photos: [Data]
     let files: [String]
 
     let onPasteChange: (String, String) -> Void
+    var onPasteImage: ((Data) -> Void)? = nil
     let onReceiveURLs: ([URL]) -> Void
     let onListen: () -> Void
     let onClearComposer: () -> Void
@@ -1751,7 +1852,7 @@ private struct ChatComposerAccessoryCore: View {
             }
             .buttonStyle(PressStyle(haptic: false, grow: max(0, (44 - ChatBarMetrics.controlHeight) / 2)))
             .accessibilityLabel(Words.t("加照片、文件，或改这段絮语的设置"))
-            .photosPicker(isPresented: $pickerShown, selection: $picks, maxSelectionCount: 4, matching: .images)
+            .photosPicker(isPresented: $pickerShown, selection: $picks, maxSelectionCount: 9, matching: .images)
             .fileImporter(isPresented: $importingFile, allowedContentTypes: [.item], allowsMultipleSelection: true) { result in
                 if case .success(let urls) = result { withAnimation(Ink.Motion.settle) { onReceiveURLs(urls) } }
             }
@@ -1764,13 +1865,15 @@ private struct ChatComposerAccessoryCore: View {
                     botName: bot.name,
                     largeText: largeText,
                     typing: typing,
-                    onPasteChange: onPasteChange
+                    onPasteChange: onPasteChange,
+                    onPasteImage: onPasteImage
                 )
             }
             if composing, team.place(of: chat.key) != .desk {
                 ChatPlaceChipView(chatKey: chat.key, team: team, notice: notice)
                     .transition(.opacity.combined(with: .scale(scale: 0.8)))
             }
+            thinkingQuickTrigger
             let ringShare = contextMetrics.estimate?.share ?? 0
             if composing || ringShare >= 0.5 {
                 ChatContextRingButton(
@@ -1779,6 +1882,7 @@ private struct ChatComposerAccessoryCore: View {
                 ) {
                     Haptics.light()
                     typing.wrappedValue = false
+                    thinkingPopoverOpen = false
                     usageOpen = true
                 }
                 .transition(.opacity.combined(with: .scale(scale: 0.8)))
@@ -1803,6 +1907,42 @@ private struct ChatComposerAccessoryCore: View {
         }
         .animation(ClioTransition.shouldSimplifyMotion ? nil : Ink.Motion.settle, value: composing)
     }
+
+    @ViewBuilder
+    private var thinkingQuickTrigger: some View {
+        let offered = ChatPage.offeredThinkingSelections(in: chat, team: team, fallback: bot)
+        let saved = team.options(chat.key).effectiveThinkingSelection
+        let model = ThinkingSliderModel(offeredSelections: offered, savedSelection: saved)
+        if model.hasAdjustableStops || model.isUnfulfilled {
+            let isActive = thinkingPopoverOpen || !model.isDefault
+            Button {
+                Haptics.tick(0.45)
+                withAnimation(ClioTransition.shouldSimplifyMotion ? nil : Ink.Motion.quick) {
+                    thinkingPopoverOpen.toggle()
+                }
+            } label: {
+                HStack(spacing: 3 * ChatBarMetrics.scale) {
+                    Image(systemName: isActive ? "sparkles" : "sparkle")
+                        .font(.system(size: Ink.Size.small, weight: .semibold))
+                    if !model.isDefault {
+                        Text(model.headerTitle)
+                            .font(.system(size: Ink.Size.micro, weight: .semibold))
+                            .lineLimit(1)
+                    }
+                }
+                .foregroundStyle(model.isUnfulfilled ? Ink.warn : (isActive ? Ink.accent : Ink.inkSoft))
+                .padding(.horizontal, model.isDefault ? 0 : Ink.Space.s)
+                .frame(minWidth: ChatBarMetrics.controlHeight * 0.88, minHeight: ChatBarMetrics.controlHeight)
+                .background(
+                    (thinkingPopoverOpen || !model.isDefault) ? Ink.accentWash : Color.clear,
+                    in: Capsule(style: .continuous)
+                )
+            }
+            .buttonStyle(PressStyle(haptic: false, grow: 4))
+            .accessibilityLabel(L.t("thinking.composerButton"))
+            .accessibilityValue(model.headerTitle)
+        }
+    }
 }
 
 private struct ChatDraftFieldView: View {
@@ -1812,8 +1952,9 @@ private struct ChatDraftFieldView: View {
     let dictationSlot: ChatDictationSlot
     let botName: String
     let largeText: Bool
-    let typing: FocusState<Bool>.Binding
+    let typing: Binding<Bool>
     let onPasteChange: (String, String) -> Void
+    var onPasteImage: ((Data) -> Void)? = nil
 
     var body: some View {
         if let dictation = dictationSlot.instance {
@@ -1825,7 +1966,8 @@ private struct ChatDraftFieldView: View {
                 botName: botName,
                 largeText: largeText,
                 typing: typing,
-                onPasteChange: onPasteChange
+                onPasteChange: onPasteChange,
+                onPasteImage: onPasteImage
             )
         } else {
             ChatDraftFieldCore(
@@ -1837,7 +1979,8 @@ private struct ChatDraftFieldView: View {
                 botName: botName,
                 largeText: largeText,
                 typing: typing,
-                onPasteChange: onPasteChange
+                onPasteChange: onPasteChange,
+                onPasteImage: onPasteImage
             )
         }
     }
@@ -1850,8 +1993,9 @@ private struct ChatActiveDraftFieldView: View {
     let team: TeamModel
     let botName: String
     let largeText: Bool
-    let typing: FocusState<Bool>.Binding
+    let typing: Binding<Bool>
     let onPasteChange: (String, String) -> Void
+    var onPasteImage: ((Data) -> Void)? = nil
 
     var body: some View {
         ChatDraftFieldCore(
@@ -1863,7 +2007,8 @@ private struct ChatActiveDraftFieldView: View {
             botName: botName,
             largeText: largeText,
             typing: typing,
-            onPasteChange: onPasteChange
+            onPasteChange: onPasteChange,
+            onPasteImage: onPasteImage
         )
     }
 }
@@ -1876,8 +2021,11 @@ private struct ChatDraftFieldCore: View {
     let transcribing: Bool
     let botName: String
     let largeText: Bool
-    let typing: FocusState<Bool>.Binding
+    let typing: Binding<Bool>
     let onPasteChange: (String, String) -> Void
+    var onPasteImage: ((Data) -> Void)? = nil
+
+    @Environment(\.colorScheme) private var colorScheme
 
     private var working: Bool {
         team.workDetail(for: chat.key).words != nil || chat.hasStreaming
@@ -1890,20 +2038,33 @@ private struct ChatDraftFieldCore: View {
         return "同\(botName)说点什么…"
     }
 
+    private var uiFont: UIFont {
+        if largeText {
+            return UIFont.preferredFont(forTextStyle: .body)
+        }
+        return UIFont.systemFont(ofSize: ChatBarMetrics.iconFontSize)
+    }
+
     var body: some View {
-        TextField(
-            "消息",
+        let traits = UITraitCollection(userInterfaceStyle: colorScheme == .dark ? .dark : .light)
+        let inkColor = UIColor(Ink.ink).resolvedColor(with: traits)
+        let placeholderColor = UIColor(Ink.inkSoft).resolvedColor(with: traits)
+        let accentColor = UIColor(Ink.accent).resolvedColor(with: traits)
+        ChatComposerTextView(
             text: Binding(get: { draftState.text }, set: { draftState.text = $0 }),
-            prompt: Text(placeholder).foregroundStyle(Ink.inkSoft),
-            axis: .vertical
+            placeholder: placeholder,
+            font: uiFont,
+            textColor: inkColor,
+            placeholderColor: placeholderColor,
+            tintColor: accentColor,
+            minHeight: ChatBarMetrics.controlHeight,
+            maxLines: largeText ? 4 : 6,
+            isFocused: typing,
+            accessibilityLabelText: "消息",
+            onTextChange: { old, new in onPasteChange(old, new) },
+            onPasteImage: onPasteImage
         )
         .id("chat-composer-text-field")
-        .font(largeText ? .body : .system(size: ChatBarMetrics.iconFontSize))
-        .foregroundStyle(Ink.ink)
-        .lineLimit(1...(largeText ? 3 : 6))
-        .focused(typing)
-        .onChange(of: draftState.text) { old, new in onPasteChange(old, new) }
-        .padding(.vertical, 7 * ChatBarMetrics.scale)
         .frame(minHeight: ChatBarMetrics.controlHeight)
     }
 }

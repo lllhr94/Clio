@@ -104,6 +104,7 @@
     "newMemory": "这次参考拾遗",
     "newMemoryNote": "关掉后，这段对话里旅伴不翻拾遗、也不往里记。旧对话仍在侧边栏里。",
     "pasteAttached": "已把粘贴的 %d 字存成文件：书案/%@",
+    "imagePasted": "已粘贴图片",
     "earlier": "更早的絮语",
     "menu": "絮语菜单",
     "find": "在絮语里找",
@@ -909,6 +910,7 @@
     "showTable": "表格",
     "showFormatted": "排版",
     "showSource": "原文",
+    "showPlainText": "纯文本",
     "externalFolderBanner": "外部文件夹 · 书案/挂载/%@",
     "unmountConfirm": "取消挂载「%@」？只会删掉书签连接，不会删除原文件夹里的任何文件。",
     "unmountAction": "取消挂载",
@@ -1624,5 +1626,10 @@
     "proxyPasswordKeychainNote": "密码仅存于本机钥匙串，绝不落盘至配置文件、日志或备份。",
     "bypassSection": "直连例外（Bypass）",
     "bypassFooter": "支持主机名、*.后缀、单 IP 或 CIDR（如 38.39.24.229, *.cn, 10.0.0.0/8）。本机回环地址始终直连。"
+  },
+  "thinking": {
+    "default": "默认",
+    "resetDefault": "恢复默认",
+    "composerButton": "调整沉吟深浅"
   }
 }

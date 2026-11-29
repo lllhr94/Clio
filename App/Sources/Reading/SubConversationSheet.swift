@@ -61,7 +61,7 @@ struct SubConversationSheet: View {
                     if let summary = record.exchanges.last?.reply {
                         Menu {
                             Button(L.t("subConversation.copy"), systemImage: "doc.on.doc") {
-                                UIPasteboard.general.string = summary
+                                ClipboardFeedback.copy(summary)
                             }
                             if record.promotedChatKey == nil {
                                 Button(L.t("subConversation.return"), systemImage: "arrow.uturn.backward") {

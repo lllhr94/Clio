@@ -798,10 +798,10 @@ final class ChatTableBlockView: UIView, UIContextMenuInteractionDelegate {
         guard let table = currentSlice?.table else { return nil }
         return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { _ in
             let copyTSV = UIAction(title: L.t("actions.copy"), image: UIImage(systemName: "doc.on.doc")) { _ in
-                UIPasteboard.general.string = Self.plainTSV(table)
+                ClipboardFeedback.copy(Self.plainTSV(table))
             }
             let copyMD = UIAction(title: "复制 Markdown", image: UIImage(systemName: "tablecells")) { _ in
-                UIPasteboard.general.string = Self.markdownSource(table)
+                ClipboardFeedback.copy(Self.markdownSource(table))
             }
             return UIMenu(children: [copyTSV, copyMD])
         }
@@ -1077,7 +1077,7 @@ final class ChatFormulaBlockView: UIView, UIContextMenuInteractionDelegate {
         let latex = currentLatex
         return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { _ in
             let copyAction = UIAction(title: "复制公式", image: UIImage(systemName: "doc.on.doc")) { _ in
-                UIPasteboard.general.string = latex
+                ClipboardFeedback.copy(latex)
             }
             return UIMenu(children: [copyAction])
         }

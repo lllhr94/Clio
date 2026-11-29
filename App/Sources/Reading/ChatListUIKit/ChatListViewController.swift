@@ -54,6 +54,34 @@ private final class PassThroughTopEdgeContainerView: UIView {
     }
 }
 
+/// Custom UICollectionView that suppresses implicit `scrollRectToVisible` jumps triggered by
+/// read-only selection `UITextView` focus/copy/resign transitions while keeping all programmatic scrolls intact.
+final class ChatScrollLockingCollectionView: UICollectionView {
+    var suppressImplicitScrollToVisible: Bool = false
+
+    override func scrollRectToVisible(_ rect: CGRect, animated: Bool) {
+        if suppressImplicitScrollToVisible {
+            return
+        }
+        if Self.containsSelectionFirstResponder(in: self) {
+            return
+        }
+        super.scrollRectToVisible(rect, animated: animated)
+    }
+
+    private static func containsSelectionFirstResponder(in root: UIView) -> Bool {
+        for subview in root.subviews {
+            if subview is ChatRichTextView.ChatSelectionTextView, subview.isFirstResponder {
+                return true
+            }
+            if containsSelectionFirstResponder(in: subview) {
+                return true
+            }
+        }
+        return false
+    }
+}
+
 /// Pass-through container hosting the same-host SwiftUI bottom composer above `UICollectionView`.
 /// Transparent areas fall through straight to the full-screen `UICollectionView` below.
 private final class PassThroughBottomDockContainerView: UIView {
@@ -82,7 +110,7 @@ private final class PassThroughBottomDockContainerView: UIView {
 private struct ChatHostedBottomDockRoot: View {
     let model: ChatBottomDockHostModel
     let focusBridge: ChatComposerFocusBridge
-    @FocusState private var localTyping: Bool
+    @State private var localTyping: Bool = false
 
     var body: some View {
         let _ = model.revision
@@ -773,7 +801,9 @@ final class ChatListViewController: UIViewController, UICollectionViewDelegate, 
     }
 
     private func setupCollectionView() {
-        collectionView = UICollectionView(frame: .zero, collectionViewLayout: makeLayout())
+        let lockedCollection = ChatScrollLockingCollectionView(frame: .zero, collectionViewLayout: makeLayout())
+        lockedCollection.suppressImplicitScrollToVisible = true
+        collectionView = lockedCollection
         collectionView.backgroundColor = .clear
         collectionView.alwaysBounceVertical = true
         collectionView.showsVerticalScrollIndicator = false

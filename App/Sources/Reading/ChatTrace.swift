@@ -1264,7 +1264,7 @@ struct Trace: View {
                     if !gone, memory.memoryID != nil {
                         Button("撤回这条", systemImage: "bookmark.slash") { forget(memory, with: unremember) }
                     }
-                    Button("复制", systemImage: "doc.on.doc") { UIPasteboard.general.string = fact }
+                    Button("复制", systemImage: "doc.on.doc") { ClipboardFeedback.copy(fact) }
                 }
                 .accessibilityElement(children: .combine)
                 .accessibilityLabel(gone ? "撤回了：\(fact)" : "记下了：\(fact)")

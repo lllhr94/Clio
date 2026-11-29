@@ -1308,8 +1308,11 @@ public enum ThinkingRuleResolver {
                 let isKnownDeepSeekThinkingModel = (match.entry?.thinks == true)
                     || bareModel == "deepseek-flash"
                     || bareModel == "deepseek-v4-flash"
+                    || bareModel == "deepseek-v4.1-flash"
                     || bareModel == "deepseek-v4-flash-vision-exp"
                     || bareModel == "deepseek-v4-pro"
+                    || bareModel == "deepseek-v4.1-pro"
+                    || bareModel.hasPrefix("deepseek-v4")
                     || bareModel == "deepseek-chat"
                     || bareModel == "deepseek-reasoner"
                 if isKnownDeepSeekThinkingModel {

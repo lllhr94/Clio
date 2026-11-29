@@ -85,7 +85,7 @@ struct FormulaBlock: View {
             if visible, !near { near = true }
         }
         .contextMenu {
-            Button("复制公式", systemImage: "doc.on.doc") { UIPasteboard.general.string = latex }
+            Button("复制公式", systemImage: "doc.on.doc") { ClipboardFeedback.copy(latex) }
         }
     }
 }

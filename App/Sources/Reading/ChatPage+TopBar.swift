@@ -950,47 +950,17 @@ private struct ChatCompanionHubPopover: View {
     }
 
     private var rootThinkingSection: some View {
-        let unfulfilled = !savedSelection.isDefault && !offeredSelections.contains(savedSelection)
-        return VStack(alignment: .leading, spacing: Ink.Space.xs) {
-            HStack {
-                Text(L.t("chatHub.thinking"))
-                    .font(.system(size: Ink.Size.micro, weight: .medium))
-                    .foregroundStyle(Ink.inkFaint)
-                Spacer(minLength: 0)
-                Text(savedSelection.title)
-                    .font(.system(size: Ink.Size.micro, weight: .medium))
-                    .foregroundStyle(unfulfilled ? Ink.warn : Ink.inkSoft)
+        let model = ThinkingSliderModel(
+            offeredSelections: offeredSelections,
+            savedSelection: savedSelection
+        )
+        return ThinkingEffortSlider(
+            model: model,
+            compact: true,
+            onSelect: { next in
+                team.setThinkingSelection(next, in: chat.key)
             }
-            if offeredSelections.count > 1 {
-                SlidingCapsuleControl(
-                    selection: thinkingSelectionBinding,
-                    options: offeredSelections,
-                    compact: true
-                ) { option in
-                    option.title
-                }
-            }
-            if unfulfilled {
-                VStack(alignment: .leading, spacing: Ink.Space.xs) {
-                    Text("当前模型暂不支持已保存的「\(savedSelection.title)」，已保留原设定。")
-                        .font(.system(size: Ink.Size.micro))
-                        .foregroundStyle(Ink.warn)
-                        .fixedSize(horizontal: false, vertical: true)
-                    Button {
-                        Haptics.light()
-                        team.setThinkingSelection(.inheritDefault, in: chat.key)
-                    } label: {
-                        Text("切回默认")
-                            .font(.system(size: Ink.Size.micro, weight: .semibold))
-                            .foregroundStyle(Ink.accent)
-                            .padding(.horizontal, Ink.Space.s)
-                            .padding(.vertical, Ink.Space.xs)
-                            .background(Ink.accentWash, in: Capsule(style: .continuous))
-                    }
-                    .buttonStyle(PressStyle())
-                }
-            }
-        }
+        )
         .padding(.horizontal, Ink.Space.m)
         .padding(.vertical, Ink.Space.m)
     }

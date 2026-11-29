@@ -264,7 +264,7 @@ extension ChatPage {
                         }
                         .contentShape(.contextMenuPreview, ChatMessageBubbleShape())
                         .contextMenu {
-                            Button("复制", systemImage: "doc.on.doc") { UIPasteboard.general.string = line.text }
+                            Button("复制", systemImage: "doc.on.doc") { ClipboardFeedback.copy(line.text) }
                             // Your own words too can be picked from and quoted, as replies can.
                             Button("选字引用", systemImage: "text.quote") { quoting = Noting(id: line.id, text: line.text) }
                             Button("改了重发", systemImage: "pencil") {
@@ -845,7 +845,7 @@ struct ChatSettledRowView: View, Equatable {
                     }
                     .contentShape(.contextMenuPreview, ChatMessageBubbleShape())
                     .contextMenu {
-                        Button("复制", systemImage: "doc.on.doc") { UIPasteboard.general.string = line.text }
+                        Button("复制", systemImage: "doc.on.doc") { ClipboardFeedback.copy(line.text) }
                         Button("选字引用", systemImage: "text.quote") { bridge.onQuote(line.id, line.text) }
                         Button("改了重发", systemImage: "pencil") { bridge.onEdit(line.id, line.text) }
                     }

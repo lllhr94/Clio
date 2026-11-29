@@ -538,7 +538,7 @@ struct ChatUIKitContainer<TopBar: View, BottomDock: View, Minimap: View>: View {
     let bottomDockSignature: String
     let onTopBarGeometry: (CGFloat, CGFloat) -> Void
     let onEffectiveBottomGeometry: (ChatEffectiveOcclusionResult) -> Void
-    let typing: FocusState<Bool>.Binding
+    let typing: Binding<Bool>
     @Binding var touchScrolling: Bool
     @Binding var quote: String?
     let onLoadEarlier: () -> Void
@@ -553,7 +553,7 @@ struct ChatUIKitContainer<TopBar: View, BottomDock: View, Minimap: View>: View {
     let endsTurn: (ChatLine) -> Bool
     let timeGap: (ChatLine) -> String?
     @ViewBuilder let topBar: () -> TopBar
-    @ViewBuilder let bottomDock: (FocusState<Bool>.Binding, CGFloat, CGFloat, CGFloat) -> BottomDock
+    @ViewBuilder let bottomDock: (Binding<Bool>, CGFloat, CGFloat, CGFloat) -> BottomDock
     @ViewBuilder let minimap: () -> Minimap
 
     @Environment(\.colorScheme) private var colorScheme
@@ -608,7 +608,7 @@ struct ChatUIKitContainer<TopBar: View, BottomDock: View, Minimap: View>: View {
         bottomDockSignature: String,
         onTopBarGeometry: @escaping (CGFloat, CGFloat) -> Void,
         onEffectiveBottomGeometry: @escaping (ChatEffectiveOcclusionResult) -> Void,
-        typing: FocusState<Bool>.Binding,
+        typing: Binding<Bool>,
         touchScrolling: Binding<Bool>,
         quote: Binding<String?>,
         onLoadEarlier: @escaping () -> Void,
@@ -623,7 +623,7 @@ struct ChatUIKitContainer<TopBar: View, BottomDock: View, Minimap: View>: View {
         endsTurn: @escaping (ChatLine) -> Bool,
         timeGap: @escaping (ChatLine) -> String?,
         @ViewBuilder topBar: @escaping () -> TopBar,
-        @ViewBuilder bottomDock: @escaping (FocusState<Bool>.Binding, CGFloat, CGFloat, CGFloat) -> BottomDock,
+        @ViewBuilder bottomDock: @escaping (Binding<Bool>, CGFloat, CGFloat, CGFloat) -> BottomDock,
         @ViewBuilder minimap: @escaping () -> Minimap
     ) {
         self.chat = chat
@@ -829,7 +829,7 @@ struct ChatUIKitContainer<TopBar: View, BottomDock: View, Minimap: View>: View {
     }
 
     private func makeBottomDockAnyView(
-        focusBinding: FocusState<Bool>.Binding,
+        focusBinding: Binding<Bool>,
         occlusion: CGFloat,
         hostHeight: CGFloat,
         topH: CGFloat
@@ -1003,7 +1003,7 @@ private struct ChatListUIKitRepresentable: UIViewControllerRepresentable {
     let listProxy: ChatListControllerProxy
     let focusBridge: ChatComposerFocusBridge
     let bottomDockHostModel: ChatBottomDockHostModel
-    let typing: FocusState<Bool>.Binding
+    let typing: Binding<Bool>
     let onTopBarGeometry: (CGFloat, CGFloat) -> Void
     let onEffectiveBottomGeometry: (ChatEffectiveOcclusionResult) -> Void
     let onLoadEarlier: () -> Void
@@ -1015,7 +1015,7 @@ private struct ChatListUIKitRepresentable: UIViewControllerRepresentable {
     let onDragStarted: () -> Void
     let onScrollEnded: () -> Void
     let makeTopBarView: () -> AnyView
-    let makeBottomDockView: (FocusState<Bool>.Binding, CGFloat, CGFloat, CGFloat) -> AnyView
+    let makeBottomDockView: (Binding<Bool>, CGFloat, CGFloat, CGFloat) -> AnyView
     let makeEmptyView: () -> AnyView
 
     func makeCoordinator() -> Coordinator {

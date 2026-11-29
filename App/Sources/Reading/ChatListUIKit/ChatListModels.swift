@@ -1012,7 +1012,7 @@ final class ChatBottomDockHostModel {
     var effectiveBottomOcclusion: CGFloat = 0
     var hostViewportHeight: CGFloat = 0
     var topBarHeight: CGFloat = 0
-    @ObservationIgnored var buildDock: ((FocusState<Bool>.Binding, CGFloat, CGFloat, CGFloat) -> AnyView)?
+    @ObservationIgnored var buildDock: ((Binding<Bool>, CGFloat, CGFloat, CGFloat) -> AnyView)?
 }
 
 /// Shared layout constants matching Clio's SwiftUI chat rows.

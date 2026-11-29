@@ -312,6 +312,24 @@ private struct FloatingToastAnchor: UIViewRepresentable {
     }
 }
 
+/// Classifies transient UIKit overlay windows that should NOT hide Clio's floating toast.
+enum FloatingToastWindowFilter {
+    nonisolated static func isExemptOverlayWindowClassName(_ name: String) -> Bool {
+        if name.contains("Alert") { return false }
+        let exemptSubstrings = [
+            "Keyboard",
+            "TextEffects",
+            "ContextMenu",
+            "EditMenu",
+            "Popover",
+            "TextSelection",
+            "TextLoupe",
+            "CalloutBar",
+        ]
+        return exemptSubstrings.contains { name.contains($0) }
+    }
+}
+
 @MainActor
 private final class FloatingToastWindowController: NSObject {
     static let shared = FloatingToastWindowController()
@@ -411,7 +429,7 @@ private final class FloatingToastWindowController: NSObject {
         let typeID = ObjectIdentifier(type(of: other))
         if let cached = systemAlertWindowByClass[typeID] { return cached }
         let name = NSStringFromClass(type(of: other))
-        let isSystem = name.contains("Keyboard") || name.contains("TextEffects")
+        let isSystem = FloatingToastWindowFilter.isExemptOverlayWindowClassName(name)
         systemAlertWindowByClass[typeID] = isSystem
         return isSystem
     }

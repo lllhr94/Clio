@@ -1218,11 +1218,37 @@ final class ChatRichTextView: UIView, UITextViewDelegate, UIGestureRecognizerDel
 
     // MARK: - Lazy TextKit 2 Selection TextView
 
+    /// Custom read-only selection UITextView that strips zero-width layout artifacts on `copy(_:)`
+    /// and delivers immediate tactile + toast confirmation without disturbing scroll offset.
+    final class ChatSelectionTextView: UITextView {
+        var onDidCopySelection: (() -> Void)?
+
+        override func copy(_ sender: Any?) {
+            let range = selectedRange
+            if range.length > 0,
+               let nsText = (attributedText?.string ?? text) as NSString?,
+               range.location >= 0,
+               range.location + range.length <= nsText.length {
+                let raw = nsText.substring(with: range)
+                let cleaned = ClipboardFeedback.cleanedText(raw)
+                if !cleaned.isEmpty {
+                    ClipboardFeedback.copy(cleaned, stripInvisible: false)
+                    onDidCopySelection?()
+                    return
+                }
+            }
+            super.copy(sender)
+            Haptics.tick(0.5)
+            ToastCenter.shared.show(L.t("actions.copied"), symbol: "doc.on.doc", tint: Ink.ok)
+            onDidCopySelection?()
+        }
+    }
+
     private func ensureSelectionTextView() -> UITextView {
         if let existing = selectionTextView {
             return existing
         }
-        let tv = UITextView(usingTextLayoutManager: true)
+        let tv = ChatSelectionTextView(usingTextLayoutManager: true)
         tv.isEditable = false
         tv.isSelectable = true
         tv.isScrollEnabled = false
@@ -1233,6 +1259,14 @@ final class ChatRichTextView: UIView, UITextViewDelegate, UIGestureRecognizerDel
         tv.dataDetectorTypes = []
         tv.adjustsFontForContentSizeCategory = false
         tv.delegate = self
+        tv.onDidCopySelection = { [weak self, weak tv] in
+            DispatchQueue.main.async {
+                guard let self, let tv, tv === self.selectionTextView else { return }
+                tv.selectedRange = NSRange(location: 0, length: 0)
+                self.publishSelection(false)
+                self.scheduleTeardownSelectionTextViewIfIdle()
+            }
+        }
         tv.frame = bounds
         addSubview(tv)
         selectionTextView = tv
@@ -1282,6 +1316,13 @@ final class ChatRichTextView: UIView, UITextViewDelegate, UIGestureRecognizerDel
             publishSelection(false)
         }
         guard let tv = selectionTextView else { return }
+        let hasValidTiles = !(tileRoot.sublayers?.isEmpty ?? true)
+        if hasValidTiles {
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            tileRoot.isHidden = false
+            CATransaction.commit()
+        }
         tv.delegate = nil
         if tv.isFirstResponder {
             tv.resignFirstResponder()

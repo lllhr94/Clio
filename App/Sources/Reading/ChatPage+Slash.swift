@@ -61,12 +61,12 @@ extension ChatPage {
     }
 
     func addPhoto(_ data: Data, revision: UUID, selection: [PhotosPickerItem]? = nil) async -> Data? {
-        guard revision == attachmentRevision, photos.count < 4 else { return nil }
+        guard revision == attachmentRevision, photos.count < 9 else { return nil }
         let small = await Task.detached(priority: .userInitiated) {
             Picture.shrink(data, longest: 1568)?.data
         }.value
         guard !Task.isCancelled, revision == attachmentRevision, selection == nil || selection == picks,
-              photos.count < 4, let small else { return nil }
+              photos.count < 9, let small else { return nil }
         withAnimation(Ink.Motion.settle) { photos.append(small) }
         return small
     }

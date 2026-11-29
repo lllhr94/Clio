@@ -1760,10 +1760,10 @@ private struct TableBlock: View {
         .inkBlock()
         .contextMenu {
             Button(L.t("actions.copy"), systemImage: "doc.on.doc") {
-                UIPasteboard.general.string = Self.plainTSV(table)
+                ClipboardFeedback.copy(Self.plainTSV(table))
             }
             Button("复制 Markdown", systemImage: "tablecells") {
-                UIPasteboard.general.string = Self.markdownSource(table)
+                ClipboardFeedback.copy(Self.markdownSource(table))
             }
         }
     }

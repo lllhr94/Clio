@@ -121,7 +121,7 @@ struct ChatPage: View {
     @ScaledMetric(relativeTo: .body) var textScale: CGFloat = 1
     var largeText: Bool { typeSize.isAccessibilitySize }
 
-    @FocusState var typing: Bool
+    @State var typing: Bool = false
     @State var voice = AVSpeechSynthesizer()
 
     var isComposerFocused: Bool {
@@ -732,7 +732,7 @@ struct ChatPage: View {
         photos: Binding<[Data]>,
         files: Binding<[String]>,
         draftAttachmentQueuedIds: Binding<[UUID]>,
-        typing: FocusState<Bool>.Binding,
+        typing: Binding<Bool>,
         focusBridge: ChatComposerFocusBridge? = nil
     ) {
         guard let back = team.unqueue(chat.key, item.id, deferRemoval: true) else { return }
@@ -879,7 +879,7 @@ struct ChatPage: View {
     }
 
     func hostedBottomStack(
-        typing focusBinding: FocusState<Bool>.Binding,
+        typing focusBinding: Binding<Bool>,
         effectiveBottomOcclusion: CGFloat,
         hostViewportHeight: CGFloat,
         topBarHeight: CGFloat
@@ -937,6 +937,13 @@ struct ChatPage: View {
             onListen: listen,
             onRedoFrom: { entry, text in redo(from: entry, text: text) },
             onPasteChange: { old, new in keepLongPaste(old, new) },
+            onPasteImage: { data in
+                Task {
+                    if await addPhoto(data, revision: attachmentRevision) != nil {
+                        ToastCenter.shared.show(L.t("chat.imagePasted"), symbol: "photo", tint: Ink.ok)
+                    }
+                }
+            },
             onReceiveURLs: { urls in receive(urls) },
             fileNote: { fileNote },
             outgoingText: { outgoing },
