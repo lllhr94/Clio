@@ -242,8 +242,16 @@ final class ArchiveReaderAndDocumentExtractorTests: XCTestCase {
         XCTAssertEqual(decoded.encodingName, "GB18030")
         XCTAssertEqual(decoded.text, "中文 GBK 编码测试文件，保证不乱码。")
 
-        // 7. Binary rejection
+        // 7. UTF-16 with BOM vs binary payloads masquerading as UTF-16 BOM
+        let utf16Data = try XCTUnwrap("UTF-16 中文文档".data(using: .utf16))
+        let utf16Decoded = try XCTUnwrap(DocumentExtractor.extract(data: utf16Data, fileName: "utf16.txt"))
+        XCTAssertEqual(utf16Decoded.encodingName, "UTF-16")
+        XCTAssertEqual(utf16Decoded.text, "UTF-16 中文文档")
+
+        // 8. Binary rejection (PNG header, truncated odd-length BOM+NUL, BOM+NUL code unit)
         let pngHeader = Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00])
         XCTAssertNil(DocumentExtractor.decodeText(pngHeader))
+        XCTAssertNil(DocumentExtractor.decodeText(Data([0xFF, 0xFE, 0x00])))
+        XCTAssertNil(DocumentExtractor.decodeText(Data([0xFF, 0xFE, 0x00, 0x00])))
     }
 }

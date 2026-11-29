@@ -88,17 +88,21 @@ public enum DocumentExtractor {
 
         // 1. UTF-8 with BOM
         if data.count >= 3, data[data.startIndex] == 0xEF, data[data.startIndex + 1] == 0xBB, data[data.startIndex + 2] == 0xBF {
-            if let s = String(data: data.dropFirst(3), encoding: .utf8) {
+            if let s = String(data: data.dropFirst(3), encoding: .utf8),
+               !s.unicodeScalars.contains(UnicodeScalar(0)),
+               passesPrintableCheck(s) {
                 return (normalizeLineEndings(s), "UTF-8")
             }
         }
 
-        // 2. UTF-16 BOM (LE / BE)
-        if data.count >= 2 {
+        // 2. UTF-16 BOM (LE / BE) — valid UTF-16 requires an even byte count and no NUL scalars
+        if data.count >= 2, data.count % 2 == 0 {
             let b0 = data[data.startIndex]
             let b1 = data[data.startIndex + 1]
             if (b0 == 0xFF && b1 == 0xFE) || (b0 == 0xFE && b1 == 0xFF) {
-                if let s = String(data: data, encoding: .utf16) {
+                if let s = String(data: data, encoding: .utf16),
+                   !s.unicodeScalars.contains(UnicodeScalar(0)),
+                   passesPrintableCheck(s) {
                     return (normalizeLineEndings(s), "UTF-16")
                 }
             }
