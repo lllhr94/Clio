@@ -969,6 +969,7 @@ struct ChatComposerBarView: View {
                 onStartMultiSelect: onStartMultiSelect
             )
         }
+        .frame(maxWidth: .infinity)
         .padding(.bottom, 8 * UIScale.factor)
         .onChange(of: chat.key) { _, _ in
             thinkingPopoverOpen = false
@@ -991,6 +992,7 @@ private struct ChatComposerThinkingPopoverCard: View {
                 onSelect: onSelect
             )
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, Ink.Space.l)
         .padding(.vertical, Ink.Space.m)
         .frostedChatChrome(in: RoundedRectangle(cornerRadius: Ink.Radius.card, style: .continuous))
@@ -1411,6 +1413,7 @@ private struct ChatComposerMainCard: View {
                 outgoingText: outgoingText
             )
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, 8 * ChatBarMetrics.scale)
         .padding(.vertical, 7 * ChatBarMetrics.scale)
         .frostedChatChrome(in: RoundedRectangle(cornerRadius: max(26 * ChatBarMetrics.scale, Ink.Radius.card), style: .continuous))
@@ -1931,6 +1934,9 @@ private struct ChatComposerAccessoryCore: View {
         let model = ThinkingSliderModel(offeredSelections: offered, savedSelection: saved)
         if model.hasAdjustableStops || model.isUnfulfilled {
             let isActive = thinkingPopoverOpen || !model.isDefault
+            let showIdleLabel = !composing && model.isDefault
+            let showActiveLabel = !model.isDefault
+            let showCapsule = isActive || showIdleLabel
             Button {
                 Haptics.tick(0.45)
                 withAnimation(ClioTransition.shouldSimplifyMotion ? nil : Ink.Motion.quick) {
@@ -1940,21 +1946,33 @@ private struct ChatComposerAccessoryCore: View {
                 HStack(spacing: 3 * ChatBarMetrics.scale) {
                     Image(systemName: isActive ? "sparkles" : "sparkle")
                         .font(.system(size: Ink.Size.small, weight: .semibold))
-                    if !model.isDefault {
+                    if showActiveLabel {
                         Text(model.headerTitle)
                             .font(.system(size: Ink.Size.micro, weight: .semibold))
+                            .lineLimit(1)
+                    } else if showIdleLabel {
+                        Text(L.t("chat.thinking"))
+                            .font(.system(size: Ink.Size.micro, weight: .medium))
                             .lineLimit(1)
                     }
                 }
                 .foregroundStyle(model.isUnfulfilled ? Ink.warn : (isActive ? Ink.accent : Ink.inkSoft))
-                .padding(.horizontal, model.isDefault ? 0 : Ink.Space.s)
-                .frame(minWidth: ChatBarMetrics.controlHeight * 0.88, minHeight: ChatBarMetrics.controlHeight)
+                .padding(.horizontal, showCapsule ? Ink.Space.s : 0)
+                .frame(minWidth: ChatBarMetrics.controlHeight * 0.88, minHeight: ChatBarMetrics.controlHeight * 0.84)
                 .background(
-                    (thinkingPopoverOpen || !model.isDefault) ? Ink.accentWash : Color.clear,
+                    isActive ? Ink.accentWash : (showIdleLabel ? Ink.surfaceSubtle : Color.clear),
                     in: Capsule(style: .continuous)
                 )
+                .overlay {
+                    if showIdleLabel && !isActive {
+                        Capsule(style: .continuous)
+                            .strokeBorder(Ink.rule.opacity(0.75), lineWidth: 0.75)
+                    }
+                }
+                .fixedSize(horizontal: true, vertical: false)
             }
             .buttonStyle(PressStyle(haptic: false, grow: 4))
+            .fixedSize(horizontal: true, vertical: false)
             .accessibilityLabel(L.t("thinking.composerButton"))
             .accessibilityValue(model.headerTitle)
         }
@@ -2081,7 +2099,7 @@ private struct ChatDraftFieldCore: View {
             onPasteImage: onPasteImage
         )
         .id("chat-composer-text-field")
-        .frame(minHeight: ChatBarMetrics.controlHeight)
+        .frame(maxWidth: .infinity, minHeight: ChatBarMetrics.controlHeight, alignment: .leading)
     }
 }
 

@@ -134,10 +134,9 @@ final class ComposerUITextView: UITextView {
     }
 
     override var intrinsicContentSize: CGSize {
-        let width = bounds.width > 0 ? bounds.width : UIView.noIntrinsicMetric
-        let measureWidth = bounds.width > 0 ? bounds.width : 240
+        let measureWidth = bounds.width > 44 ? bounds.width : 240
         let result = resolvedLayout(forWidth: measureWidth)
-        return CGSize(width: width, height: result.height)
+        return CGSize(width: UIView.noIntrinsicMetric, height: result.height)
     }
 
     /// Walks up to the enclosing `UIHostingController`'s root view and invalidates its intrinsic size
@@ -302,22 +301,27 @@ struct ChatComposerTextView: UIViewRepresentable {
     }
 
     func sizeThatFits(_ proposal: ProposedViewSize, uiView: ComposerUITextView, context: Context) -> CGSize? {
-        let width: CGFloat
-        if let proposed = proposal.width, proposed.isFinite, proposed > 0 {
-            width = proposed
-        } else if uiView.bounds.width > 0 {
-            width = uiView.bounds.width
-        } else {
-            width = 240
-        }
-        let result = uiView.resolvedLayout(forWidth: width)
-        if uiView.isScrollEnabled != result.scrollable {
-            uiView.isScrollEnabled = result.scrollable
-            if !result.scrollable && uiView.contentOffset.y != 0 {
-                uiView.setContentOffset(.zero, animated: false)
+        if let proposed = proposal.width {
+            if proposed == 0 {
+                return CGSize(width: 44, height: uiView.minComposerHeight)
+            }
+            if proposed.isFinite, proposed > 0 {
+                let result = uiView.resolvedLayout(forWidth: proposed)
+                if uiView.isScrollEnabled != result.scrollable {
+                    uiView.isScrollEnabled = result.scrollable
+                    if !result.scrollable && uiView.contentOffset.y != 0 {
+                        uiView.setContentOffset(.zero, animated: false)
+                    }
+                }
+                return CGSize(width: proposed, height: result.height)
             }
         }
-        return CGSize(width: width, height: result.height)
+        let measureWidth = uiView.bounds.width > 44 ? uiView.bounds.width : 240
+        let result = uiView.resolvedLayout(forWidth: measureWidth)
+        if proposal.width == .infinity {
+            return CGSize(width: 10_000, height: result.height)
+        }
+        return CGSize(width: measureWidth, height: result.height)
     }
 
     final class Coordinator: NSObject, UITextViewDelegate {

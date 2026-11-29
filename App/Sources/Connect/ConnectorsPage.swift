@@ -298,7 +298,7 @@ final class ConnectorWork: ObservableObject {
 
 /// One connector's page: big tile, status, the sign-in button (or a key), a token as the other way in,
 /// and once connected what it brought and 断开.
-private struct ConnectorDetail: View {
+struct ConnectorDetail: View {
     let connector: Connector
     @ObservedObject private var hills = Hills.shared
     @ObservedObject private var work = ConnectorWork.shared

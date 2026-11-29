@@ -117,6 +117,7 @@ private struct ChatHostedBottomDockRoot: View {
         Group {
             if let build = model.buildDock {
                 build($localTyping, model.effectiveBottomOcclusion, model.hostViewportHeight, model.topBarHeight)
+                    .frame(maxWidth: .infinity)
             } else {
                 EmptyView()
             }

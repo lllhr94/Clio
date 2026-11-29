@@ -42,7 +42,7 @@ struct ShotSettingsPage: View {
         "font", "tone", "voice", "context", "display", "search-engine", "notify",
         "prompts",
         "selftest", "v038-native-dark", "v038-native-light", "v038-canvas-dark", "v038-canvas-light",
-        "connectors-audit",
+        "connectors-audit", "connector-login-live", "connectors-nondcr",
     ]
 
     var body: some View {
@@ -90,6 +90,8 @@ struct ShotSettingsPage: View {
         case "v038-canvas-dark": Visual038ShowcasePage(mode: .canvas).preferredColorScheme(.dark)
         case "v038-canvas-light": Visual038ShowcasePage(mode: .canvas).preferredColorScheme(.light)
         case "connectors-audit": ConnectorsLiveAuditPage()
+        case "connector-login-live": ConnectorLoginLiveTestPage()
+        case "connectors-nondcr": ConnectorsNonDCRTestPage()
         #endif
         default: EmptyView()
         }
@@ -604,6 +606,98 @@ private struct ConnectorsLiveAuditPage: View {
                 return collected.sorted { $0.0 < $1.0 }.map(\.1)
             }
             rows = results
+            done = true
+        }
+    }
+}
+
+private struct ConnectorLoginLiveTestPage: View {
+    @State private var status = "即将执行真实「用 Notion 登录」全链路…"
+    @State private var started = false
+    private let notion = Connector.catalogByID["notion"]!
+
+    var body: some View {
+        NavigationStack {
+            ConnectorDetail(connector: notion)
+                .safeAreaInset(edge: .bottom) {
+                    Text(status)
+                        .font(Ink.mono(Ink.Size.micro))
+                        .foregroundStyle(Ink.ink)
+                        .padding(Ink.Space.s)
+                        .frame(maxWidth: .infinity)
+                        .background(Ink.paperRaised)
+                }
+        }
+        .onAppear {
+            guard !started else { return }
+            started = true
+            Task { @MainActor in
+                try? await Task.sleep(for: .milliseconds(600))
+                let wasFakeIP = PrivateNetworkPolicy.shared.fakeIPCompatEnabled
+                PrivateNetworkPolicy.shared.fakeIPCompatEnabled = true
+                defer { PrivateNetworkPolicy.shared.fakeIPCompatEnabled = wasFakeIP }
+                status = "正在调用 ConnectorWork.connect(notion)…"
+                let err = await ConnectorWork.shared.connect(notion, token: nil, options: MCPLoginOptions())
+                status = err ?? "连接成功"
+            }
+        }
+    }
+}
+
+private struct ConnectorsNonDCRTestPage: View {
+    struct Row: Identifiable {
+        let id: String
+        let name: String
+        let detail: String
+    }
+
+    @State private var rows: [Row] = []
+    @State private var done = false
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: Ink.Space.s) {
+                Text(done ? "非 DCR 与 Fake-IP 报错实测完成" : "实测中…")
+                    .font(.system(size: Ink.Size.title, weight: .bold))
+                    .foregroundStyle(Ink.ink)
+                ForEach(rows) { item in
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(item.name)
+                            .font(.system(size: Ink.Size.sub, weight: .semibold))
+                            .foregroundStyle(Ink.ink)
+                        Text(item.detail)
+                            .font(.system(size: Ink.Size.small))
+                            .foregroundStyle(Ink.stop)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(Ink.Space.m)
+                    .paperCard()
+                }
+            }
+            .padding(Ink.Space.page)
+        }
+        .background(Ink.paper.ignoresSafeArea())
+        .task {
+            let wasFakeIP = PrivateNetworkPolicy.shared.fakeIPCompatEnabled
+            defer { PrivateNetworkPolicy.shared.fakeIPCompatEnabled = wasFakeIP }
+            var out: [Row] = []
+
+            // 1. Test Notion with fakeIPCompat OFF (what user hits if they haven't enabled it)
+            PrivateNetworkPolicy.shared.fakeIPCompatEnabled = false
+            if let notion = Connector.catalogByID["notion"] {
+                let err = await ConnectorWork.shared.connect(notion, token: nil, options: MCPLoginOptions())
+                out.append(Row(id: "notion-nofakeip", name: "Notion（未开 Fake-IP 兼容）", detail: err ?? "成功"))
+            }
+
+            // 2. Test the 4 non-DCR / allowlist providers with fakeIPCompat ON
+            PrivateNetworkPolicy.shared.fakeIPCompatEnabled = true
+            for id in ["github", "asana", "box", "figma"] {
+                guard let c = Connector.catalogByID[id] else { continue }
+                let err = await ConnectorWork.shared.connect(c, token: nil, options: MCPLoginOptions())
+                out.append(Row(id: id, name: "\(c.name)（直接点登录）", detail: err ?? "成功"))
+            }
+            rows = out
             done = true
         }
     }

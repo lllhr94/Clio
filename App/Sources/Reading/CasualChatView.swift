@@ -365,7 +365,7 @@ struct CasualChatView<TopBar: View>: View {
                     handoffCasualImageData(data)
                 }
             )
-            .frame(minHeight: 34)
+            .frame(maxWidth: .infinity, minHeight: 34, alignment: .leading)
 
             Button {
                 let text = draftInput.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -385,6 +385,7 @@ struct CasualChatView<TopBar: View>: View {
             .buttonStyle(.plain)
             .disabled(draftInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
         }
+        .frame(maxWidth: .infinity)
         .padding(.horizontal, Ink.Space.s)
         .padding(.vertical, 6 * UIScale.factor)
         .frostedChatChrome(in: RoundedRectangle(cornerRadius: max(26 * ChatBarMetrics.scale, Ink.Radius.card), style: .continuous))
