@@ -10,6 +10,19 @@ public struct ImagePart: Codable, Hashable, Sendable {
     }
 }
 
+/// Binary document attachment passed natively to supporting providers (Anthropic `document`, OpenAI Responses `input_file`).
+public struct DocumentPart: Codable, Hashable, Sendable {
+    public var filename: String
+    public var mediaType: String
+    public var data: Data
+
+    public init(filename: String, mediaType: String = "application/pdf", data: Data) {
+        self.filename = filename
+        self.mediaType = mediaType
+        self.data = data
+    }
+}
+
 public struct ToolCall: Codable, Equatable, Sendable {
     public var id: String
     public var name: String
@@ -105,6 +118,8 @@ public struct Message: Codable, Equatable, Sendable {
     public var role: Role
     public var text: String
     public var images: [ImagePart]
+    /// Optional binary documents (e.g. native PDF pass-through <= 10 MiB). Nil in older transcripts.
+    public var documents: [DocumentPart]?
     /// Opaque names for tool images saved by the host. Older transcripts do not have this field.
     public var mediaReferences: [String]?
     /// The tool that originally supplied a reopened image.
@@ -128,6 +143,7 @@ public struct Message: Codable, Equatable, Sendable {
         role: Role,
         text: String,
         images: [ImagePart] = [],
+        documents: [DocumentPart]? = nil,
         reasoning: String? = nil,
         toolCalls: [ToolCall] = [],
         toolCallId: String? = nil,
@@ -138,6 +154,7 @@ public struct Message: Codable, Equatable, Sendable {
         self.role = role
         self.text = text
         self.images = images
+        self.documents = documents
         self.reasoning = reasoning
         self.toolCalls = toolCalls
         self.toolCallId = toolCallId
@@ -146,8 +163,8 @@ public struct Message: Codable, Equatable, Sendable {
         self.continuationPayloads = continuationPayloads
     }
 
-    public static func user(_ text: String, images: [ImagePart] = []) -> Message {
-        Message(role: .user, text: text, images: images)
+    public static func user(_ text: String, images: [ImagePart] = [], documents: [DocumentPart]? = nil) -> Message {
+        Message(role: .user, text: text, images: images, documents: documents)
     }
 
     public static func assistant(_ text: String, toolCalls: [ToolCall] = [], reasoning: String? = nil) -> Message {

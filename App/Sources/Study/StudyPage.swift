@@ -946,10 +946,13 @@ struct StudyFile: View {
     @State private var allowedRoot: URL?
     @State private var resolvedShareURL: URL?
     @State private var quickLookURL: URL?
+    @State private var transcribingAudio = false
+    @State private var audioTranscript: String?
 
     private var ext: String { url.pathExtension.lowercased() }
     private var isArchive: Bool { ArchiveReader.isArchiveURL(url) }
     private var isStructuredDoc: Bool { DocumentExtractor.structuredExtensions.contains(ext) }
+    private var isAudioFile: Bool { VoiceTranscription.isAudioURL(url) }
     private var interactive: Bool { InteractiveDocument.supports(url) }
     private var taskKey: String { (mount?.id ?? "desk") + "|" + url.path + "|\(initialPage ?? 0)" }
     private var markdown: Bool { ["md", "markdown", "txt"].contains(ext) }
@@ -1052,6 +1055,24 @@ struct StudyFile: View {
                     Button(plain ? (table ? L.t("files.showTable") : L.t("files.showFormatted")) : L.t("files.showSource")) { plain.toggle() }
                 } else if isStructuredDoc && text != nil && quickLookURL != nil {
                     Button(plain ? L.t("files.showFormatted") : L.t("files.showPlainText")) { plain.toggle() }
+                } else if isAudioFile, let targetURL = resolvedShareURL {
+                    Button(transcribingAudio ? "转写中…" : "转文字") {
+                        guard !transcribingAudio else { return }
+                        transcribingAudio = true
+                        Haptics.light()
+                        Task {
+                            defer { transcribingAudio = false }
+                            do {
+                                let result = try await VoiceTranscription.transcribeAudioFile(at: targetURL)
+                                audioTranscript = result
+                                Haptics.tick(0.5)
+                            } catch {
+                                Haptics.lock()
+                                ToastCenter.shared.show(error.localizedDescription, symbol: "waveform", tint: Ink.stop)
+                            }
+                        }
+                    }
+                    .disabled(transcribingAudio)
                 }
                 if let resolvedShareURL {
                     ShareLink(item: resolvedShareURL) { Image(systemName: "square.and.arrow.up") }
@@ -1150,6 +1171,31 @@ struct StudyFile: View {
             allowedRoot = nil
             resolvedShareURL = nil
             quickLookURL = nil
+        }
+        .sheet(isPresented: Binding(get: { audioTranscript != nil }, set: { if !$0 { audioTranscript = nil } })) {
+            NavigationStack {
+                ScrollView {
+                    Text(audioTranscript ?? "")
+                        .font(Ink.reading)
+                        .foregroundStyle(Ink.ink)
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(Ink.Space.page)
+                }
+                .background(Ink.paper.ignoresSafeArea())
+                .navigationTitle("音频转写")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItemGroup(placement: .topBarTrailing) {
+                        Button(L.t("actions.copy"), systemImage: "doc.on.doc") {
+                            if let transcript = audioTranscript {
+                                ClipboardFeedback.copy(transcript)
+                            }
+                        }
+                        Button(L.t("actions.done")) { audioTranscript = nil }
+                    }
+                }
+            }
         }
     }
 

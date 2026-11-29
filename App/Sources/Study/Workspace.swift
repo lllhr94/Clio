@@ -927,6 +927,50 @@ enum Workspace {
                 return ToolOutput(error.localizedDescription, isError: true)
             }
         })
+        tools.append(DeskTool(
+            name: "transcribe_audio",
+            description: "把书案或挂载文件夹里的音频文件（.m4a/.mp3/.wav/.aac/.ogg/.flac）转写成文字，用于听取录音、会议或语音备忘。优先使用已配置的云端语音转写，未配置时回退系统语音识别。",
+            parameters: [
+                "type": "object",
+                "properties": ["path": pathParameter],
+                "required": ["path"],
+            ],
+            label: { "转写音频：\((($0["path"]?.string ?? "") as NSString).lastPathComponent)" }
+        ) { arguments in
+            let rawPath = arguments["path"]?.string ?? ""
+            guard !rawPath.isEmpty else { return ToolOutput("要转写哪个音频文件？", isError: true) }
+            do {
+                let target = try parse(rawPath)
+                let fileURL: URL
+                var mountToken: MountedFolders.ScopeToken? = nil
+                switch target {
+                case .desk(let url, _):
+                    guard isInsideRealRoot(url, root: root) else {
+                        return ToolOutput("路径越界，无法读取音频。", isError: true)
+                    }
+                    fileURL = url
+                case .mounted(let mount, let innerParts, _):
+                    guard let opened = MountedFolders.openForUI(mount) else {
+                        return ToolOutput("挂载文件夹当前不可用。", isError: true)
+                    }
+                    mountToken = opened.token
+                    let mountedURL = innerParts.reduce(opened.url) { $0.appendingPathComponent($1) }
+                    guard isInsideRealRoot(mountedURL, root: opened.url) else {
+                        mountToken?.stop()
+                        return ToolOutput("路径越界，无法读取音频。", isError: true)
+                    }
+                    fileURL = mountedURL
+                case .mountsRoot:
+                    return ToolOutput("请指定具体的音频文件路径。", isError: true)
+                }
+                defer { mountToken?.stop() }
+                let transcript = try await VoiceTranscription.transcribeAudioFile(at: fileURL)
+                let secrets = Vault.allStrings().filter { !$0.isEmpty }.sorted { $0.count > $1.count }
+                return ToolOutput(Shell.clip(MemorySafety.redactSecrets(transcript, secrets: secrets)))
+            } catch {
+                return ToolOutput(error.localizedDescription, isError: true)
+            }
+        })
         tools.append(DeskTool(name: "run_js", description: "跑一段 JavaScript 算东西：算数、处理文本和数据、生成表格。用 console.log 输出；最后一个表达式的值也会返回。可以用 readFile(path) 读书案和挂载文件夹里的文件，用 writeFile(path, text) 写书案本地文件（不能写挂载文件夹；写挂载文件夹请改用 write_file 或 edit_file）。没有网络，没有 DOM。最多跑 10 秒。", parameters: ["type": "object", "properties": ["code": ["type": "string"]], "required": ["code"]], label: { _ in "书案：演算" }) { arguments in
             let collector = PreReadCollector()
             let output = await Reckoner.run(

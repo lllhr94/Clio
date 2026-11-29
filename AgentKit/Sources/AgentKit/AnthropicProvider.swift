@@ -473,6 +473,19 @@ public struct AnthropicProvider: ModelProvider {
                 var blocks: [[String: Any]] = message.images.map { image in
                     ["type": "image", "source": ["type": "base64", "media_type": image.mediaType, "data": image.data.base64EncodedString()]]
                 }
+                if let docs = message.documents, !docs.isEmpty {
+                    for doc in docs {
+                        blocks.append([
+                            "type": "document",
+                            "title": doc.filename,
+                            "source": [
+                                "type": "base64",
+                                "media_type": doc.mediaType,
+                                "data": doc.data.base64EncodedString(),
+                            ],
+                        ])
+                    }
+                }
                 if !message.text.isEmpty { blocks.append(["type": "text", "text": message.text]) }
                 add("user", blocks)
 

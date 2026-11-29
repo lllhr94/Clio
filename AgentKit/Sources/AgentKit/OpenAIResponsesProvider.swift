@@ -186,6 +186,15 @@ public struct OpenAIResponsesProvider: ModelProvider, CatalogReportingProvider {
                         "image_url": "data:\(image.mediaType);base64,\(image.data.base64EncodedString())",
                     ])
                 }
+                if let docs = message.documents, !docs.isEmpty {
+                    for doc in docs {
+                        parts.append([
+                            "type": "input_file",
+                            "filename": doc.filename,
+                            "file_data": "data:\(doc.mediaType);base64,\(doc.data.base64EncodedString())",
+                        ])
+                    }
+                }
                 if !message.text.isEmpty || parts.isEmpty {
                     parts.append(["type": "input_text", "text": message.text])
                 }

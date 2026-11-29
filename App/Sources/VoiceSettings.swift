@@ -1,5 +1,6 @@
 import Craft
 import Foundation
+import Speech
 import SwiftUI
 import UIKit
 
@@ -138,6 +139,86 @@ enum VoiceTranscription {
         }
     }
 
+    static let audioExtensions: Set<String> = ["m4a", "mp3", "wav", "aac", "ogg", "flac", "caf", "webm"]
+
+    nonisolated static func isAudioURL(_ url: URL) -> Bool {
+        audioExtensions.contains(url.pathExtension.lowercased())
+    }
+
+    nonisolated static func audioMimeType(for ext: String) -> String {
+        switch ext.lowercased() {
+        case "mp3": "audio/mpeg"
+        case "wav": "audio/wav"
+        case "aac": "audio/aac"
+        case "ogg": "audio/ogg"
+        case "flac": "audio/flac"
+        case "webm": "audio/webm"
+        case "caf": "audio/x-caf"
+        default: "audio/mp4"
+        }
+    }
+
+    /// Transcribes a local audio file using configured cloud STT when available, falling back to iOS Speech Recognition.
+    static func transcribeAudioFile(at url: URL) async throws -> String {
+        if mode == .cloud,
+           case .success(let endpoint) = validateEndpoint(baseURL) {
+            let cleanModel = model.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !cleanModel.isEmpty {
+                let apiKey = await readKey(for: endpoint)
+                return try await transcribe(
+                    fileURL: url,
+                    endpoint: endpoint,
+                    apiKey: apiKey,
+                    model: cleanModel,
+                    language: language
+                )
+            }
+        }
+        return try await transcribeWithSystemSpeech(at: url)
+    }
+
+    private static func transcribeWithSystemSpeech(at url: URL) async throws -> String {
+        let status: SFSpeechRecognizerAuthorizationStatus = await withCheckedContinuation { continuation in
+            SFSpeechRecognizer.requestAuthorization { auth in
+                continuation.resume(returning: auth)
+            }
+        }
+        guard status == .authorized else {
+            throw Problem.message("未获得系统语音识别权限；可在系统设置开启，或在 Clio「语音设置」里配置云端转写。")
+        }
+        let localeID = language.trimmingCharacters(in: .whitespacesAndNewlines)
+        let recognizer = (localeID.isEmpty ? nil : SFSpeechRecognizer(locale: Locale(identifier: localeID)))
+            ?? SFSpeechRecognizer(locale: Locale(identifier: "zh-CN"))
+            ?? SFSpeechRecognizer()
+        guard let recognizer, recognizer.isAvailable else {
+            throw Problem.message("系统语音识别当前不可用，请稍后再试或在「语音设置」里启用云端转写。")
+        }
+        let request = SFSpeechURLRecognitionRequest(url: url)
+        request.shouldReportPartialResults = false
+        return try await withCheckedThrowingContinuation { continuation in
+            var resumed = false
+            var task: SFSpeechRecognitionTask?
+            task = recognizer.recognitionTask(with: request) { result, error in
+                guard !resumed else { return }
+                if let error {
+                    resumed = true
+                    task?.cancel()
+                    continuation.resume(throwing: Problem.message("语音转写失败：\(error.localizedDescription)"))
+                    return
+                }
+                if let result, result.isFinal {
+                    resumed = true
+                    let text = result.bestTranscription.formattedString.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if text.isEmpty {
+                        continuation.resume(throwing: Problem.message("没有识别出清晰的语音文字。"))
+                    } else {
+                        continuation.resume(returning: text)
+                    }
+                }
+            }
+        }
+    }
+
     /// Uploads a recorded `.m4a` file to an OpenAI-compatible `/audio/transcriptions` endpoint.
     nonisolated static func transcribe(fileURL: URL, endpoint: URL, apiKey: String, model: String, language: String) async throws -> String {
         guard VoiceEndpoint.allowsTransport(endpoint) else {
@@ -165,9 +246,11 @@ enum VoiceTranscription {
         if !cleanLang.isEmpty {
             appendField("language", cleanLang)
         }
+        let uploadName = fileURL.lastPathComponent.isEmpty ? "voice.m4a" : fileURL.lastPathComponent
+        let mimeType = Self.audioMimeType(for: fileURL.pathExtension)
         body.append(Data("--\(boundary)\r\n".utf8))
-        body.append(Data("Content-Disposition: form-data; name=\"file\"; filename=\"voice.m4a\"\r\n".utf8))
-        body.append(Data("Content-Type: audio/mp4\r\n\r\n".utf8))
+        body.append(Data("Content-Disposition: form-data; name=\"file\"; filename=\"\(uploadName)\"\r\n".utf8))
+        body.append(Data("Content-Type: \(mimeType)\r\n\r\n".utf8))
         body.append(audioData)
         body.append(Data("\r\n--\(boundary)--\r\n".utf8))
 

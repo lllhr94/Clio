@@ -260,7 +260,11 @@ struct PlusSheet: View {
                     group {
                         line("camera", "拍照") { choose(.camera) }
                         divider
+                        line("doc.viewfinder", "扫描文档") { choose(.scan) }
+                        divider
                         line("folder", "添加文件") { choose(.files) }
+                        divider
+                        line("books.vertical", Words.t("从书案选文件")) { choose(.desk) }
                     }
                     group {
                         line("checkmark.shield", Words.t("本事"), value: abilitiesSummary) { abilities = true }

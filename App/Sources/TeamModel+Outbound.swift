@@ -105,6 +105,25 @@ extension TeamModel {
                     withheld = true
                 }
             }
+            let supportsNativePDF = endpoint.kind == .anthropic
+                || endpoint.kind == .openaiResponses
+                || endpoint.kind == .openaiCodex
+            let allowsUserBinary = expected.map { self.settings.allowsOutbound($0, .userImage) } ?? false
+            if supportsNativePDF && allowsUserBinary {
+                // Attach eligible local PDFs (<= 10 MiB) referenced on the latest user turn natively for full layout/chart fidelity.
+                if let lastUserIdx = request.messages.lastIndex(where: { $0.role == .user }),
+                   (request.messages[lastUserIdx].documents ?? []).isEmpty {
+                    let nativePDFs = Self.resolveNativePDFParts(in: request.messages[lastUserIdx].text)
+                    if !nativePDFs.isEmpty {
+                        request.messages[lastUserIdx].documents = nativePDFs
+                    }
+                }
+            }
+            for index in request.messages.indices where !(request.messages[index].documents ?? []).isEmpty {
+                if !supportsNativePDF || !allowsUserBinary {
+                    request.messages[index].documents = nil
+                }
+            }
             if withheld, !descriptions.notifiedWithholding, PetNews.shared.focused == chat {
                 descriptions.notifiedWithholding = true
                 ToastCenter.shared.show(L.t("settings.outboundImageWithheld"), symbol: "lock.shield",
@@ -119,6 +138,35 @@ extension TeamModel {
         if let recipient, !settings.endpoints.contains(where: { $0.recipientIdentity == recipient }) {
             throw TeamError(message: L.t("settings.outboundRecipientChanged"))
         }
+    }
+
+    nonisolated static let maxNativePDFBytes = 10 * 1024 * 1024
+
+    /// Resolves up to 2 eligible local PDF files (<= 10 MiB each) referenced by Clio's attachment note (`书案/...pdf` or `文件/...pdf`).
+    nonisolated static func resolveNativePDFParts(in userText: String) -> [DocumentPart] {
+        guard userText.lowercased().contains(".pdf") else { return [] }
+        guard let regex = try? NSRegularExpression(pattern: #"(?:书案|文件)/([^\n\]\)）]+?\.pdf)"#, options: [.caseInsensitive]) else {
+            return []
+        }
+        let ns = userText as NSString
+        let matches = regex.matches(in: userText, range: NSRange(location: 0, length: ns.length))
+        var seen = Set<String>()
+        var parts: [DocumentPart] = []
+        for match in matches {
+            let rel = ns.substring(with: match.range(at: 1)).trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !rel.isEmpty, seen.insert(rel).inserted else { continue }
+            guard let ref = WorkspaceFileRef.resolve(rel),
+                  let values = try? ref.url.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey]),
+                  values.isRegularFile == true,
+                  let size = values.fileSize, size > 0, size <= maxNativePDFBytes,
+                  let data = try? Data(contentsOf: ref.url, options: .mappedIfSafe),
+                  data.count <= maxNativePDFBytes else {
+                continue
+            }
+            parts.append(DocumentPart(filename: ref.url.lastPathComponent, mediaType: "application/pdf", data: data))
+            if parts.count >= 2 { break }
+        }
+        return parts
     }
 
     nonisolated static func withholdingImages(_ message: Message) -> Message {

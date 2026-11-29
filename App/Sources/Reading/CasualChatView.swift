@@ -3,6 +3,7 @@ import Craft
 import PhotosUI
 import SwiftUI
 import UIKit
+import UniformTypeIdentifiers
 
 enum ChatTrackMode: String, CaseIterable, Hashable {
     case formal
@@ -38,12 +39,17 @@ struct CasualChatView<TopBar: View>: View {
     @StateObject private var controller: CasualTrackController
     @StateObject private var stickers = StickerPackStore.shared
     @State private var draftInput = ""
+    @State private var composerFocused = false
     @State private var showingStickers = false
+    @State private var importingCasualFile = false
+    @State private var pickingCasualPhoto = false
+    @State private var casualPhotoPick: PhotosPickerItem?
     @State private var pendingHandoffSummary: String?
     @State private var reviewCandidateText: String?
     @State private var selectedPhotoItem: PhotosPickerItem?
     @State private var isNearBottom = true
     @State private var pendingUserAutoScroll = false
+    @Environment(\.colorScheme) private var colorScheme
 
     init(
         team: TeamModel,
@@ -308,24 +314,58 @@ struct CasualChatView<TopBar: View>: View {
     }
 
     private var composerBar: some View {
-        HStack(spacing: Ink.Space.s) {
-            Button {
-                Haptics.light()
-                showingStickers = true
+        let traits = UITraitCollection(userInterfaceStyle: colorScheme == .dark ? .dark : .light)
+        let inkColor = UIColor(Ink.ink).resolvedColor(with: traits)
+        let softColor = UIColor(Ink.inkSoft).resolvedColor(with: traits)
+        let accentColor = UIColor(Ink.accent).resolvedColor(with: traits)
+        return HStack(alignment: .bottom, spacing: Ink.Space.s) {
+            Menu {
+                Button("添加照片（转入正式对话）", systemImage: "photo") {
+                    pickingCasualPhoto = true
+                }
+                Button("添加文件（转入正式对话）", systemImage: "doc") {
+                    importingCasualFile = true
+                }
+                Button(L.t("casual.stickersTitle"), systemImage: "face.smiling") {
+                    showingStickers = true
+                }
             } label: {
-                Image(systemName: "face.smiling")
+                Image(systemName: "plus")
                     .font(.system(size: Ink.Size.body, weight: .medium))
                     .foregroundStyle(Ink.inkSoft)
                     .frame(width: 34, height: 34)
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel(L.t("casual.stickersTitle"))
+            .accessibilityLabel("添加表情、图片或文件")
+            .photosPicker(isPresented: $pickingCasualPhoto, selection: $casualPhotoPick, matching: .images)
+            .fileImporter(isPresented: $importingCasualFile, allowedContentTypes: [.item], allowsMultipleSelection: true) { result in
+                if case .success(let urls) = result {
+                    handoffCasualFiles(urls)
+                }
+            }
+            .task(id: casualPhotoPick) {
+                guard let item = casualPhotoPick else { return }
+                defer { casualPhotoPick = nil }
+                if let data = try? await item.loadTransferable(type: Data.self) {
+                    handoffCasualImageData(data)
+                }
+            }
 
-            TextField(L.format("casual.inputPlaceholder", bot.name), text: $draftInput, axis: .vertical)
-                .lineLimit(1...4)
-                .font(Ink.reading)
-                .padding(.horizontal, Ink.Space.xs)
-                .padding(.vertical, Ink.Space.xs)
+            ChatComposerTextView(
+                text: $draftInput,
+                placeholder: L.format("casual.inputPlaceholder", bot.name),
+                font: UIFont.systemFont(ofSize: ChatBarMetrics.iconFontSize),
+                textColor: inkColor,
+                placeholderColor: softColor,
+                tintColor: accentColor,
+                minHeight: 34,
+                maxLines: 4,
+                isFocused: $composerFocused,
+                accessibilityLabelText: L.format("casual.inputPlaceholder", bot.name),
+                onPasteImage: { data in
+                    handoffCasualImageData(data)
+                }
+            )
+            .frame(minHeight: 34)
 
             Button {
                 let text = draftInput.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -355,6 +395,45 @@ struct CasualChatView<TopBar: View>: View {
                 .padding(.top, -20)
                 .ignoresSafeArea(edges: .bottom)
                 .allowsHitTesting(false)
+        }
+    }
+
+    private func handoffCasualFiles(_ urls: [URL]) {
+        guard !urls.isEmpty else { return }
+        let leases = urls.map(InboxImport.ScopedLease.init)
+        let currentDraft = draftInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        Task {
+            let paths = await Task.detached(priority: .userInitiated) {
+                leases.compactMap { try? InboxImport.copyOne($0) }
+            }.value
+            guard !paths.isEmpty else { return }
+            let fileLines = paths.map { "[\(($0 as NSString).lastPathComponent)](\(Words.t("书案"))/\($0))" }.joined(separator: "\n")
+            let combined = currentDraft.isEmpty ? "请帮我看看这些文件：\n\(fileLines)" : "\(currentDraft)\n\n\(fileLines)"
+            draftInput = ""
+            ToastCenter.shared.show("已带附件转入正式对话", symbol: "paperclip", tint: Ink.accent)
+            onHandoffToFormal(combined)
+        }
+    }
+
+    private func handoffCasualImageData(_ data: Data) {
+        let currentDraft = draftInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        Task {
+            let savedPath: String? = await Task.detached(priority: .userInitiated) {
+                guard let shrunk = Picture.shrink(data, longest: 1568)?.data else { return nil }
+                let inbox = Workspace.root.appendingPathComponent("收件", isDirectory: true)
+                try? FileManager.default.createDirectory(at: inbox, withIntermediateDirectories: true)
+                let stamp = InboxImport.localDayStamp()
+                let file = inbox.appendingPathComponent("图片-\(stamp)-\(UUID().uuidString.prefix(6)).jpg")
+                guard Workspace.isInsideRealRoot(file, root: inbox) else { return nil }
+                try? shrunk.write(to: file, options: .atomic)
+                return Workspace.relative(file)
+            }.value
+            guard let savedPath else { return }
+            let note = "![图片](\(Words.t("书案"))/\(savedPath))"
+            let combined = currentDraft.isEmpty ? "请帮我看看这张图：\n\(note)" : "\(currentDraft)\n\n\(note)"
+            draftInput = ""
+            ToastCenter.shared.show("已带图片转入正式对话", symbol: "photo", tint: Ink.accent)
+            onHandoffToFormal(combined)
         }
     }
 
