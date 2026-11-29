@@ -1128,6 +1128,7 @@ final class ChatAssistantCell: UICollectionViewCell, ChatRevealDisplayClient {
             case .visual(let payload, let sliceIndex):
                 let vb = ensureVisualBlockView(at: vbIndex)
                 vb.isHidden = false
+                vb.hostViewController = hostViewController
                 let heightKey = "visual|\(lineID)|\(sliceIndex)|\(widthKey)|\(style.styleKey)|\(payload.hashValue)"
                 vb.configure(
                     payload: payload,

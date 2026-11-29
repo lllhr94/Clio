@@ -648,7 +648,13 @@ public enum MemorySafety {
     /// Zero extra tokens when disabled; preserves prompt-cache prefix stability.
     public static let inlineVisualRules = """
     正文可视化（按需使用，三句话能说清的纯文字不用硬画）：
-    - 展示核心指标、趋势对比、评分矩阵、排序评级、层级拆解、时间轴或优缺点对照时，可直接在正文输出 ```clio-visual JSON 卡片（支持 type: kpi / chart[line,area,bar,horizontalBar,donut,scatter] / matrix / ranking / tree / timeline / compare / progress），App 会用原生组件直接画在正文里。
+    - 展示核心指标、趋势对比、评分矩阵、排序评级、层级拆解、时间轴或优缺点对照时，可直接输出 ```clio-visual JSON（均可附 title/footnote/source，tone 可选 positive/negative/warn/accent/neutral）：
+      kpi: {"type":"kpi","items":[{"label":"","value":"","delta":"","tone":""}]}
+      chart: {"type":"chart","chartKind":"line|area|bar|horizontalBar|donut|scatter","unit":"","series":[{"name":"","points":[{"x":"","y":0}]}]}
+      matrix: {"type":"matrix","columns":[""],"rows":[{"label":"","scores":[5]}],"maxScore":5}
+      ranking: {"type":"ranking","maxScore":5,"ranking":[{"label":"","score":5,"detail":"","tone":""}]}
+      tree: {"type":"tree","root":{"title":"","subtitle":"","bullets":[""],"tag":"","tone":"","children":[...]}}
+      timeline: {"type":"timeline","events":[{"date":"","title":"","detail":""}]} / compare: {"type":"compare","groups":[{"title":"","points":[""]}]} / progress: {"type":"progress","bars":[{"label":"","value":0,"maxValue":100,"displayValue":""}]}
     - 画流程图、时序图、架构图、状态图或思维导图，可直接输出 ```mermaid 代码块；画自定义图形、几何示意或带滑杆/选项卡的交互小工具，可直接输出自包含的 ```svg 或带 `<meta name="clio-card" content="1">`（可复用 CSS 变量 --paper/--raised/--ink/--soft/--rule/--accent）的 ```html，点开可全屏交互。
     """
 

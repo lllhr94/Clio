@@ -1216,6 +1216,7 @@ enum ChatMediaLayoutCache: Sendable {
 /// Reports exact rendered height back to `ChatListViewController` while never embedding live `WKWebView`s in scroll cells.
 @MainActor
 final class ChatVisualBlockView: UIView {
+    weak var hostViewController: UIViewController?
     private var hostingController: UIHostingController<InlineVisualCardView>?
     private var currentPayload: InlineVisualPayload?
     private var currentWidth: CGFloat = 0
@@ -1268,26 +1269,75 @@ final class ChatVisualBlockView: UIView {
             payload: payload,
             containerWidth: currentWidth,
             onMeasuredHeight: { [weak self] measured in
-                guard let self, let activePayload = self.currentPayload else { return }
-                let rounded = ceil(measured)
-                ChatMediaLayoutCache.storeVisualHeight(rounded, payload: activePayload, maxWidth: self.currentWidth, style: style)
-                if abs(rounded - self.lastReportedHeight) > 1.5 {
-                    self.lastReportedHeight = rounded
-                    self.onHeightChanged?(rounded)
-                }
+                self?.reportHeightIfNeeded(measured, style: style)
+            },
+            onExpandNative: { [weak self] spec in
+                self?.presentFullScreen(NativeVisualFullScreenSheet(spec: spec))
+            },
+            onExpandCanvas: { [weak self] src in
+                self?.presentFullScreen(InteractiveInlinePreviewPage(source: src, title: src.kind.displayBadge))
             }
         )
 
-        if let host = hostingController {
-            host.rootView = rootView
+        let host: UIHostingController<InlineVisualCardView>
+        if let existing = hostingController {
+            existing.rootView = rootView
+            host = existing
         } else {
-            let host = UIHostingController(rootView: rootView)
-            host.view.backgroundColor = .clear
-            host.safeAreaRegions = []
-            addSubview(host.view)
-            hostingController = host
+            let created = UIHostingController(rootView: rootView)
+            created.view.backgroundColor = UIColor.clear
+            created.safeAreaRegions = []
+            addSubview(created.view)
+            hostingController = created
+            host = created
+        }
+
+        let fitted = ceil(host.sizeThatFits(in: CGSize(width: currentWidth, height: UIView.layoutFittingExpandedSize.height)).height)
+        if fitted > 20 {
+            let activeStyle = style
+            DispatchQueue.main.async { [weak self] in
+                self?.reportHeightIfNeeded(fitted, style: activeStyle)
+            }
         }
         setNeedsLayout()
+    }
+
+    private func reportHeightIfNeeded(_ measured: CGFloat, style: ChatListStyle) {
+        guard let activePayload = currentPayload, measured > 20 else { return }
+        let rounded = ceil(measured)
+        ChatMediaLayoutCache.storeVisualHeight(rounded, payload: activePayload, maxWidth: currentWidth, style: style)
+        if abs(rounded - lastReportedHeight) > 1.5 {
+            lastReportedHeight = rounded
+            onHeightChanged?(rounded)
+        }
+    }
+
+    private func presentFullScreen<V: View>(_ content: V) {
+        guard let presenter = resolvedPresenter() else { return }
+        let sheet = UIHostingController(rootView: content)
+        sheet.modalPresentationStyle = .fullScreen
+        presenter.present(sheet, animated: true)
+    }
+
+    private func resolvedPresenter() -> UIViewController? {
+        var vc: UIViewController? = hostViewController
+        if vc == nil {
+            var r: UIResponder? = next
+            while let cur = r {
+                if let found = cur as? UIViewController {
+                    vc = found
+                    break
+                }
+                r = cur.next
+            }
+        }
+        if vc == nil {
+            vc = window?.rootViewController
+        }
+        while let presented = vc?.presentedViewController {
+            vc = presented
+        }
+        return vc
     }
 
     func resetForReuse() {

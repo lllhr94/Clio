@@ -23,7 +23,7 @@ enum CardStyleKit {
             let warn = dark ? "#d8a454" : "#b87924"
             let stop = dark ? "#e06d66" : "#c0483e"
             let wash = dark ? "rgba(255,255,255,0.06)" : "rgba(82,107,99,0.09)"
-            return ":root{color-scheme:\(dark ? "dark" : "light");--paper:\(paper);--raised:\(raised);--ink:\(ink);--soft:\(soft);--rule:\(rule);--accent:\(accent);--ok:\(ok);--warn:\(warn);--stop:\(stop);--wash:\(wash)}"
+            return ":root{color-scheme:\(dark ? "dark" : "light");--paper:\(paper);--raised:\(raised);--ink:\(ink);--soft:\(soft);--ink-soft:\(soft);--ink-faint:\(soft);--rule:\(rule);--accent:\(accent);--ok:\(ok);--warn:\(warn);--stop:\(stop);--wash:\(wash)}"
         }
     }
 

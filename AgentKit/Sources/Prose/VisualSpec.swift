@@ -56,6 +56,42 @@ public struct VisualCardSpec: Codable, Equatable, Hashable, Sendable {
         public let maxScore: Double?
         public let detail: String?
         public let tone: VisualTone?
+
+        private enum CodingKeys: String, CodingKey {
+            case label, name, title, score, rating, value, maxScore, max, detail, note, tone
+        }
+
+        public init(label: String, score: Double, maxScore: Double? = nil, detail: String? = nil, tone: VisualTone? = nil) {
+            self.label = label
+            self.score = score
+            self.maxScore = maxScore
+            self.detail = detail
+            self.tone = tone
+        }
+
+        public init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            label = try c.decodeIfPresent(String.self, forKey: .label)
+                ?? c.decodeIfPresent(String.self, forKey: .name)
+                ?? c.decode(String.self, forKey: .title)
+            score = try c.decodeIfPresent(Double.self, forKey: .score)
+                ?? c.decodeIfPresent(Double.self, forKey: .rating)
+                ?? c.decode(Double.self, forKey: .value)
+            maxScore = try c.decodeIfPresent(Double.self, forKey: .maxScore)
+                ?? c.decodeIfPresent(Double.self, forKey: .max)
+            detail = try c.decodeIfPresent(String.self, forKey: .detail)
+                ?? c.decodeIfPresent(String.self, forKey: .note)
+            tone = try c.decodeIfPresent(VisualTone.self, forKey: .tone)
+        }
+
+        public func encode(to encoder: Encoder) throws {
+            var c = encoder.container(keyedBy: CodingKeys.self)
+            try c.encode(label, forKey: .label)
+            try c.encode(score, forKey: .score)
+            try c.encodeIfPresent(maxScore, forKey: .maxScore)
+            try c.encodeIfPresent(detail, forKey: .detail)
+            try c.encodeIfPresent(tone, forKey: .tone)
+        }
     }
 
     public struct TreeNode: Codable, Equatable, Hashable, Sendable {
@@ -65,6 +101,45 @@ public struct VisualCardSpec: Codable, Equatable, Hashable, Sendable {
         public let tag: String?
         public let tone: VisualTone?
         public let children: [TreeNode]?
+
+        private enum CodingKeys: String, CodingKey {
+            case title, label, name, subtitle, bullets, lines, points, items, tag, badge, tone, children
+        }
+
+        public init(title: String, subtitle: String? = nil, bullets: [String]? = nil, tag: String? = nil, tone: VisualTone? = nil, children: [TreeNode]? = nil) {
+            self.title = title
+            self.subtitle = subtitle
+            self.bullets = bullets
+            self.tag = tag
+            self.tone = tone
+            self.children = children
+        }
+
+        public init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            title = try c.decodeIfPresent(String.self, forKey: .title)
+                ?? c.decodeIfPresent(String.self, forKey: .label)
+                ?? c.decode(String.self, forKey: .name)
+            subtitle = try c.decodeIfPresent(String.self, forKey: .subtitle)
+            bullets = try c.decodeIfPresent([String].self, forKey: .bullets)
+                ?? c.decodeIfPresent([String].self, forKey: .lines)
+                ?? c.decodeIfPresent([String].self, forKey: .points)
+                ?? c.decodeIfPresent([String].self, forKey: .items)
+            tag = try c.decodeIfPresent(String.self, forKey: .tag)
+                ?? c.decodeIfPresent(String.self, forKey: .badge)
+            tone = try c.decodeIfPresent(VisualTone.self, forKey: .tone)
+            children = try c.decodeIfPresent([TreeNode].self, forKey: .children)
+        }
+
+        public func encode(to encoder: Encoder) throws {
+            var c = encoder.container(keyedBy: CodingKeys.self)
+            try c.encode(title, forKey: .title)
+            try c.encodeIfPresent(subtitle, forKey: .subtitle)
+            try c.encodeIfPresent(bullets, forKey: .bullets)
+            try c.encodeIfPresent(tag, forKey: .tag)
+            try c.encodeIfPresent(tone, forKey: .tone)
+            try c.encodeIfPresent(children, forKey: .children)
+        }
     }
 
     public struct TimelineEvent: Codable, Equatable, Hashable, Sendable {
@@ -116,6 +191,100 @@ public struct VisualCardSpec: Codable, Equatable, Hashable, Sendable {
     public let groups: [CompareColumn]?
     // Progress
     public let bars: [ProgressItem]?
+
+    private enum CodingKeys: String, CodingKey {
+        case type, title, subtitle, footnote, source
+        case items
+        case chartKind, chartType, kind, unit, series
+        case rowHeader, columns, rows, maxScore, max
+        case ranking
+        case root
+        case events
+        case groups
+        case bars
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        type = try c.decode(String.self, forKey: .type)
+        title = try c.decodeIfPresent(String.self, forKey: .title)
+        subtitle = try c.decodeIfPresent(String.self, forKey: .subtitle)
+        footnote = try c.decodeIfPresent(String.self, forKey: .footnote)
+        source = try c.decodeIfPresent(String.self, forKey: .source)
+
+        chartKind = try c.decodeIfPresent(String.self, forKey: .chartKind)
+            ?? c.decodeIfPresent(String.self, forKey: .chartType)
+            ?? c.decodeIfPresent(String.self, forKey: .kind)
+        unit = try c.decodeIfPresent(String.self, forKey: .unit)
+        series = try c.decodeIfPresent([ChartSeries].self, forKey: .series)
+
+        rowHeader = try c.decodeIfPresent(String.self, forKey: .rowHeader)
+        columns = try? c.decodeIfPresent([String].self, forKey: .columns)
+        rows = try c.decodeIfPresent([MatrixRow].self, forKey: .rows)
+        maxScore = try c.decodeIfPresent(Double.self, forKey: .maxScore)
+            ?? c.decodeIfPresent(Double.self, forKey: .max)
+
+        let norm = type.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if norm == "ranking" || norm == "rating" || norm == "dots" {
+            items = nil
+            ranking = (try? c.decodeIfPresent([RankingItem].self, forKey: .ranking))
+                ?? (try? c.decodeIfPresent([RankingItem].self, forKey: .items))
+            events = try? c.decodeIfPresent([TimelineEvent].self, forKey: .events)
+            groups = try? c.decodeIfPresent([CompareColumn].self, forKey: .groups)
+            bars = try? c.decodeIfPresent([ProgressItem].self, forKey: .bars)
+        } else if norm == "timeline" || norm == "roadmap" {
+            items = nil
+            ranking = try? c.decodeIfPresent([RankingItem].self, forKey: .ranking)
+            events = (try? c.decodeIfPresent([TimelineEvent].self, forKey: .events))
+                ?? (try? c.decodeIfPresent([TimelineEvent].self, forKey: .items))
+            groups = try? c.decodeIfPresent([CompareColumn].self, forKey: .groups)
+            bars = try? c.decodeIfPresent([ProgressItem].self, forKey: .bars)
+        } else if norm == "compare" || norm == "pros_cons" || norm == "versus" {
+            items = nil
+            ranking = try? c.decodeIfPresent([RankingItem].self, forKey: .ranking)
+            events = try? c.decodeIfPresent([TimelineEvent].self, forKey: .events)
+            groups = (try? c.decodeIfPresent([CompareColumn].self, forKey: .groups))
+                ?? (try? c.decodeIfPresent([CompareColumn].self, forKey: .columns))
+                ?? (try? c.decodeIfPresent([CompareColumn].self, forKey: .items))
+            bars = try? c.decodeIfPresent([ProgressItem].self, forKey: .bars)
+        } else if norm == "progress" || norm == "bars" || norm == "breakdown_bars" {
+            items = nil
+            ranking = try? c.decodeIfPresent([RankingItem].self, forKey: .ranking)
+            events = try? c.decodeIfPresent([TimelineEvent].self, forKey: .events)
+            groups = try? c.decodeIfPresent([CompareColumn].self, forKey: .groups)
+            bars = (try? c.decodeIfPresent([ProgressItem].self, forKey: .bars))
+                ?? (try? c.decodeIfPresent([ProgressItem].self, forKey: .items))
+        } else {
+            items = try? c.decodeIfPresent([KPIItem].self, forKey: .items)
+            ranking = try? c.decodeIfPresent([RankingItem].self, forKey: .ranking)
+            events = try? c.decodeIfPresent([TimelineEvent].self, forKey: .events)
+            groups = try? c.decodeIfPresent([CompareColumn].self, forKey: .groups)
+            bars = try? c.decodeIfPresent([ProgressItem].self, forKey: .bars)
+        }
+        root = try c.decodeIfPresent(TreeNode.self, forKey: .root)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(type, forKey: .type)
+        try c.encodeIfPresent(title, forKey: .title)
+        try c.encodeIfPresent(subtitle, forKey: .subtitle)
+        try c.encodeIfPresent(footnote, forKey: .footnote)
+        try c.encodeIfPresent(source, forKey: .source)
+        try c.encodeIfPresent(items, forKey: .items)
+        try c.encodeIfPresent(chartKind, forKey: .chartKind)
+        try c.encodeIfPresent(unit, forKey: .unit)
+        try c.encodeIfPresent(series, forKey: .series)
+        try c.encodeIfPresent(rowHeader, forKey: .rowHeader)
+        try c.encodeIfPresent(columns, forKey: .columns)
+        try c.encodeIfPresent(rows, forKey: .rows)
+        try c.encodeIfPresent(maxScore, forKey: .maxScore)
+        try c.encodeIfPresent(ranking, forKey: .ranking)
+        try c.encodeIfPresent(root, forKey: .root)
+        try c.encodeIfPresent(events, forKey: .events)
+        try c.encodeIfPresent(groups, forKey: .groups)
+        try c.encodeIfPresent(bars, forKey: .bars)
+    }
 
     public var normalizedType: String {
         type.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()

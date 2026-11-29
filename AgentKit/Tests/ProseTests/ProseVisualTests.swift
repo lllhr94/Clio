@@ -68,4 +68,29 @@ final class ProseVisualTests: XCTestCase {
         XCTAssertEqual(TableSemanticHighlighter.tone(for: "先好后分化"), .warn)
         XCTAssertNil(TableSemanticHighlighter.tone(for: "半导体设备"))
     }
+
+    func testVisualSpecAcceptsCommonLLMKeyAliases() {
+        let aliasChart = #"{"type":"chart","chartType":"bar","series":[{"name":"营收","points":[{"x":"Q1","y":10}]}]}"#
+        if case .native(let spec, _) = InlineVisualDetector.classify(language: "clio-visual", text: aliasChart, closed: true) {
+            XCTAssertEqual(spec.chartKind, "bar")
+        } else {
+            XCTFail("Expected bar chart from chartType alias")
+        }
+
+        let aliasRanking = #"{"type":"ranking","max":5,"items":[{"name":"核心设备","rating":5,"tone":"positive"}]}"#
+        if case .native(let spec, _) = InlineVisualDetector.classify(language: "clio-visual", text: aliasRanking, closed: true) {
+            XCTAssertEqual(spec.maxScore, 5)
+            XCTAssertEqual(spec.ranking?.first?.label, "核心设备")
+            XCTAssertEqual(spec.ranking?.first?.score, 5)
+        } else {
+            XCTFail("Expected ranking from items/max/name/rating aliases")
+        }
+
+        let aliasTree = #"{"type":"tree","root":{"title":"母公司","children":[{"title":"子公司","lines":["业务一","业务二"]}]}}"#
+        if case .native(let spec, _) = InlineVisualDetector.classify(language: "clio-visual", text: aliasTree, closed: true) {
+            XCTAssertEqual(spec.root?.children?.first?.bullets, ["业务一", "业务二"])
+        } else {
+            XCTFail("Expected tree from lines alias")
+        }
+    }
 }

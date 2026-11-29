@@ -122,21 +122,48 @@ final class PreparedPreview: Sendable {
         <meta http-equiv="Content-Security-Policy" content="\(restricted); frame-src 'none'">
         """
         let styleKit = CardStyleKit.injection(theme: theme)
+        let heightReporter = """
+        <script>
+        (() => {
+          const report = (ready) => {
+            try {
+              const svg = document.querySelector('svg');
+              const bodyRect = document.body ? document.body.getBoundingClientRect().height : 0;
+              const rectH = svg ? Math.ceil(svg.getBoundingClientRect().height + 28) : 0;
+              const h = Math.ceil(rectH > 20 ? Math.max(rectH, bodyRect) : bodyRect);
+              if (h > 20) window.parent.postMessage({ __clioHeight: h, __clioReady: !!ready }, '*');
+            } catch (_) {}
+          };
+          window.addEventListener('load', () => { report(true); setTimeout(() => report(true), 80); });
+          if (typeof ResizeObserver !== 'undefined') {
+            new ResizeObserver(() => report(true)).observe(document.body || document.documentElement);
+          }
+          setTimeout(() => report(true), 60);
+        })();
+        </script>
+        """
         let child: String
         switch inline.kind {
         case .svg:
             child = """
             <!doctype html><html><head>\(policy)\(styleKit)
-            <style>body{padding:14px;display:flex;justify-content:center;align-items:flex-start}svg{width:100%;max-width:100%;height:auto;display:block}</style>
-            </head><body>\(inline.source)</body></html>
+            <style>html,body{height:auto;min-height:0}body{padding:14px;display:flex;justify-content:center;align-items:flex-start}svg{width:100%;max-width:100%;height:auto;display:block}</style>
+            </head><body>\(inline.source)\(heightReporter)</body></html>
             """
         case .html:
             let hasDoc = inline.source.range(of: #"^\s*<!doctype\s+[^>]+>"#, options: [.regularExpression, .caseInsensitive]) != nil
             let inner = hasDoc ? inline.source : "<!doctype html><html><head></head><body style=\"padding:14px\">\(inline.source)</body></html>"
+            let injected: String
             if let doctype = inner.range(of: #"^\s*<!doctype\s+[^>]+>"#, options: [.regularExpression, .caseInsensitive]) {
-                child = String(inner[..<doctype.upperBound]) + policy + styleKit + String(inner[doctype.upperBound...])
+                injected = String(inner[..<doctype.upperBound]) + policy + styleKit + String(inner[doctype.upperBound...])
             } else {
-                child = policy + styleKit + inner
+                injected = policy + styleKit + inner
+            }
+            let htmlSizing = "<style>html,body{height:auto;min-height:0}</style>"
+            if let closeBody = injected.range(of: "</body>", options: [.caseInsensitive, .backwards]) {
+                child = String(injected[..<closeBody.lowerBound]) + htmlSizing + heightReporter + String(injected[closeBody.lowerBound...])
+            } else {
+                child = injected + htmlSizing + heightReporter
             }
         case .mermaid:
             let mermaidJS = Self.bundledMermaidJS() ?? ""
@@ -151,14 +178,26 @@ final class PreparedPreview: Sendable {
             let rule = dark ? "#51493e" : "#cfc4b2"
             child = """
             <!doctype html><html><head>\(policy)\(styleKit)
-            <style>body{padding:14px;background:\(bg)}#m-root{display:flex;justify-content:center;width:100%}#m-root svg{max-width:100%;height:auto}.m-err{color:var(--stop);font:13px/1.5 ui-monospace,monospace;white-space:pre-wrap}</style>
+            <style>html,body{height:auto;min-height:0}body{padding:14px;background:\(bg)}#m-root{display:flex;justify-content:center;width:100%}#m-root svg{max-width:100%;height:auto}.m-err{color:var(--stop);font:13px/1.5 ui-monospace,monospace;white-space:pre-wrap}</style>
             <script>\(mermaidJS)</script>
             </head><body><div id="m-root"><pre class="mermaid">\(encoded)</pre></div>
             <script>
             (async () => {
+              const postHeight = () => {
+                try {
+                  const svg = document.querySelector('#m-root svg');
+                  const root = document.getElementById('m-root');
+                  const rootH = root ? Math.ceil(root.getBoundingClientRect().height + 28) : 0;
+                  const rectH = svg ? Math.ceil(svg.getBoundingClientRect().height + 28) : 0;
+                  const h = Math.max(rootH, rectH, 80);
+                  window.parent.postMessage({ __clioHeight: h, __clioReady: true }, '*');
+                } catch (_) {
+                  window.parent.postMessage({ __clioHeight: 200, __clioReady: true }, '*');
+                }
+              };
               if (typeof mermaid === 'undefined') {
                 document.getElementById('m-root').innerHTML = '<div class="m-err">Mermaid 引擎未加载</div>';
-                window.__clioVisualReady = true;
+                postHeight();
                 return;
               }
               try {
@@ -174,6 +213,11 @@ final class PreparedPreview: Sendable {
                     lineColor: '\(rule)',
                     secondaryColor: '\(raised)',
                     tertiaryColor: '\(bg)',
+                    edgeLabelBackground: '\(bg)',
+                    clusterBkg: '\(raised)',
+                    clusterBorder: '\(rule)',
+                    nodeTextColor: '\(ink)',
+                    textColor: '\(ink)',
                     fontFamily: 'system-ui, -apple-system, sans-serif',
                     fontSize: '14px'
                   }
@@ -184,7 +228,10 @@ final class PreparedPreview: Sendable {
               } catch (e) {
                 document.getElementById('m-root').innerHTML = '<div class="m-err">图表语法解析失败：' + String(e && e.message || e) + '</div>';
               }
-              window.__clioVisualReady = true;
+              requestAnimationFrame(() => {
+                postHeight();
+                setTimeout(postHeight, 60);
+              });
             })();
             </script></body></html>
             """
@@ -197,6 +244,16 @@ final class PreparedPreview: Sendable {
         <meta http-equiv="x-dns-prefetch-control" content="off">
         <meta http-equiv="Content-Security-Policy" content="\(restricted); frame-src 'self' about:">
         <style>html,body{margin:0;width:100%;height:100%;background:transparent}iframe{display:block;border:0;width:100%;height:100%}</style>
+        <script>
+        window.__clioMeasuredHeight = 0;
+        window.__clioChildReady = false;
+        window.addEventListener('message', function(e) {
+          if (e && e.data && typeof e.data.__clioHeight === 'number' && e.data.__clioHeight > 20) {
+            window.__clioMeasuredHeight = Math.ceil(e.data.__clioHeight);
+            if (e.data.__clioReady) window.__clioChildReady = true;
+          }
+        });
+        </script>
         </head><body><iframe id="clio-frame" sandbox="allow-scripts" title="Preview" srcdoc="\(quoted)"></iframe></body></html>
         """
         let file = FileManager.default.temporaryDirectory.resolvingSymlinksInPath()
@@ -208,6 +265,10 @@ final class PreparedPreview: Sendable {
 
     private static let cachedMermaidLock = NSLock()
     private static var cachedMermaidSource: String?
+
+    static func hasBundledMermaidJS() -> Bool {
+        bundledMermaidJS() != nil
+    }
 
     private static func bundledMermaidJS() -> String? {
         cachedMermaidLock.lock()
@@ -267,20 +328,31 @@ extension CardStyleKit.Theme {
 @MainActor
 private enum PreviewRules {
     private static var loading: Task<WKContentRuleList?, Never>?
+    static var lastError: String?
 
     static func get() async -> WKContentRuleList? {
         if let loading { return await loading.value }
         let load = Task {
             await withCheckedContinuation { (continuation: CheckedContinuation<WKContentRuleList?, Never>) in
+                // WebKit Content Blocker regex subset does NOT support `|` alternation or `(...)` groups;
+                // each allowed offline scheme must be its own `ignore-previous-rules` entry.
                 WKContentRuleListStore.default().compileContentRuleList(
-                    forIdentifier: "clio-offline-preview-v1",
+                    forIdentifier: "clio-offline-preview-v2",
                     encodedContentRuleList: #"""
                     [
-                      {"trigger":{"url-filter":"^[a-z][a-z0-9+.-]*:"},"action":{"type":"block"}},
-                      {"trigger":{"url-filter":"^(file|about|data|blob):"},"action":{"type":"ignore-previous-rules"}}
+                      {"trigger":{"url-filter":".*"},"action":{"type":"block"}},
+                      {"trigger":{"url-filter":"^file:"},"action":{"type":"ignore-previous-rules"}},
+                      {"trigger":{"url-filter":"^about:"},"action":{"type":"ignore-previous-rules"}},
+                      {"trigger":{"url-filter":"^data:"},"action":{"type":"ignore-previous-rules"}},
+                      {"trigger":{"url-filter":"^blob:"},"action":{"type":"ignore-previous-rules"}}
                     ]
                     """#
-                ) { rules, _ in continuation.resume(returning: rules) }
+                ) { rules, error in
+                    Task { @MainActor in
+                        if let error { PreviewRules.lastError = error.localizedDescription }
+                    }
+                    continuation.resume(returning: rules)
+                }
             }
         }
         loading = load
@@ -340,6 +412,12 @@ private final class OfflineWebPreview: NSObject, WKNavigationDelegate {
         view.navigationDelegate = self
         view.isInspectable = false
         view.allowsLinkPreview = false
+        view.isOpaque = false
+        view.backgroundColor = .clear
+        view.scrollView.backgroundColor = .clear
+        if muted {
+            view.scrollView.contentInsetAdjustmentBehavior = .never
+        }
     }
 
     func load() async -> Bool {
@@ -409,7 +487,7 @@ private final class OfflineWebPreview: NSObject, WKNavigationDelegate {
         if !frame.isMainFrame {
             return ["about:srcdoc", "about:blank"].contains(url.absoluteString) ? .allow : .cancel
         }
-        if url.isFileURL && url.standardizedFileURL.path == preview.file.path { return .allow }
+        if url.isFileURL && url.resolvingSymlinksInPath().standardizedFileURL.path == preview.file.resolvingSymlinksInPath().standardizedFileURL.path { return .allow }
         return .cancel
     }
 
@@ -477,19 +555,34 @@ final class InteractiveThumbnails {
     private func render(_ document: InteractiveDocument, theme: CardStyleKit.Theme) async -> UIImage? {
         let prepared = await Task.detached(priority: .utility) { PreparedPreview.make(document, theme: theme) }.value
         guard let prepared, !Task.isCancelled, let rules = await PreviewRules.get(), !Task.isCancelled else { return nil }
-        let frame = CGRect(x: 0, y: 0, width: 440, height: 264)
-        let web = OfflineWebPreview(prepared, rules: rules, frame: frame, muted: true)
-        // WebKit needs a window for canvas and compositing. Put this view behind the app's content.
-        let windows = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.flatMap(\.windows)
-        guard let window = windows.first(where: { $0.isKeyWindow }) else { return nil }
+        guard let window = await activeWindow() else { return nil }
+        let safeY = max(window.safeAreaInsets.top + 20, 100)
+        let size = CGSize(width: 440, height: 264)
+        let web = OfflineWebPreview(prepared, rules: rules, frame: CGRect(origin: CGPoint(x: 0, y: safeY), size: size), muted: true)
+        // WebKit needs a window for canvas and compositing. Place below safeAreaInsets.top so iOS 26+ never draws a top edge blur.
         window.insertSubview(web.view, at: 0)
         web.view.isUserInteractionEnabled = false
         web.view.accessibilityElementsHidden = true
         defer { web.stop(); web.view.removeFromSuperview() }
         guard await web.load() else { return nil }
         do { try await Task.sleep(for: .milliseconds(160)) } catch { return nil }
-        return await web.still(in: frame)
+        return await web.still(in: CGRect(origin: .zero, size: size))
     }
+
+    private func activeWindow() async -> UIWindow? {
+        for _ in 0..<12 {
+            let windows = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.flatMap(\.windows)
+            if let win = windows.first(where: { $0.isKeyWindow }) ?? windows.first {
+                return win
+            }
+            do { try await Task.sleep(for: .milliseconds(50)) } catch { return nil }
+        }
+        return nil
+    }
+
+    #if DEBUG
+    var lastInlineDiagnostic: String = "none"
+    #endif
 
     /// Renders an in-memory inline `SVG`/`HTML`/`Mermaid` visual serially using one offscreen WebView,
     /// measures its natural content height, snapshots it to a Retina `UIImage`, and releases the WebView immediately.
@@ -530,48 +623,62 @@ final class InteractiveThumbnails {
 
     private func renderInline(_ inline: InlineVisualSource, width: CGFloat, theme: CardStyleKit.Theme) async -> UIImage? {
         let prepared = await Task.detached(priority: .utility) { PreparedPreview.makeInline(inline, theme: theme) }.value
-        guard let prepared, !Task.isCancelled, let rules = await PreviewRules.get(), !Task.isCancelled else { return nil }
-        let initialFrame = CGRect(x: 0, y: 0, width: width, height: 320)
-        let web = OfflineWebPreview(prepared, rules: rules, frame: initialFrame, muted: true)
-        let windows = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.flatMap(\.windows)
-        guard let window = windows.first(where: { $0.isKeyWindow }) else { return nil }
+        guard let prepared, !Task.isCancelled else {
+            #if DEBUG
+            lastInlineDiagnostic = "prepared=nil"
+            #endif
+            return nil
+        }
+        guard let rules = await PreviewRules.get(), !Task.isCancelled else {
+            #if DEBUG
+            lastInlineDiagnostic = "rules=nil(\(PreviewRules.lastError ?? "unknown"))"
+            #endif
+            return nil
+        }
+        guard let window = await activeWindow() else {
+            #if DEBUG
+            lastInlineDiagnostic = "window=nil"
+            #endif
+            return nil
+        }
+        // Position strictly below status bar / Dynamic Island safe area so iOS 26+ top scroll-edge blur never affects the snapshot.
+        let safeY = max(window.safeAreaInsets.top + 20, 100)
+        let web = OfflineWebPreview(prepared, rules: rules, frame: CGRect(x: 0, y: safeY, width: width, height: 120), muted: true)
         window.insertSubview(web.view, at: 0)
         web.view.isUserInteractionEnabled = false
         web.view.accessibilityElementsHidden = true
         defer { web.stop(); web.view.removeFromSuperview() }
-        guard await web.load() else { return nil }
-
-        // Mermaid renders asynchronously; allow brief settle time.
-        let settleMs: UInt64 = inline.kind == .mermaid ? 380 : 180
-        do { try await Task.sleep(for: .milliseconds(settleMs)) } catch { return nil }
-
-        // Measure intrinsic content height inside the iframe when accessible (fallback to 260pt).
-        let measuredHeight: CGFloat
-        if let rawH = try? await web.view.evaluateJavaScript("""
-            (() => {
-              try {
-                const f = document.getElementById('clio-frame');
-                const doc = f && f.contentDocument;
-                if (!doc) return 260;
-                const svg = doc.querySelector('svg');
-                const bodyH = Math.max(doc.body ? doc.body.scrollHeight : 0, doc.documentElement ? doc.documentElement.scrollHeight : 0);
-                if (svg) {
-                  const r = svg.getBoundingClientRect();
-                  if (r.height > 24) return Math.max(bodyH, Math.ceil(r.height + 28));
-                }
-                return bodyH > 24 ? bodyH : 260;
-              } catch (_) { return 260; }
-            })()
-            """) as? NSNumber {
-            measuredHeight = min(540, max(120, CGFloat(rawH.doubleValue).rounded(.up)))
-        } else {
-            measuredHeight = 260
+        guard await web.load() else {
+            #if DEBUG
+            lastInlineDiagnostic = "load=false"
+            #endif
+            return nil
         }
 
-        let finalFrame = CGRect(x: 0, y: 0, width: width, height: measuredHeight)
-        web.view.frame = finalFrame
-        do { try await Task.sleep(for: .milliseconds(60)) } catch { return nil }
-        return await web.still(in: finalFrame)
+        // Poll for postMessage height & ready signal from the sandboxed iframe (strict opaque origin safe).
+        let maxPolls = inline.kind == .mermaid ? 45 : 16
+        var measuredHeight: CGFloat = 260
+        for _ in 0..<maxPolls {
+            do { try await Task.sleep(for: .milliseconds(60)) } catch { return nil }
+            if let result = try? await web.view.evaluateJavaScript(
+                "({ ready: !!window.__clioChildReady, h: Number(window.__clioMeasuredHeight || 0) })"
+            ) as? [String: Any],
+               let ready = result["ready"] as? Bool,
+               let h = result["h"] as? NSNumber,
+               h.doubleValue > 20 {
+                measuredHeight = min(640, max(88, CGFloat(h.doubleValue).rounded(.up)))
+                if ready { break }
+            }
+        }
+
+        let finalSize = CGSize(width: width, height: measuredHeight)
+        web.view.frame = CGRect(origin: CGPoint(x: 0, y: safeY), size: finalSize)
+        do { try await Task.sleep(for: .milliseconds(80)) } catch { return nil }
+        let snap = await web.still(in: CGRect(origin: .zero, size: finalSize))
+        #if DEBUG
+        lastInlineDiagnostic = snap == nil ? "still=nil" : "ok(\(Int(width))x\(Int(measuredHeight)))"
+        #endif
+        return snap
     }
 }
 

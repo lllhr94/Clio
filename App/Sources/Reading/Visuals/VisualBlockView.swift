@@ -12,6 +12,8 @@ struct InlineVisualCardView: View {
     let payload: InlineVisualPayload
     var containerWidth: CGFloat = 350
     var onMeasuredHeight: ((CGFloat) -> Void)? = nil
+    var onExpandNative: ((VisualCardSpec) -> Void)? = nil
+    var onExpandCanvas: ((InlineVisualSource) -> Void)? = nil
 
     @State private var expandedNativeSpec: VisualCardSpec?
     @State private var expandedCanvas: InlineVisualSource?
@@ -31,6 +33,7 @@ struct InlineVisualCardView: View {
                 canvasCardContainer(kind: kind, source: source)
             }
         }
+        .fixedSize(horizontal: false, vertical: true)
         .onGeometryChange(for: CGFloat.self) { proxy in
             proxy.size.height.rounded(.up)
         } action: { newHeight in
@@ -43,6 +46,22 @@ struct InlineVisualCardView: View {
         }
         .fullScreenCover(item: $expandedCanvas) { src in
             InteractiveInlinePreviewPage(source: src, title: src.kind.displayBadge)
+        }
+    }
+
+    private func openNativeFullScreen(_ spec: VisualCardSpec) {
+        if let onExpandNative {
+            onExpandNative(spec)
+        } else {
+            expandedNativeSpec = spec
+        }
+    }
+
+    private func openCanvasFullScreen(_ src: InlineVisualSource) {
+        if let onExpandCanvas {
+            onExpandCanvas(src)
+        } else {
+            expandedCanvas = src
         }
     }
 
@@ -98,7 +117,7 @@ struct InlineVisualCardView: View {
                     Spacer(minLength: 0)
                     Button {
                         Haptics.light()
-                        expandedNativeSpec = spec
+                        openNativeFullScreen(spec)
                     } label: {
                         Image(systemName: "arrow.up.left.and.arrow.down.right")
                             .font(.system(size: Ink.Size.micro, weight: .semibold))
@@ -148,7 +167,7 @@ struct InlineVisualCardView: View {
         .inkBlock()
         .contextMenu {
             Button("全屏查看", systemImage: "arrow.up.left.and.arrow.down.right") {
-                expandedNativeSpec = spec
+                openNativeFullScreen(spec)
             }
             Button(showingSource ? "切回图表" : "查看源码", systemImage: "chevron.left.forwardslash.chevron.right") {
                 showingSource.toggle()
@@ -180,7 +199,7 @@ struct InlineVisualCardView: View {
             } else {
                 Button {
                     Haptics.light()
-                    expandedCanvas = inlineSrc
+                    openCanvasFullScreen(inlineSrc)
                 } label: {
                     Group {
                         if let canvasImage {
@@ -226,7 +245,7 @@ struct InlineVisualCardView: View {
 
                 Button {
                     Haptics.light()
-                    expandedCanvas = inlineSrc
+                    openCanvasFullScreen(inlineSrc)
                 } label: {
                     Label("全屏交互", systemImage: "arrow.up.left.and.arrow.down.right")
                         .font(.system(size: Ink.Size.micro, weight: .semibold))
@@ -895,7 +914,7 @@ private struct NativeProgressBarsView: View {
     }
 }
 
-private struct NativeVisualFullScreenSheet: View {
+struct NativeVisualFullScreenSheet: View {
     let spec: VisualCardSpec
     @Environment(\.dismiss) private var dismiss
 
