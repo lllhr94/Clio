@@ -233,8 +233,12 @@ extension TeamModel {
         } else if resolution.traits.effectiveThinksSource == .userManual && resolution.traits.thinks {
             contract.supportsThinking = true
             if contract.offeredSelections.count <= 1 {
+                let bareLower = ModelsDevCatalogSnapshot.canonicalModelID(from: model)
+                let isDeepSeek = bareLower.hasPrefix("deepseek") || bareLower == "ds-flash"
                 var seeded: [ThinkingSelection] = [.inheritDefault]
-                if endpoint.kind == .anthropic {
+                if isDeepSeek && (endpoint.kind == .anthropic || endpoint.thinkingStyle == .effort || endpoint.thinkingStyle == .deepseek) {
+                    seeded += [.effort("low"), .effort("high"), .effort("max")]
+                } else if endpoint.kind == .anthropic {
                     seeded += [.effort("low"), .effort("medium"), .effort("high"), .effort("max")]
                 } else if endpoint.thinkingStyle != .none {
                     let levels = endpoint.thinkingStyle.levels(thinks: true).filter { $0 != .auto && $0 != .off }
@@ -249,8 +253,12 @@ extension TeamModel {
             // Name-guessed or catalog-hint thinking model on a custom relay without manual rule:
             // offer non-off effort levels matching endpoint style (still never claiming verified explicitOff).
             contract.supportsThinking = true
+            let bareLower = ModelsDevCatalogSnapshot.canonicalModelID(from: model)
+            let isDeepSeek = bareLower.hasPrefix("deepseek") || bareLower == "ds-flash"
             var seeded: [ThinkingSelection] = [.inheritDefault]
-            if endpoint.kind == .anthropic {
+            if isDeepSeek && (endpoint.kind == .anthropic || endpoint.thinkingStyle == .effort || endpoint.thinkingStyle == .deepseek) {
+                seeded += [.effort("low"), .effort("high"), .effort("max")]
+            } else if endpoint.kind == .anthropic {
                 seeded += [.effort("low"), .effort("medium"), .effort("high"), .effort("max")]
             } else if endpoint.thinkingStyle != .none {
                 let levels = endpoint.thinkingStyle.levels(thinks: true).filter { $0 != .auto && $0 != .off }

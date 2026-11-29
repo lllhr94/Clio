@@ -1236,6 +1236,41 @@ public enum ThinkingRuleResolver {
         return CatalogMatchResult(entry: nil, confidence: .ambiguousUnknown, matchedStage: 0, explanation: "目录未收录该模型")
     }
 
+    private static func canonicalVendorKeys(forCanonicalModelID bare: String) -> [String] {
+        let lower = bare.lowercased()
+        if lower.hasPrefix("deepseek") { return ["deepseek"] }
+        if lower.hasPrefix("claude") { return ["anthropic"] }
+        if lower.hasPrefix("gemini") { return ["google"] }
+        if lower.hasPrefix("gpt-") || lower.hasPrefix("chatgpt-") || lower == "o1" || lower.hasPrefix("o1-") || lower == "o3" || lower.hasPrefix("o3-") || lower == "o4" || lower.hasPrefix("o4-") {
+            return ["openai"]
+        }
+        if lower.hasPrefix("kimi") { return ["moonshotai-cn", "moonshotai"] }
+        if lower.hasPrefix("glm") { return ["zhipuai", "zai"] }
+        if lower.hasPrefix("qwen") || lower.hasPrefix("qwq") || lower.hasPrefix("qvq") { return ["alibaba-cn", "alibaba"] }
+        if lower.hasPrefix("grok") { return ["xai"] }
+        if lower.hasPrefix("minimax") { return ["minimax-cn", "minimax"] }
+        if lower.hasPrefix("doubao") || lower.hasPrefix("seed-") { return ["volcengine"] }
+        return []
+    }
+
+    private static func isDeepSeekModel(_ bareModel: String) -> Bool {
+        let lower = bareModel.lowercased()
+        return lower.hasPrefix("deepseek")
+            || lower == "ds-flash"
+            || lower.hasPrefix("ds-v4")
+            || lower.hasPrefix("ds-v3")
+    }
+
+    /// DeepSeek's wire contract distinguishes `low / high / max` (mapping legacy `medium` / `xhigh` to `high`).
+    private static func normalizeDeepSeekEfforts(_ values: [String]) -> [String] {
+        let mapped = values.map { raw -> String in
+            let lower = raw.lowercased()
+            if lower == "medium" || lower == "xhigh" { return "high" }
+            return lower
+        }
+        return canonicalSortEfforts(mapped)
+    }
+
     private static func selectConsensusHint(from matches: [CatalogModelEntry]) -> CatalogModelEntry? {
         guard !matches.isEmpty else { return nil }
         // Majority vote on `reasoning`; ties are ambiguous and return nil!
@@ -1246,11 +1281,39 @@ public enum ThinkingRuleResolver {
         }
         let targetReasoning: Bool? = trueCount > falseCount ? true : (falseCount > trueCount ? false : nil)
         let pool = matches.filter { $0.reasoning == targetReasoning }
-        let sorted = (pool.isEmpty ? matches : pool).sorted { lhs, rhs in
-            // Prefer entries with richer metadata and official-looking provider keys.
+        let candidates = pool.isEmpty ? matches : pool
+
+        // Compute majority effort list across providers that explicitly declare efforts so one
+        // alphabetical outlier gateway cannot override the upstream/ecosystem consensus.
+        var effortCounts: [[String]: Int] = [:]
+        for entry in candidates where !entry.supportedEfforts.isEmpty {
+            let sig = canonicalSortEfforts(entry.supportedEfforts)
+            effortCounts[sig, default: 0] += 1
+        }
+        let majorityEfforts: [String]? = effortCounts.max { lhs, rhs in
+            if lhs.value != rhs.value { return lhs.value < rhs.value }
+            return lhs.key.joined(separator: ",") > rhs.key.joined(separator: ",")
+        }?.key
+
+        let sorted = candidates.sorted { lhs, rhs in
+            let lhsCanonicalVendors = canonicalVendorKeys(forCanonicalModelID: lhs.canonicalModelID)
+            let rhsCanonicalVendors = canonicalVendorKeys(forCanonicalModelID: rhs.canonicalModelID)
+            let lhsIsVendor = lhsCanonicalVendors.contains(lhs.catalogProviderKey)
+            let rhsIsVendor = rhsCanonicalVendors.contains(rhs.catalogProviderKey)
+            let lhsVendorWithEfforts = lhsIsVendor && !lhs.supportedEfforts.isEmpty
+            let rhsVendorWithEfforts = rhsIsVendor && !rhs.supportedEfforts.isEmpty
+            if lhsVendorWithEfforts != rhsVendorWithEfforts { return lhsVendorWithEfforts }
+
+            if let majorityEfforts {
+                let lhsMatchesMajority = !lhs.supportedEfforts.isEmpty && canonicalSortEfforts(lhs.supportedEfforts) == majorityEfforts
+                let rhsMatchesMajority = !rhs.supportedEfforts.isEmpty && canonicalSortEfforts(rhs.supportedEfforts) == majorityEfforts
+                if lhsMatchesMajority != rhsMatchesMajority { return lhsMatchesMajority }
+            }
+
             let lhsRich = (!lhs.supportedEfforts.isEmpty ? 2 : 0) + (lhs.interleavedField != nil ? 1 : 0)
             let rhsRich = (!rhs.supportedEfforts.isEmpty ? 2 : 0) + (rhs.interleavedField != nil ? 1 : 0)
             if lhsRich != rhsRich { return lhsRich > rhsRich }
+            if lhsIsVendor != rhsIsVendor { return lhsIsVendor }
             if lhs.contextWindow != rhs.contextWindow { return lhs.contextWindow > rhs.contextWindow }
             return lhs.catalogProviderKey < rhs.catalogProviderKey
         }
@@ -1278,7 +1341,15 @@ public enum ThinkingRuleResolver {
             let effectiveStyle = manualRule.wireStyle ?? style ?? ThinkingStyle.guess(baseURL: key.origin)
             let wireDisabled = (key.protocolKind != "anthropic") && (effectiveStyle == ThinkingStyle.none)
             let effectiveCanDisable = !wireDisabled && manualRule.canDisable && (key.protocolKind == "anthropic" || effectiveStyle.canStop)
-            let effectiveEfforts = wireDisabled ? [] : canonicalSortEfforts(manualRule.supportedEfforts)
+            let isDeepSeekWire = (effectiveStyle == .deepseek) || (officialKey == "deepseek")
+            let effectiveEfforts: [String]
+            if wireDisabled {
+                effectiveEfforts = []
+            } else if isDeepSeekWire {
+                effectiveEfforts = normalizeDeepSeekEfforts(manualRule.supportedEfforts)
+            } else {
+                effectiveEfforts = canonicalSortEfforts(manualRule.supportedEfforts)
+            }
             var offered: [ThinkingSelection] = [.inheritDefault]
             if effectiveCanDisable { offered.append(.explicitOff) }
             for effort in effectiveEfforts {
@@ -1292,7 +1363,7 @@ public enum ThinkingRuleResolver {
                 supportsThinking: effectiveCanDisable || !effectiveEfforts.isEmpty,
                 canExplicitlyDisable: effectiveCanDisable,
                 offeredSelections: offered,
-                effortAliases: [:],
+                effortAliases: isDeepSeekWire ? ["medium": "high", "xhigh": "high"] : [:],
                 mutualExclusionPolicy: nil,
                 echoesReasoning: effectiveStyle.echoesReasoning,
                 interleavedField: match.entry?.interleavedField,
@@ -1319,9 +1390,9 @@ public enum ThinkingRuleResolver {
                     || bareModel == "deepseek-chat"
                     || bareModel == "deepseek-reasoner"
                 if isKnownDeepSeekThinkingModel {
-                    let efforts = (match.entry?.supportedEfforts.isEmpty == false)
-                        ? canonicalSortEfforts(match.entry!.supportedEfforts)
-                        : ["low", "high", "max"]
+                    let authoritativeEfforts = (match.confidence == .authoritative ? match.entry?.supportedEfforts : nil) ?? []
+                    let normalized = normalizeDeepSeekEfforts(authoritativeEfforts)
+                    let efforts = normalized.isEmpty ? ["low", "high", "max"] : normalized
                     let offered: [ThinkingSelection] = [.inheritDefault, .explicitOff] + efforts.map { .effort($0) }
                     return ConfirmedContract(
                         contractKey: key,
@@ -1519,7 +1590,7 @@ public enum ThinkingRuleResolver {
         // 3. Unknown / third-party custom relay without a validated manual rule.
         // Catalog match is strictly a hint; we MUST NOT claim verified `canExplicitlyDisable`!
         let hintThinks = match.entry?.thinks ?? false
-        let relayStyle = style ?? .effort
+        let relayStyle = style ?? (isDeepSeekModel(bareModel) ? .deepseek : .effort)
         var hintOffered: [ThinkingSelection] = [.inheritDefault]
         let styleIsExplicitlyNone: Bool = {
             if let explicit = style, explicit == ThinkingStyle.none { return true }
@@ -1527,10 +1598,15 @@ public enum ThinkingRuleResolver {
         }()
         if !styleIsExplicitlyNone {
             if let entry = match.entry, !entry.supportedEfforts.isEmpty {
-                let efforts = canonicalSortEfforts(entry.supportedEfforts).filter { $0 != "none" }
+                let rawEfforts = canonicalSortEfforts(entry.supportedEfforts).filter { $0 != "none" }
+                let efforts = (style == .deepseek) ? normalizeDeepSeekEfforts(rawEfforts) : rawEfforts
                 hintOffered += efforts.map { .effort($0) }
             } else if key.protocolKind == "anthropic", hintThinks {
-                hintOffered += [.effort("low"), .effort("medium"), .effort("high"), .effort("max")]
+                if isDeepSeekModel(bareModel) {
+                    hintOffered += [.effort("low"), .effort("high"), .effort("max")]
+                } else {
+                    hintOffered += [.effort("low"), .effort("medium"), .effort("high"), .effort("max")]
+                }
             } else if let explicitStyle = style, explicitStyle != ThinkingStyle.none {
                 // User explicitly picked a ThinkingStyle on this relay, still not a verified off-contract unless manual rule exists.
                 let efforts = explicitStyle.levels(thinks: true).filter { $0 != .auto && $0 != .off }
@@ -1791,8 +1867,10 @@ public enum ThinkingRuleResolver {
             case .explicitOn:
                 fields["thinking"] = .object(["type": .string("enabled")])
             case .effort(let value, _):
+                let lower = value.lowercased()
+                let wireEffort = (lower == "medium" || lower == "xhigh") ? "high" : lower
                 fields["thinking"] = .object(["type": .string("enabled")])
-                fields["reasoning_effort"] = .string(value)
+                fields["reasoning_effort"] = .string(wireEffort)
             default:
                 break
             }

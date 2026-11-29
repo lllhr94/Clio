@@ -775,4 +775,145 @@ final class ThinkingRuleResolverTests: XCTestCase {
             )
         }
     }
+
+    func testDeepSeekFlashNeverOffersMediumAcrossOfficialConsensusRelayAndManualRule() throws {
+        // Build a snapshot mirroring real models.dev quirks:
+        // - `deepseek` official has `deepseek-flash` (`low/high/max`), NOT `deepseek-v4.1-flash`.
+        // - Alphabetically-first outlier `a-gateway` pollutes `deepseek-v4.1-flash` with `medium`,
+        //   while majority providers (`engy`, `openrouter`, `togetherai`) agree on `low/high/max`.
+        let json: [String: Any] = [
+            "schemaVersion": 2,
+            "services": [
+                "a-gateway": [
+                    "models": [
+                        "deepseek/deepseek-v4.1-flash": [
+                            "reasoning": true,
+                            "tool_call": true,
+                            "modalities": ["input": ["text"]],
+                            "limit": ["context": 1_048_576, "output": 65_536],
+                            "interleaved": ["field": "reasoning_content"],
+                            "reasoning_options": [
+                                ["type": "toggle"],
+                                ["type": "effort", "values": ["minimal", "low", "medium", "high", "xhigh", "max"]],
+                            ],
+                        ],
+                    ],
+                ],
+                "deepseek": [
+                    "models": [
+                        "deepseek-flash": [
+                            "reasoning": true,
+                            "tool_call": true,
+                            "modalities": ["input": ["text", "image"]],
+                            "limit": ["context": 1_048_576, "output": 65_536],
+                            "interleaved": ["field": "reasoning_content"],
+                            "reasoning_options": [
+                                ["type": "toggle"],
+                                ["type": "effort", "values": ["low", "high", "max"]],
+                            ],
+                        ],
+                    ],
+                ],
+                "engy": [
+                    "models": [
+                        "deepseek-v4.1-flash": [
+                            "reasoning": true,
+                            "tool_call": true,
+                            "modalities": ["input": ["text", "image"]],
+                            "limit": ["context": 1_048_576, "output": 65_536],
+                            "interleaved": ["field": "reasoning_content"],
+                            "reasoning_options": [
+                                ["type": "toggle"],
+                                ["type": "effort", "values": ["low", "high", "max"]],
+                            ],
+                        ],
+                    ],
+                ],
+                "openrouter": [
+                    "models": [
+                        "deepseek/deepseek-v4.1-flash": [
+                            "reasoning": true,
+                            "tool_call": true,
+                            "modalities": ["input": ["text", "image"]],
+                            "limit": ["context": 1_048_576, "output": 65_536],
+                            "interleaved": ["field": "reasoning_content"],
+                            "reasoning_options": [
+                                ["type": "effort", "values": ["none", "low", "high", "max"]],
+                            ],
+                        ],
+                    ],
+                ],
+                "togetherai": [
+                    "models": [
+                        "deepseek-ai/DeepSeek-V4.1-Flash": [
+                            "reasoning": true,
+                            "tool_call": true,
+                            "modalities": ["input": ["text", "image"]],
+                            "limit": ["context": 1_048_576, "output": 65_536],
+                            "interleaved": ["field": "reasoning_content"],
+                            "reasoning_options": [
+                                ["type": "effort", "values": ["none", "low", "high", "max"]],
+                            ],
+                        ],
+                    ],
+                ],
+            ],
+        ]
+        let data = try JSONSerialization.data(withJSONObject: json)
+        let policy = ModelsDevCatalogSnapshot.ValidationPolicy(
+            maxBytes: 1_000_000,
+            minProviders: 3,
+            maxProviders: 50,
+            minModels: 5,
+            maxModels: 500,
+            minReasoningOptionsModels: 5,
+            minInterleavedModels: 5,
+            minValidModelFieldRatio: 0.7
+        )
+        let snapshot = try ModelsDevCatalogSnapshot.parseAndValidate(data: data, generation: 9, policy: policy)
+
+        // 1. Official DeepSeek `deepseek-v4.1-flash` strictly offers off/low/high/max (never medium).
+        let officialV41 = ThinkingRuleResolver.contract(
+            for: EndpointContractKey(origin: "https://api.deepseek.com", protocolKind: "openai", route: "/chat/completions", modelID: "deepseek-v4.1-flash"),
+            style: .deepseek,
+            snapshot: snapshot
+        )
+        XCTAssertEqual(
+            officialV41.offeredSelections,
+            [.inheritDefault, .explicitOff, .effort("low"), .effort("high"), .effort("max")]
+        )
+
+        // 2. Custom relay with `deepseek-v4.1-flash` picks majority consensus (`low/high/max`), NOT alphabetical outlier `a-gateway`.
+        let relayKey = EndpointContractKey(
+            origin: "https://relay.example.com",
+            protocolKind: "openai",
+            route: "/v1/chat/completions",
+            modelID: "deepseek-v4.1-flash"
+        )
+        let relayV41 = ThinkingRuleResolver.contract(for: relayKey, style: nil, snapshot: snapshot)
+        XCTAssertEqual(
+            relayV41.offeredSelections,
+            [.inheritDefault, .effort("low"), .effort("high"), .effort("max")]
+        )
+
+        // 3. Stale persisted ManualThinkingRule on `.deepseek` wire style containing `medium` self-heals to `low/high/max`.
+        let staleManual = ManualThinkingRule(
+            contract: relayKey,
+            canDisable: true,
+            supportedEfforts: ["low", "medium", "max"],
+            wireStyle: .deepseek
+        )
+        let healedContract = ThinkingRuleResolver.contract(
+            for: relayKey,
+            style: .deepseek,
+            manualRule: staleManual,
+            snapshot: snapshot
+        )
+        XCTAssertEqual(
+            healedContract.offeredSelections,
+            [.inheritDefault, .explicitOff, .effort("low"), .effort("high"), .effort("max")]
+        )
+        let medAliased = ThinkingRuleResolver.resolve(selection: .effort("medium"), contract: healedContract, style: .deepseek)
+        XCTAssertEqual(medAliased.bodyFields["reasoning_effort"], .string("high"))
+    }
 }

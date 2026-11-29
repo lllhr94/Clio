@@ -120,5 +120,25 @@ final class Batch1CopyComposerThinkingTests: XCTestCase {
         let dsContract = ThinkingRuleResolver.contract(for: dsKey, style: nil)
         XCTAssertTrue(dsContract.canExplicitlyDisable)
         XCTAssertTrue(dsContract.offeredSelections.contains(.explicitOff))
+
+        // DeepSeek Flash never offers 「中」 ("medium") — strictly off / low / high / max.
+        XCTAssertEqual(ThinkingStyle.deepseek.levels(thinks: true), [.auto, .off, .low, .high, .max])
+        let dsFlashKey = EndpointContractKey(origin: "https://api.deepseek.com", protocolKind: "openai", route: "/v1/chat/completions", modelID: "deepseek-v4.1-flash")
+        let dsFlashContract = ThinkingRuleResolver.contract(for: dsFlashKey, style: .deepseek)
+        XCTAssertEqual(
+            dsFlashContract.offeredSelections,
+            [.inheritDefault, .explicitOff, .effort("low"), .effort("high"), .effort("max")]
+        )
+
+        // Probed efforts on a DeepSeek relay never inject "medium" into saved ManualThinkingRule.
+        let relayKey = EndpointContractKey(origin: "https://relay.example.com", protocolKind: "openai", route: "/v1/chat/completions", modelID: "deepseek-v4.1-flash")
+        let relayContract = ThinkingRuleResolver.contract(for: relayKey, style: nil)
+        let resolvedEfforts = TeamModel.resolvedProbedEfforts(
+            probed: ["low", "medium", "high", "max"],
+            existingContract: relayContract,
+            wireStyle: .deepseek,
+            model: "deepseek-v4.1-flash"
+        )
+        XCTAssertEqual(resolvedEfforts, ["low", "high", "max"])
     }
 }

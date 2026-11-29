@@ -1599,16 +1599,12 @@ struct ModelSheet: View {
                         return false
                     }()
                     if !wireStyleIsDisabled {
-                        let effectiveEfforts: [String]
-                        if !probedEfforts.isEmpty {
-                            effectiveEfforts = probedEfforts
-                        } else if let wireStyle {
-                            effectiveEfforts = wireStyle.levels(thinks: true)
-                                .filter { $0 != .auto && $0 != .off }
-                                .compactMap { ThinkingSelection.fromLegacy($0).effortName }
-                        } else {
-                            effectiveEfforts = ["low", "medium", "high", "max"]
-                        }
+                        let effectiveEfforts = TeamModel.resolvedProbedEfforts(
+                            probed: probedEfforts,
+                            existingContract: existingContract,
+                            wireStyle: wireStyle,
+                            model: model
+                        )
                         let rule = ManualThinkingRule(
                             contract: key,
                             canDisable: thinking.canDisable,
@@ -1894,25 +1890,77 @@ extension TeamModel {
         }
 
         let existingContract = thinkingContract(for: endpoint, model: model)
-        var efforts = existingContract.offeredSelections.compactMap(\.effortName)
-        if efforts.isEmpty {
-            if let matchedStyle {
-                efforts = matchedStyle.levels(thinks: true)
-                    .filter { $0 != .auto && $0 != .off }
-                    .compactMap { ThinkingSelection.fromLegacy($0).effortName }
-            } else {
-                efforts = ["low", "medium", "high", "max"]
-            }
-        }
+        let savedWireStyle: ThinkingStyle? = endpoint.kind.supportsThinkingStyleSelection ? matchedStyle : nil
+        let efforts = Self.resolvedProbedEfforts(
+            probed: [],
+            existingContract: existingContract,
+            wireStyle: savedWireStyle,
+            model: model
+        )
         let rule = ManualThinkingRule(
             contract: contractKey,
             canDisable: true,
             supportedEfforts: efforts,
-            wireStyle: endpoint.kind.supportsThinkingStyleSelection ? matchedStyle : nil
+            wireStyle: savedWireStyle
         )
         setManualThinkingRule(rule, for: model, in: endpoint.id)
         let protoNote = matchedStyle.map { "（\($0.title)）" } ?? ""
         return (true, "实测通过\(protoNote)，已解锁「关闭」档并永久记住。")
+    }
+
+    /// Computes clean, wire-accurate effort levels when saving a probed `ManualThinkingRule`,
+    /// preserving catalog-known effort ladders (e.g. DeepSeek Flash's `low / high / max`) instead of
+    /// letting permissive relays that ignore `"medium"` pollute the slider with a duplicate stop.
+    nonisolated static func resolvedProbedEfforts(
+        probed: [String],
+        existingContract: ThinkingRuleResolver.ConfirmedContract,
+        wireStyle: ThinkingStyle?,
+        model: String
+    ) -> [String] {
+        let bareLower = ModelsDevCatalogSnapshot.canonicalModelID(from: model)
+        let isDeepSeek = wireStyle == .deepseek
+            || bareLower.hasPrefix("deepseek")
+            || bareLower == "ds-flash"
+        let catalogEfforts = (existingContract.matchResult.entry?.supportedEfforts ?? [])
+            .map { $0.lowercased() }
+            .filter { !$0.isEmpty && $0 != "none" }
+        var raw: [String]
+        if !catalogEfforts.isEmpty {
+            if !probed.isEmpty {
+                let probedSet = Set(probed.map { $0.lowercased() })
+                let confirmed = catalogEfforts.filter { probedSet.contains($0) }
+                raw = confirmed.isEmpty ? catalogEfforts : confirmed
+            } else {
+                raw = catalogEfforts
+            }
+        } else if !probed.isEmpty {
+            raw = probed
+        } else {
+            let offered = existingContract.offeredSelections.compactMap(\.effortName)
+            if !offered.isEmpty {
+                raw = offered
+            } else if let wireStyle, wireStyle != ThinkingStyle.none {
+                raw = wireStyle.levels(thinks: true)
+                    .filter { $0 != .auto && $0 != .off }
+                    .compactMap { ThinkingSelection.fromLegacy($0).effortName }
+            } else {
+                raw = isDeepSeek ? ["low", "high", "max"] : ["low", "medium", "high", "max"]
+            }
+        }
+        if isDeepSeek {
+            raw = raw.map { val in
+                let lower = val.lowercased()
+                return (lower == "medium" || lower == "xhigh") ? "high" : lower
+            }
+        }
+        var seen: Set<String> = []
+        let unique = raw.map { $0.lowercased() }.filter { !$0.isEmpty && $0 != "none" && seen.insert($0).inserted }
+        return unique.sorted { lhs, rhs in
+            let li = ThinkingSelection.effortOrder.firstIndex(of: lhs) ?? Int.max
+            let ri = ThinkingSelection.effortOrder.firstIndex(of: rhs) ?? Int.max
+            if li != ri { return li < ri }
+            return lhs < rhs
+        }
     }
 
     /// Probes thinking using the same wire-field compilation path as real chat turns.
@@ -1964,9 +2012,24 @@ extension TeamModel {
                 return (0, 0, false, true)
             }
         }
-        let styleCandidates: [Thinking] = endpoint.kind.supportsThinkingStyleSelection
-            ? endpoint.thinkingStyle.levels(thinks: true).filter { $0 != .auto }
-            : [.off, .low, .medium, .high, .max]
+        let existingForProbe = thinkingContract(for: endpoint, model: model)
+        let catalogLegacyEfforts: [Thinking] = (existingForProbe.matchResult.entry?.supportedEfforts ?? [])
+            .compactMap { ThinkingSelection.effort($0).legacyMirror }
+        let bareProbeModel = ModelsDevCatalogSnapshot.canonicalModelID(from: model)
+        let isDeepSeekProbe = bareProbeModel.hasPrefix("deepseek") || bareProbeModel == "ds-flash"
+        let styleCandidates: [Thinking]
+        if endpoint.kind.supportsThinkingStyleSelection && endpoint.thinkingStyle == ThinkingStyle.none {
+            styleCandidates = []
+        } else if !catalogLegacyEfforts.isEmpty {
+            let canTryOff = !endpoint.kind.supportsThinkingStyleSelection || endpoint.thinkingStyle.canStop
+            styleCandidates = (canTryOff ? [.off] : []) + catalogLegacyEfforts
+        } else if isDeepSeekProbe {
+            styleCandidates = [.off, .low, .high, .max]
+        } else if endpoint.kind.supportsThinkingStyleSelection {
+            styleCandidates = endpoint.thinkingStyle.levels(thinks: true).filter { $0 != .auto }
+        } else {
+            styleCandidates = [.off, .low, .medium, .high, .max]
+        }
         if styleCandidates.isEmpty {
             let autoRun = await thought(.auto, wireStyle: style)
             if autoRun.failed { return (nil, "思考观察未完成：连不上或返回空内容。", nil, false, nil) }

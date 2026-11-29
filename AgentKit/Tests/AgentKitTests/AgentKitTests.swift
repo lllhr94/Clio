@@ -801,9 +801,11 @@ final class CutShortTests: XCTestCase {
 
 final class ThinkingLevelsTests: XCTestCase {
     func testDistinctLevels() {
-        XCTAssertEqual(ThinkingStyle.deepseek.levels(thinks: true), [.auto, .off, .low, .medium, .max])
-        XCTAssertEqual(ThinkingStyle.kimi.levels(thinks: true), [.auto, .low, .medium, .max])
-        XCTAssertEqual(ThinkingStyle.grok.levels(thinks: true), [.auto, .low, .medium])
+        XCTAssertEqual(ThinkingStyle.deepseek.levels(thinks: true), [.auto, .off, .low, .high, .max])
+        XCTAssertEqual(ThinkingStyle.kimi.levels(thinks: true), [.auto, .low, .high, .max])
+        XCTAssertEqual(ThinkingStyle.grok.levels(thinks: true), [.auto, .low, .high])
+        XCTAssertEqual(ThinkingStyle.doubao.levels(thinks: true), [.auto, .off, .low, .medium, .high])
+        XCTAssertEqual(ThinkingStyle.gemini.levels(thinks: true), [.auto, .off, .low, .medium, .high])
         XCTAssertEqual(ThinkingStyle.minimax.levels(thinks: true), [.auto])
         XCTAssertEqual(ThinkingStyle.effort.levels(thinks: false), [.auto])
         XCTAssertEqual(ThinkingStyle.effort.levels(thinks: true), [.auto, .off, .low, .medium, .high, .max])

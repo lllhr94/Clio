@@ -97,17 +97,27 @@ public enum ThinkingStyle: String, Codable, CaseIterable, Sendable {
         }
     }
 
-    /// The levels this service really tells apart, for a model that thinks: a level that sends exactly what an
-    /// earlier one sends is the same level under another name (DeepSeek's 想一想 and 深想 both ask for "high"),
-    /// and 不想 is left out where the model cannot stop thinking. 默认 is always there.
+    /// The levels this service really tells apart, for a model that thinks: when multiple cases map
+    /// to the same wire payload (e.g. DeepSeek/Kimi/Grok map `.medium` and `.high` both to `"high"`),
+    /// keep the canonical case whose name matches `reasoning_effort` (so `.high` wins over `.medium`,
+    /// and `.high` wins over `.max` on Doubao/Gemini). `.off` is left out where the model cannot stop
+    /// thinking. `.auto` is always first.
     public func levels(thinks: Bool) -> [Thinking] {
         guard thinks, self != .none else { return [.auto] }
         var offered: [Thinking] = [.auto]
         var sent: [NSDictionary] = []
         for level in [Thinking.off, .low, .medium, .high, .max] {
             if level == .off, !canStop { continue }
-            let fields = fields(level) as NSDictionary
-            guard fields.count > (self == .minimax ? 1 : 0), !sent.contains(where: { $0.isEqual(fields) }) else { continue }
+            let rawFields = fields(level)
+            let fields = rawFields as NSDictionary
+            guard fields.count > (self == .minimax ? 1 : 0) else { continue }
+            if let existingIdx = sent.firstIndex(where: { $0.isEqual(fields) }) {
+                let wireEffort = (rawFields["reasoning_effort"] as? String)?.lowercased()
+                if wireEffort == level.rawValue {
+                    offered[existingIdx + 1] = level
+                }
+                continue
+            }
             sent.append(fields)
             offered.append(level)
         }
