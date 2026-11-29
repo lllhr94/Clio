@@ -737,7 +737,8 @@ public final class MemoryRecallIndex: @unchecked Sendable {
     private let isInMemory: Bool
     private let forceDisableFTS5ForTesting: Bool
     private let lock = NSLock()
-    private var db: OpaquePointer?
+    private var connection: SQLiteConnection?
+    private var db: OpaquePointer? { connection?.rawHandle }
     private var openedIdentity: FileIdentity?
     private var fts5Active: Bool
     private var _lastRecoveryReason: MemoryRecallIndexRecoveryReason = .none
@@ -1257,21 +1258,18 @@ public final class MemoryRecallIndex: @unchecked Sendable {
             return .missing
         }
 
-        var candidate: OpaquePointer?
-        let openRC = sqlite3_open_v2(
-            sqlitePath,
-            &candidate,
-            SQLITE_OPEN_READWRITE | SQLITE_OPEN_FULLMUTEX,
-            nil
-        )
-        guard openRC == SQLITE_OK, let validCandidate = candidate else {
-            if let candidate { sqlite3_close_v2(candidate) }
+        do {
+            self.connection = try SQLiteConnection.openHandle(
+                path: sqlitePath,
+                create: false,
+                applyPragmas: false,
+                options: SQLiteOpenOptions(excludeFromBackup: true)
+            )
+        } catch {
             unlinkDatabaseFiles()
             try createFreshDatabaseLocked(reason: .corrupt)
             return .corrupt
         }
-
-        self.db = validCandidate
 
         let recovery = validateOpenedDatabaseLocked()
         if recovery == .none {
@@ -1334,20 +1332,18 @@ public final class MemoryRecallIndex: @unchecked Sendable {
             Self.excludeFromBackup(parentDir)
         }
 
-        var handle: OpaquePointer?
-        let rc = sqlite3_open_v2(
-            sqlitePath,
-            &handle,
-            SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_FULLMUTEX,
-            nil
-        )
-        guard rc == SQLITE_OK, let opened = handle else {
-            let msg = handle.map { String(cString: sqlite3_errmsg($0)) } ?? "unknown open error"
-            if let handle { sqlite3_close_v2(handle) }
-            throw MemoryRecallIndexError.openFailed(code: rc, message: msg)
+        do {
+            self.connection = try SQLiteConnection.openHandle(
+                path: sqlitePath,
+                create: true,
+                applyPragmas: false,
+                options: SQLiteOpenOptions(excludeFromBackup: true)
+            )
+        } catch let engineError as SQLiteEngineError {
+            throw MemoryRecallIndexError.openFailed(code: engineError.sqliteCode, message: engineError.localizedDescription)
+        } catch {
+            throw MemoryRecallIndexError.openFailed(code: SQLITE_CANTOPEN, message: error.localizedDescription)
         }
-
-        self.db = opened
         do {
             try configureRuntimePragmasLocked()
             try createSchemaLocked()
@@ -1532,9 +1528,9 @@ public final class MemoryRecallIndex: @unchecked Sendable {
     }
 
     private func closeLocked() {
-        guard let db else { return }
-        sqlite3_close_v2(db)
-        self.db = nil
+        guard let conn = connection else { return }
+        conn.close()
+        self.connection = nil
         self.openedIdentity = nil
     }
 

@@ -15,7 +15,8 @@ public final class MemoryStore: @unchecked Sendable {
 
     public let databaseURL: URL
     private let lock = NSLock()
-    private var db: OpaquePointer?
+    private var connection: SQLiteConnection?
+    private var db: OpaquePointer? { connection?.rawHandle }
     private var openedIdentity: FileIdentity?
     private var _lastRecoveryReason: MemoryStoreRecoveryReason = .none
     private var _needsBootstrapFromCanonical: Bool = false
@@ -1212,25 +1213,23 @@ public final class MemoryStore: @unchecked Sendable {
             return .missing
         }
 
-        var candidate: OpaquePointer?
-        let openRC = sqlite3_open_v2(
-            databaseURL.path,
-            &candidate,
-            SQLITE_OPEN_READWRITE | SQLITE_OPEN_FULLMUTEX,
-            nil
-        )
-        guard openRC == SQLITE_OK, let validCandidate = candidate else {
-            let errMsg = candidate.map { String(cString: sqlite3_errmsg($0)) } ?? "sqlite open error \(openRC)"
-            if let candidate { sqlite3_close_v2(candidate) }
-            if isCorruptionCode(openRC) {
+        do {
+            self.connection = try SQLiteConnection.openHandle(
+                path: databaseURL.path,
+                create: false,
+                applyPragmas: false,
+                options: SQLiteOpenOptions(excludeFromBackup: false)
+            )
+        } catch let engineError as SQLiteEngineError {
+            if engineError.isCorruption || isCorruptionCode(engineError.sqliteCode) {
                 try recreateFreshDatabaseLocked(reason: .corrupt)
                 return .corrupt
             }
             // Transient errors (SQLITE_BUSY / SQLITE_LOCKED / SQLITE_PERM / SQLITE_CANTOPEN) must preserve the DB file.
-            throw MemoryStoreError.openFailed(code: openRC, message: errMsg)
+            throw MemoryStoreError.openFailed(code: engineError.sqliteCode, message: engineError.localizedDescription)
+        } catch {
+            throw MemoryStoreError.openFailed(code: SQLITE_CANTOPEN, message: error.localizedDescription)
         }
-
-        self.db = validCandidate
 
         switch validateOpenedDatabaseLocked() {
         case .valid:
@@ -1300,43 +1299,24 @@ public final class MemoryStore: @unchecked Sendable {
     }
 
     private func quarantineCorruptDatabaseFilesLocked() {
-        let fm = FileManager.default
-        if fm.fileExists(atPath: databaseURL.path) {
-            let stamp = Int64(Date().timeIntervalSince1970 * 1000)
-            let suffix = UUID().uuidString.prefix(6)
-            let quarantineURL = databaseURL
-                .deletingLastPathComponent()
-                .appendingPathComponent("\(databaseURL.lastPathComponent).corrupt-\(stamp)-\(suffix)")
-            do {
-                try fm.moveItem(at: databaseURL, to: quarantineURL)
-            } catch {
-                try? fm.removeItem(at: databaseURL)
-            }
-        }
-        for sidecar in ["-wal", "-shm", "-journal"] {
-            try? fm.removeItem(atPath: databaseURL.path + sidecar)
+        if SQLiteConnection.quarantineCorruptDatabase(at: databaseURL) == nil {
+            unlinkDatabaseFiles()
         }
     }
 
     private func createFreshDatabaseLocked(reason: MemoryStoreRecoveryReason) throws {
-        let fm = FileManager.default
-        let parentDir = databaseURL.deletingLastPathComponent()
-        try fm.createDirectory(at: parentDir, withIntermediateDirectories: true)
-
-        var handle: OpaquePointer?
-        let rc = sqlite3_open_v2(
-            databaseURL.path,
-            &handle,
-            SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_FULLMUTEX,
-            nil
-        )
-        guard rc == SQLITE_OK, let opened = handle else {
-            let msg = handle.map { String(cString: sqlite3_errmsg($0)) } ?? "unknown open error"
-            if let handle { sqlite3_close_v2(handle) }
-            throw MemoryStoreError.openFailed(code: rc, message: msg)
+        do {
+            self.connection = try SQLiteConnection.openHandle(
+                path: databaseURL.path,
+                create: true,
+                applyPragmas: false,
+                options: SQLiteOpenOptions(excludeFromBackup: false)
+            )
+        } catch let engineError as SQLiteEngineError {
+            throw MemoryStoreError.openFailed(code: engineError.sqliteCode, message: engineError.localizedDescription)
+        } catch {
+            throw MemoryStoreError.openFailed(code: SQLITE_CANTOPEN, message: error.localizedDescription)
         }
-
-        self.db = opened
         do {
             try configureRuntimePragmasLocked()
             try createSchemaLocked()
@@ -1436,9 +1416,9 @@ public final class MemoryStore: @unchecked Sendable {
     }
 
     private func closeLocked() {
-        guard let db else { return }
-        sqlite3_close_v2(db)
-        self.db = nil
+        guard let conn = connection else { return }
+        conn.close()
+        self.connection = nil
         self.openedIdentity = nil
     }
 

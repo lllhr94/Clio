@@ -383,7 +383,8 @@ public final class TaskStore: @unchecked Sendable {
     private let sqliteURL: URL
     private let encoder: JSONEncoder
     private let decoder: JSONDecoder
-    private var db: OpaquePointer?
+    private var connection: SQLiteConnection?
+    private var db: OpaquePointer? { connection?.rawHandle }
 
     /// Testing / injection hook to simulate atomic write failures (e.g. Data Protection locked device).
     public var simulateQuestionWriteFailure: (@Sendable (PendingQuestion) -> Error?)?
@@ -414,7 +415,7 @@ public final class TaskStore: @unchecked Sendable {
     }
 
     deinit {
-        if let db { sqlite3_close_v2(db) }
+        connection?.close()
     }
 
     // MARK: - Subtask Thread Lifecycle
@@ -1042,12 +1043,9 @@ public final class TaskStore: @unchecked Sendable {
     }
 
     private func openOrRebuildProjectionLocked() {
-        if let existing = db {
-            sqlite3_close_v2(existing)
-            db = nil
-        }
+        connection?.close()
+        connection = nil
         let ddl = """
-        PRAGMA journal_mode=WAL;
         CREATE TABLE IF NOT EXISTS subtask_threads (
             thread_id TEXT PRIMARY KEY,
             parent_chat_id TEXT NOT NULL,
@@ -1065,16 +1063,13 @@ public final class TaskStore: @unchecked Sendable {
             updated_at_ms REAL NOT NULL
         );
         """
-        let flags = SQLITE_OPEN_CREATE | SQLITE_OPEN_READWRITE | SQLITE_OPEN_FULLMUTEX
+        let opts = SQLiteOpenOptions(enableWAL: true, enableForeignKeys: false, synchronousNormal: true)
         for attempt in 0..<2 {
-            var handle: OpaquePointer?
-            if sqlite3_open_v2(sqliteURL.path, &handle, flags, nil) == SQLITE_OK,
-               let opened = handle,
-               sqlite3_exec(opened, ddl, nil, nil, nil) == SQLITE_OK {
-                db = opened
+            if let opened = try? SQLiteConnection.open(at: sqliteURL, options: opts),
+               (try? opened.execute(ddl)) != nil {
+                connection = opened
                 return
             }
-            if let handle { sqlite3_close_v2(handle) }
             if attempt == 0 {
                 removeProjectionFilesLocked()
             }

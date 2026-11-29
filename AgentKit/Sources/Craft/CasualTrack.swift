@@ -229,7 +229,8 @@ public final class CasualTrackStore: @unchecked Sendable {
     private let sqliteURL: URL
     private let encoder: JSONEncoder
     private let decoder: JSONDecoder
-    private var db: OpaquePointer?
+    private var connection: SQLiteConnection?
+    private var db: OpaquePointer? { connection?.rawHandle }
 
     /// Testing hook to simulate failure during outbox batch persistence.
     public var simulateOutboxWriteFailure: (@Sendable (CasualOutboxBatch) -> Error?)?
@@ -261,7 +262,7 @@ public final class CasualTrackStore: @unchecked Sendable {
     }
 
     deinit {
-        if let db { sqlite3_close_v2(db) }
+        connection?.close()
     }
 
     // MARK: - Entries & Unified Permanent Deletion Tombstones
@@ -854,15 +855,15 @@ public final class CasualTrackStore: @unchecked Sendable {
     }
 
     private func openProjectionLocked() {
-        var handle: OpaquePointer?
-        let flags = SQLITE_OPEN_CREATE | SQLITE_OPEN_READWRITE | SQLITE_OPEN_FULLMUTEX
-        guard sqlite3_open_v2(sqliteURL.path, &handle, flags, nil) == SQLITE_OK else {
-            if let handle { sqlite3_close_v2(handle) }
+        connection?.close()
+        connection = nil
+        guard let opened = try? SQLiteConnection.open(
+            at: sqliteURL,
+            options: SQLiteOpenOptions(enableWAL: true, enableForeignKeys: false, synchronousNormal: true)
+        ) else {
             return
         }
-        db = handle
         let ddl = """
-        PRAGMA journal_mode=WAL;
         CREATE TABLE IF NOT EXISTS casual_entries (
             entry_id TEXT PRIMARY KEY,
             bot_id TEXT NOT NULL,
@@ -873,7 +874,11 @@ public final class CasualTrackStore: @unchecked Sendable {
         );
         CREATE INDEX IF NOT EXISTS idx_casual_bot ON casual_entries(bot_id, created_at_ms ASC);
         """
-        sqlite3_exec(db, ddl, nil, nil, nil)
+        if (try? opened.execute(ddl)) != nil {
+            connection = opened
+        } else {
+            opened.close()
+        }
     }
 
     private func insertProjectionEntryLocked(_ entry: CasualEntry) {

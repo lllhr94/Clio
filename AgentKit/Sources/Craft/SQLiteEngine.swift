@@ -60,6 +60,19 @@ public enum SQLiteEngineError: Error, LocalizedError, Equatable, Sendable {
         return false
     }
 
+    public var sqliteCode: Int32 {
+        switch self {
+        case .openFailed(let code, _),
+             .execFailed(let code, _, _),
+             .prepareFailed(let code, _, _),
+             .bindFailed(let code, _, _),
+             .stepFailed(let code, _),
+             .busy(let code, _),
+             .corrupted(let code, _):
+            return code
+        }
+    }
+
     public var errorDescription: String? {
         switch self {
         case .openFailed(let code, let message):
@@ -200,6 +213,10 @@ public final class SQLiteConnection {
     public let url: URL
     private var handle: OpaquePointer?
 
+    /// Exposes the underlying `sqlite3*` handle while keeping open flags, busy_timeout, WAL/synchronous
+    /// pragmas, file protection, and lifecycle centralized in `SQLiteConnection`.
+    public var rawHandle: OpaquePointer? { handle }
+
     private init(url: URL, handle: OpaquePointer) {
         self.url = url
         self.handle = handle
@@ -218,12 +235,27 @@ public final class SQLiteConnection {
 
     /// Opens or creates a SQLite database with Clio's standard safety pragmas and file attributes.
     public static func open(at url: URL, options: SQLiteOpenOptions = .init()) throws -> SQLiteConnection {
-        let dir = url.deletingLastPathComponent()
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        try openHandle(path: url.path, create: true, applyPragmas: true, options: options)
+    }
+
+    /// Opens a file-backed or `:memory:` SQLite handle with standardized FULLMUTEX flags, error classification,
+    /// optional runtime pragmas, and iOS file protection / backup exclusion.
+    public static func openHandle(
+        path: String,
+        create: Bool,
+        applyPragmas: Bool = false,
+        options: SQLiteOpenOptions = .init()
+    ) throws -> SQLiteConnection {
+        let isMemory = path == ":memory:"
+        let url = isMemory ? URL(fileURLWithPath: "/dev/null") : URL(fileURLWithPath: path)
+        if !isMemory && create {
+            let dir = url.deletingLastPathComponent()
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        }
 
         var raw: OpaquePointer?
-        let flags = SQLITE_OPEN_CREATE | SQLITE_OPEN_READWRITE | SQLITE_OPEN_FULLMUTEX
-        let openRC = sqlite3_open_v2(url.path, &raw, flags, nil)
+        let flags: Int32 = (create ? SQLITE_OPEN_CREATE : 0) | SQLITE_OPEN_READWRITE | SQLITE_OPEN_FULLMUTEX
+        let openRC = sqlite3_open_v2(path, &raw, flags, nil)
         guard openRC == SQLITE_OK, let db = raw else {
             let msg = raw.flatMap { sqlite3_errmsg($0).map { String(cString: $0) } } ?? "open failed"
             if let raw { sqlite3_close_v2(raw) }
@@ -238,16 +270,20 @@ public final class SQLiteConnection {
 
         let conn = SQLiteConnection(url: url, handle: db)
         sqlite3_busy_timeout(db, options.busyTimeoutMs)
-        if options.enableWAL {
-            try conn.execute("PRAGMA journal_mode = WAL;")
+        if applyPragmas {
+            if !isMemory && options.enableWAL {
+                try conn.execute("PRAGMA journal_mode = WAL;")
+            }
+            if !isMemory && options.synchronousNormal {
+                try conn.execute("PRAGMA synchronous = NORMAL;")
+            }
+            if options.enableForeignKeys {
+                try conn.execute("PRAGMA foreign_keys = ON;")
+            }
         }
-        if options.synchronousNormal {
-            try conn.execute("PRAGMA synchronous = NORMAL;")
+        if !isMemory {
+            Self.applyFileAttributes(at: url, options: options)
         }
-        if options.enableForeignKeys {
-            try conn.execute("PRAGMA foreign_keys = ON;")
-        }
-        Self.applyFileAttributes(at: url, options: options)
         return conn
     }
 
