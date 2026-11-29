@@ -88,6 +88,61 @@ extension TeamModel {
         ])
     }
 
+    func fillDemoVisualsChat() {
+        let key = Self.key(bot: "chief")
+        guard history(key).isEmpty else { return }
+        if settings.endpoints.isEmpty {
+            let demoEP = Endpoint(
+                id: "demo-ds",
+                name: "DeepSeek 演示",
+                kind: .openai,
+                baseURL: "https://api.deepseek.com/v1",
+                models: ["deepseek-v4.1-flash", "deepseek-chat"]
+            )
+            settings.endpoints = [demoEP]
+            settings.defaultModel = "demo-ds/deepseek-v4.1-flash"
+        }
+        var at = Now.ms - 180_000
+        func add(_ message: Message, tokens: Int? = nil) {
+            at += 4_000
+            var entry = Entry(id: UUID().uuidString, at: at, message: message, speaker: message.role == .user ? nil : "chief", photos: [])
+            entry.tokens = tokens
+            append(entry, to: key)
+        }
+        add(.user("帮我梳理半导体洁净室与存储扩产板块的核心逻辑、公司对比和产业链传导"))
+        add(.assistant("""
+        ## 一、板块受益逻辑与语义对照
+
+        按照 A 股红涨绿跌的习惯标注：
+
+        | 细分方向 | 影响 | 核心逻辑 |
+        | :-- | :-- | :-- |
+        | 半导体设备 | 强利好 | 扩产必须购买设备 |
+        | 洁净室工程 | 利好 | 新建晶圆厂刚需 |
+        | DRAM 原厂 | 先好后分化 | 销量增加，价格见顶风险 |
+        | NAND 原厂 | 偏利空 | 供过于求、价格下跌 |
+
+        ```clio-visual
+        {"type":"kpi","items":[{"label":"前三季度营收","value":"203.77 亿","delta":"同比 -9.81%","tone":"negative"},{"label":"三季度末在手订单","value":"38.22 亿","delta":"同比 +72.64%","tone":"positive"}],"source":"同花顺财经"}
+        ```
+
+        ```clio-visual
+        {"type":"chart","chartKind":"line","title":"2026年在手订单变化（亿元）","unit":"亿元","series":[{"name":"在手订单","points":[{"x":"一季度末","y":22.1},{"x":"二季度末","y":29.4},{"x":"三季度末","y":38.22}]}],"footnote":"今年以来在手订单持续增长。","source":"新浪财经"}
+        ```
+
+        ```clio-visual
+        {"type":"ranking","title":"2027年题材逻辑关注排序","maxScore":5,"ranking":[{"label":"半导体核心设备","score":5,"tone":"positive"},{"label":"洁净室及高纯工艺系统","score":4,"tone":"positive"},{"label":"封装测试","score":3,"tone":"positive"},{"label":"存储芯片及模组","score":2,"tone":"positive"}],"footnote":"主观产业逻辑评级，不代表上涨概率。"}
+        ```
+
+        ```mermaid
+        flowchart LR
+          A[存储涨价] --> B[晶圆厂扩产]
+          B --> C[洁净室建设]
+          B --> D[设备订单落地]
+        ```
+        """), tokens: 3420)
+    }
+
     func leaveDemo() {
         doing = [:]
         loading = true

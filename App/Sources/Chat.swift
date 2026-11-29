@@ -855,7 +855,41 @@ final class ChatModel {
     }
 
     private static func demoLines(for bot: BotInfo) -> [ChatLine] {
-        [
+        #if DEBUG
+        if Shots.name == "chat-visuals" {
+            return [
+                ChatLine(id: "vis-u1", kind: .user, text: "帮我梳理半导体洁净室与存储扩产板块的核心逻辑、订单趋势和产业链传导"),
+                ChatLine(id: "vis-b1", kind: .bot, text: """
+                ## 板块逻辑与核心数据
+
+                按照 A 股红涨绿跌习惯标注：
+
+                | 细分方向 | 影响 | 核心逻辑 |
+                | :-- | :-- | :-- |
+                | 半导体设备 | 强利好 | 扩产必须购买设备 |
+                | 洁净室工程 | 利好 | 新建晶圆厂刚需 |
+                | DRAM 原厂 | 先好后分化 | 销量增加，价格存在见顶风险 |
+                | NAND 原厂 | 偏利空 | 供过于求、价格下跌 |
+
+                ```clio-visual
+                {"type":"kpi","items":[{"label":"前三季度营收","value":"203.77 亿","delta":"同比 -9.81%","tone":"negative"},{"label":"三季度末在手订单","value":"38.22 亿","delta":"同比 +72.64%","tone":"positive"}],"source":"同花顺财经"}
+                ```
+
+                ```clio-visual
+                {"type":"ranking","title":"2027年题材逻辑关注排序","maxScore":5,"ranking":[{"label":"半导体核心设备","score":5,"tone":"positive"},{"label":"洁净室及高纯工艺系统","score":4,"tone":"positive"},{"label":"封装测试","score":3,"tone":"positive"},{"label":"存储芯片及模组","score":2,"tone":"positive"}],"footnote":"主观产业逻辑评级，不代表上涨概率。"}
+                ```
+
+                ```mermaid
+                flowchart LR
+                  A[存储涨价] --> B[晶圆厂扩产]
+                  B --> C[洁净室建设]
+                  B --> D[国产设备订单]
+                ```
+                """),
+            ]
+        }
+        #endif
+        return [
             ChatLine(id: "d1", kind: .user, text: "这周六想和朋友去磁器口，帮我看看天气，顺便记进日历"),
             ChatLine(id: "d2", kind: .steps, text: "完成 3 步", tools: ["搜索：重庆 周六 天气", "读网页：weather.com.cn", "新建日程：去磁器口"]),
             ChatLine(id: "d3", kind: .bot, text: "周六重庆**多云转小雨**，14–19 度，记得带伞 ☂️\n\n- 日程已经加好：周六 10:00 磁器口\n- 出门前一小时提醒你\n\n来源：中国天气网"),

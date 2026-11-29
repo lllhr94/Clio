@@ -936,7 +936,7 @@ enum SettingsPage: String, Identifiable {
         case .memory: "brain"
         case .vault: "lock.rectangle.stack"
         case .voice: "waveform.and.mic"
-        case .prompts: "text.bubble"
+        case .prompts: "text.quote"
         case .add: "plus"
         }
     }

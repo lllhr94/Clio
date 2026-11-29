@@ -1,4 +1,6 @@
+import AgentKit
 import Craft
+import Prose
 import SwiftUI
 import UIKit
 
@@ -38,7 +40,8 @@ struct ShotSettingsPage: View {
         "services", "models", "capabilities", "appearance", "chat-voice", "care", "privacy",
         "care-diag", "about", "companions", "routine-hub", "search",
         "font", "tone", "voice", "context", "display", "search-engine", "notify",
-        "selftest",
+        "prompts",
+        "selftest", "v038-native-dark", "v038-native-light", "v038-canvas-dark", "v038-canvas-light",
     ]
 
     var body: some View {
@@ -78,8 +81,13 @@ struct ShotSettingsPage: View {
         case "display": NavigationStack { ChatDisplayPage() }
         case "search-engine": NavigationStack { SearchSettingsPage() }
         case "notify": NavigationStack { NotificationSettingsPage() }
+        case "prompts": PromptLibrarySheet(embedded: false)
         #if DEBUG
         case "selftest": DeviceSelfTestPage(team: team)
+        case "v038-native-dark": Visual038ShowcasePage(mode: .native).preferredColorScheme(.dark)
+        case "v038-native-light": Visual038ShowcasePage(mode: .native).preferredColorScheme(.light)
+        case "v038-canvas-dark": Visual038ShowcasePage(mode: .canvas).preferredColorScheme(.dark)
+        case "v038-canvas-light": Visual038ShowcasePage(mode: .canvas).preferredColorScheme(.light)
         #endif
         default: EmptyView()
         }
@@ -280,7 +288,210 @@ private struct DeviceSelfTestPage: View {
             record("SQLiteEngine WAL 与损坏隔离", false, error.localizedDescription)
         }
 
+        // 10. 0.38 ArchiveReader ZIP + 路径穿越阻断
+        do {
+            let goodZip = Self.makeTinyZip(entries: [
+                ("docs/readme.txt", Data("Clio 0.38 压缩包真机测试".utf8)),
+            ])
+            let evilZip = Self.makeTinyZip(entries: [
+                ("../evil.txt", Data("blocked".utf8)),
+            ])
+            let listing = try ArchiveReader.list(data: goodZip, fileName: "demo.zip")
+            let entries = listing.entries
+            let textData = try ArchiveReader.readEntry("docs/readme.txt", in: goodZip, fileName: "demo.zip")
+            let text = String(data: textData, encoding: .utf8) ?? ""
+            var blocked = false
+            do {
+                _ = try ArchiveReader.list(data: evilZip, fileName: "evil.zip")
+            } catch {
+                blocked = true
+            }
+            let ok = entries.contains(where: { $0.path == "docs/readme.txt" }) && text == "Clio 0.38 压缩包真机测试" && blocked
+            record("0.38 ArchiveReader 压缩包与穿越拦截", ok, "entries=\(entries.count) readOK=\(text.count)字 traversalBlocked=\(blocked)")
+        } catch {
+            record("0.38 ArchiveReader 压缩包与穿越拦截", false, error.localizedDescription)
+        }
+
+        // 11. 0.38 DocumentExtractor 多编码与奇数字节 BOM 拦截
+        do {
+            let utf16 = "UTF-16 中文测试".data(using: .utf16) ?? Data()
+            let dec16 = DocumentExtractor.extract(data: utf16, fileName: "u16.txt")
+            let rtf = Data("{\\rtf1\\ansi Hello \\u20013?\\u25991?}".utf8)
+            let decRtf = DocumentExtractor.extract(data: rtf, fileName: "a.rtf")
+            let oddBin = DocumentExtractor.decodeText(Data([0xFF, 0xFE, 0x00]))
+            let ok = dec16?.encodingName == "UTF-16" && dec16?.text == "UTF-16 中文测试"
+                && decRtf?.kind == .rtf && (decRtf?.text.contains("中文") == true)
+                && oddBin == nil
+            record("0.38 DocumentExtractor 解码与二进制拦截", ok, "utf16=\(dec16?.encodingName ?? "nil") rtf=\(decRtf?.kind.rawValue ?? "nil") oddBinNil=\(oddBin == nil)")
+        }
+
+        // 12. 0.38 内置离线 Mermaid v11.4.1 引擎资源
+        do {
+            let hasMermaid = PreparedPreview.hasBundledMermaidJS()
+            let url = Bundle.main.url(forResource: "mermaid.min", withExtension: "js")
+            let sizeKB = ((try? url?.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0) / 1024
+            record("0.38 离线 Mermaid 引擎随包校验", hasMermaid && sizeKB > 500, "loaded=\(hasMermaid) size=\(sizeKB)KB")
+        }
+
+        // 13. 0.38 VisualSpec + TableSemanticHighlighter + ExtraBodySanitizer
+        do {
+            let kpi = InlineVisualDetector.classify(language: "clio-visual", text: #"{"type":"kpi","items":[{"label":"营收","value":"203.77亿","delta":"-9.81%","tone":"negative"}]}"#, closed: true)
+            let toneUp = TableSemanticHighlighter.tone(for: "强利好")
+            let toneDown = TableSemanticHighlighter.tone(for: "偏利空")
+            let clean = ExtraBodySanitizer.sanitize(["model": .string("evil"), "seed": .number(42), "messages": .array([])]).accepted
+            let isKPI: Bool
+            if case .native(let spec, _) = kpi, spec.normalizedType == "kpi" { isKPI = true } else { isKPI = false }
+            let ok = isKPI && toneUp == .positive && toneDown == .negative && clean["model"] == nil && clean["messages"] == nil && clean["seed"]?.int == 42
+            record("0.38 可视化解析与 ExtraBody 保护", ok, "kpi=\(isKPI) semantic=\(toneUp != nil && toneDown != nil) sanitizedKeys=\(clean.keys.sorted().joined(separator: ","))")
+        }
+
+        // 14. 0.38 层二离线画布真机快照（SVG + Mermaid）
+        do {
+            let theme = CardStyleKit.Theme.current(dark: true)
+            let svgSnap = await InteractiveThumbnails.shared.inlineSnapshot(
+                for: InlineVisualSource(kind: .svg, source: #"<svg viewBox="0 0 200 80" xmlns="http://www.w3.org/2000/svg"><rect x="4" y="4" width="192" height="72" rx="12" fill="var(--raised)" stroke="var(--accent)"/></svg>"#),
+                width: 340,
+                theme: theme
+            )
+            let svgDiag = InteractiveThumbnails.shared.lastInlineDiagnostic
+            let mmdSnap = await InteractiveThumbnails.shared.inlineSnapshot(
+                for: InlineVisualSource(kind: .mermaid, source: "flowchart LR\n  A[输入] --> B[渲染]"),
+                width: 340,
+                theme: theme
+            )
+            let mmdDiag = InteractiveThumbnails.shared.lastInlineDiagnostic
+            let ok = svgSnap != nil && mmdSnap != nil
+            record("0.38 层二离线画布真机出图", ok, "svg=\(svgDiag) mermaid=\(mmdDiag)")
+        }
+
         finished = true
+    }
+
+    private static func makeTinyZip(entries: [(String, Data)]) -> Data {
+        func appendLE16(_ d: inout Data, _ v: UInt16) {
+            d.append(UInt8(v & 0xFF)); d.append(UInt8((v >> 8) & 0xFF))
+        }
+        func appendLE32(_ d: inout Data, _ v: UInt32) {
+            d.append(UInt8(v & 0xFF)); d.append(UInt8((v >> 8) & 0xFF))
+            d.append(UInt8((v >> 16) & 0xFF)); d.append(UInt8((v >> 24) & 0xFF))
+        }
+        var out = Data()
+        var central = Data()
+        for (name, payload) in entries {
+            let nameData = Data(name.utf8)
+            let offset = UInt32(out.count)
+            appendLE32(&out, 0x04034B50); appendLE16(&out, 20); appendLE16(&out, 0); appendLE16(&out, 0)
+            appendLE16(&out, 0); appendLE16(&out, 0); appendLE32(&out, 0)
+            appendLE32(&out, UInt32(payload.count)); appendLE32(&out, UInt32(payload.count))
+            appendLE16(&out, UInt16(nameData.count)); appendLE16(&out, 0)
+            out.append(nameData); out.append(payload)
+
+            appendLE32(&central, 0x02014B50); appendLE16(&central, 20); appendLE16(&central, 20)
+            appendLE16(&central, 0); appendLE16(&central, 0); appendLE16(&central, 0); appendLE16(&central, 0)
+            appendLE32(&central, 0); appendLE32(&central, UInt32(payload.count)); appendLE32(&central, UInt32(payload.count))
+            appendLE16(&central, UInt16(nameData.count)); appendLE16(&central, 0); appendLE16(&central, 0)
+            appendLE16(&central, 0); appendLE16(&central, 0); appendLE32(&central, 0); appendLE32(&central, offset)
+            central.append(nameData)
+        }
+        let cdOffset = UInt32(out.count)
+        out.append(central)
+        appendLE32(&out, 0x06054B50); appendLE16(&out, 0); appendLE16(&out, 0)
+        appendLE16(&out, UInt16(entries.count)); appendLE16(&out, UInt16(entries.count))
+        appendLE32(&out, UInt32(central.count)); appendLE32(&out, cdOffset); appendLE16(&out, 0)
+        return out
+    }
+}
+
+private struct Visual038ShowcasePage: View {
+    enum Mode { case native, canvas }
+    let mode: Mode
+
+    @State private var deepSeekChoice: ThinkingSelection = .effort("high")
+    @State private var claudeChoice: ThinkingSelection = .effort("medium")
+
+    private static let kpiSource = """
+    {"type":"kpi","items":[{"label":"前三季度营收","value":"203.77 亿","delta":"同比 -9.81%","tone":"negative"},{"label":"三季度末在手订单","value":"38.22 亿","delta":"同比 +72.64%","tone":"positive"}],"source":"同花顺财经"}
+    """
+    private static let chartSource = """
+    {"type":"chart","chartKind":"line","title":"2026年在手订单变化（亿元）","unit":"亿元","series":[{"name":"在手订单","points":[{"x":"一季度末","y":22.1},{"x":"二季度末","y":29.4},{"x":"三季度末","y":38.22}]}],"footnote":"今年以来在手订单持续增长。","source":"新浪财经"}
+    """
+    private static let heatmapSource = """
+    {"type":"heatmap","title":"五家公司综合评分","columns":["业绩","订单","题材","估值","修复"],"rows":[{"label":"亚翔集成","scores":[5,4,4,5,3]},{"label":"柏诚股份","scores":[2,5,5,2,5]},{"label":"圣晖集成","scores":[4,4,5,4,4]},{"label":"至纯科技","scores":[1,4,5,1,4]}],"footnote":"主观研究评分，满分 5 分。"}
+    """
+    private static let treeSource = """
+    {"type":"tree","root":{"title":"太极实业","subtitle":"无锡国资背景","bullets":[],"children":[{"title":"十一科技","bullets":["晶圆厂设计","工程总承包","洁净室建设"],"tag":"半导体扩产逻辑","tone":"positive"},{"title":"海太半导体","bullets":["SK 海力士合作","存储芯片封装","存储芯片测试"],"tag":"存储封测逻辑","tone":"positive"}]}}
+    """
+    private static let mermaidSource = """
+    flowchart LR
+      A[存储涨价] --> B[晶圆厂扩产]
+      B --> C[洁净室建设]
+      B --> D[国产半导体设备]
+      C --> E[订单加速落地]
+      D --> E
+    """
+    private static let svgSource = """
+    <svg viewBox="0 0 320 120" xmlns="http://www.w3.org/2000/svg">
+      <rect x="8" y="16" width="90" height="88" rx="14" fill="var(--raised)" stroke="var(--accent)" stroke-width="1.5"/>
+      <text x="53" y="54" text-anchor="middle" fill="var(--ink)" font-size="13" font-weight="600">层一原生</text>
+      <text x="53" y="76" text-anchor="middle" fill="var(--ink-soft)" font-size="11">120Hz 图表</text>
+      <path d="M104 60 L132 60" stroke="var(--rule)" stroke-width="2" marker-end="url(#arr)"/>
+      <rect x="136" y="16" width="176" height="88" rx="14" fill="var(--raised)" stroke="var(--accent)" stroke-width="1.5"/>
+      <text x="224" y="54" text-anchor="middle" fill="var(--ink)" font-size="13" font-weight="600">层二离线画布</text>
+      <text x="224" y="76" text-anchor="middle" fill="var(--ink-soft)" font-size="11">SVG · HTML · Mermaid</text>
+    </svg>
+    """
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: Ink.Space.l) {
+                if mode == .native {
+                    Text("0.38 思考拉条 & 层一原生可视化")
+                        .font(.system(size: Ink.Size.title, weight: .bold))
+                        .foregroundStyle(Ink.ink)
+
+                    ThinkingEffortSlider(
+                        model: ThinkingSliderModel(
+                            offeredSelections: [.inheritDefault, .explicitOff, .effort("low"), .effort("high"), .effort("max")],
+                            savedSelection: deepSeekChoice
+                        ),
+                        modelLabel: "DeepSeek V4.1 Flash",
+                        onSelect: { deepSeekChoice = $0 }
+                    )
+
+                    if let p = InlineVisualDetector.classify(language: "clio-visual", text: Self.kpiSource, closed: true) {
+                        InlineVisualCardView(payload: p, containerWidth: 360)
+                    }
+                    if let p = InlineVisualDetector.classify(language: "clio-visual", text: Self.chartSource, closed: true) {
+                        InlineVisualCardView(payload: p, containerWidth: 360)
+                    }
+                    if let p = InlineVisualDetector.classify(language: "clio-visual", text: Self.heatmapSource, closed: true) {
+                        InlineVisualCardView(payload: p, containerWidth: 360)
+                    }
+                    if let p = InlineVisualDetector.classify(language: "clio-visual", text: Self.treeSource, closed: true) {
+                        InlineVisualCardView(payload: p, containerWidth: 360)
+                    }
+                } else {
+                    Text("0.38 层二离线画布（Mermaid & SVG）")
+                        .font(.system(size: Ink.Size.title, weight: .bold))
+                        .foregroundStyle(Ink.ink)
+
+                    InlineVisualCardView(payload: .canvas(.mermaid, source: Self.mermaidSource), containerWidth: 360)
+                    InlineVisualCardView(payload: .canvas(.svg, source: Self.svgSource), containerWidth: 360)
+
+                    ThinkingEffortSlider(
+                        model: ThinkingSliderModel(
+                            offeredSelections: [.inheritDefault, .explicitOff, .effort("low"), .effort("medium"), .effort("high"), .effort("max")],
+                            savedSelection: claudeChoice
+                        ),
+                        modelLabel: "Claude Sonnet 4.6",
+                        compact: true,
+                        onSelect: { claudeChoice = $0 }
+                    )
+                }
+            }
+            .padding(Ink.Space.page)
+        }
+        .background(Ink.paper.ignoresSafeArea())
     }
 }
 #endif

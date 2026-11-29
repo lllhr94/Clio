@@ -278,6 +278,8 @@ final class TeamModel: ObservableObject {
             showDemo()
             if shot == "model-error" {
                 fillDemoError()
+            } else if shot == "chat-visuals" {
+                fillDemoVisualsChat()
             } else {
                 fillDemoChat()
             }
