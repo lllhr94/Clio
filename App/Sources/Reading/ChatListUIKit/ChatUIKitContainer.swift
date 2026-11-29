@@ -264,6 +264,8 @@ final class ChatRowsMemo {
         let latestBot: String?
         let latestNote: String?
         let lastLineID: String?
+        let multiSelectMode: Bool
+        let selectedMessageIDs: Set<String>
     }
 
     private var lastKey: CacheKey?
@@ -287,6 +289,8 @@ final class ChatRowsMemo {
         working: Bool,
         sendingBlocked: Bool,
         speakingText: String?,
+        multiSelectMode: Bool = false,
+        selectedMessageIDs: Set<String> = [],
         sourcesMemo: ChatPage.SourcesMemo,
         lineMeta: (ChatLine) -> ChatPage.SourcesMemo.LineMeta,
         endsTurn: (ChatLine) -> Bool,
@@ -326,7 +330,9 @@ final class ChatRowsMemo {
             speakingText: speakingText,
             latestBot: latestBot,
             latestNote: latestNote,
-            lastLineID: lastLineID
+            lastLineID: lastLineID,
+            multiSelectMode: multiSelectMode,
+            selectedMessageIDs: selectedMessageIDs
         )
 
         if let lastKey, lastKey == key {
@@ -390,7 +396,9 @@ final class ChatRowsMemo {
                 showStats: showStats,
                 hitStepLimit: hitStepLimit,
                 working: working,
-                speakingText: speakingText
+                speakingText: speakingText,
+                isMultiSelecting: multiSelectMode && (line.kind == .user || line.kind == .bot),
+                isSelectedForBatch: multiSelectMode && selectedMessageIDs.contains(line.id)
             ))
         }
 
@@ -518,6 +526,8 @@ struct ChatUIKitContainer<TopBar: View, BottomDock: View, Minimap: View>: View {
     let lit: String?
     let editing: String?
     let speakingText: String?
+    let multiSelectMode: Bool
+    let selectedMessageIDs: Set<String>
     let headerHeight: CGFloat
     let headerBottomY: CGFloat?
     let dockTopY: CGFloat?
@@ -588,6 +598,8 @@ struct ChatUIKitContainer<TopBar: View, BottomDock: View, Minimap: View>: View {
         lit: String?,
         editing: String?,
         speakingText: String?,
+        multiSelectMode: Bool = false,
+        selectedMessageIDs: Set<String> = [],
         headerHeight: CGFloat,
         headerBottomY: CGFloat?,
         dockTopY: CGFloat?,
@@ -639,6 +651,8 @@ struct ChatUIKitContainer<TopBar: View, BottomDock: View, Minimap: View>: View {
         self.lit = lit
         self.editing = editing
         self.speakingText = speakingText
+        self.multiSelectMode = multiSelectMode
+        self.selectedMessageIDs = selectedMessageIDs
         self.headerHeight = headerHeight
         self.headerBottomY = headerBottomY
         self.dockTopY = dockTopY
@@ -878,6 +892,8 @@ struct ChatUIKitContainer<TopBar: View, BottomDock: View, Minimap: View>: View {
             working: working,
             sendingBlocked: sendingBlocked,
             speakingText: speakingText,
+            multiSelectMode: multiSelectMode,
+            selectedMessageIDs: selectedMessageIDs,
             sourcesMemo: sourcesMemo,
             lineMeta: lineMeta,
             endsTurn: endsTurn,

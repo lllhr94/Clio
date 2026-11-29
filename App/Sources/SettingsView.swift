@@ -43,7 +43,7 @@ struct SettingsView: View {
         .capabilities: [.grants, .searchEngine, .network, .connectors, .skills, .hosts],
         .memoryAndRoutine: [.memory, .timing],
         .appearance: [.theme, .size, .tone, .pet],
-        .chatAndVoice: [.display, .context, .voice],
+        .chatAndVoice: [.display, .context, .voice, .prompts],
         .care: [.careBackup, .careUsage, .careStorage, .careDiagnostics],
     ]
 
@@ -67,6 +67,7 @@ struct SettingsView: View {
         .display: .chatAndVoice,
         .context: .chatAndVoice,
         .voice: .chatAndVoice,
+        .prompts: .chatAndVoice,
         .lock: .privacy,
         .vault: .privacy,
         .careBackup: .care,
@@ -531,6 +532,8 @@ struct SettingsView: View {
             ChatDisplayPage()
         case .voice:
             VoiceSettingsPage()
+        case .prompts:
+            PromptLibrarySheet(embedded: true, onInsert: nil)
         case .context:
             ChatContextPage()
         case .grants:
@@ -814,7 +817,7 @@ enum SettingsPage: String, Identifiable {
     case image, rooms, pet, theme, font, size, tone
     case display, context, grants, searchEngine, network, connectors, skills, timing, hosts, morning, lock
     case careBackup, careUsage, careStorage, careDiagnostics, about
-    case memory, vault, voice, add
+    case memory, vault, voice, prompts, add
 
     var id: Self { self }
 
@@ -873,6 +876,7 @@ enum SettingsPage: String, Identifiable {
         case .memory: "nav.memory"
         case .vault: "settings.vault"
         case .voice: "voiceSettings.title"
+        case .prompts: "prompts.title"
         case .about: "settingsHome.aboutClio"
         case .add: "settings.addService"
         default: "settingsHome." + rawValue
@@ -888,6 +892,7 @@ enum SettingsPage: String, Identifiable {
         case .display: "settingsHome.displayAndHapticsLine"
         case .care: "settingsHome.careHubLine"
         case .voice: "voiceSettings.rowFooter"
+        case .prompts: "prompts.settingsLine"
         case .about: "settingsHome.aboutClioLine"
         default: "settingsHome." + rawValue + "Line"
         }
@@ -931,6 +936,7 @@ enum SettingsPage: String, Identifiable {
         case .memory: "brain"
         case .vault: "lock.rectangle.stack"
         case .voice: "waveform.and.mic"
+        case .prompts: "text.bubble"
         case .add: "plus"
         }
     }
@@ -983,7 +989,8 @@ enum SettingsPage: String, Identifiable {
         case .about: "关于 about 版本 协议 gpl 开源 字体 致谢 github"
         case .memory: "记忆 拾遗 memory 记住 忘掉"
         case .vault: "密码匣 密码 信匣 账号 vault token"
-        case .voice: "语音 听写 转写 朗读 麦克风 whisper sensevoice groq siliconflow stt"
+        case .voice: "语音 听写 转写 朗读 麦克风 whisper sensevoice groq siliconflow stt tts"
+        case .prompts: "提示词 模板 快捷 斜杠 slash prompt"
         case .add: ""
         }
     }

@@ -107,6 +107,7 @@ extension ChatPage {
             renaming: $renaming,
             onLeave: leave,
             onStartFinding: startFinding,
+            onStartMultiSelect: { startMultiSelect(initialID: nil) },
             onReturnToLatest: returnToLatest,
             onLoadOutlinePairs: {
                 await loadEverything()
@@ -235,6 +236,7 @@ struct ChatTopBarView: View {
 
     let onLeave: () -> Void
     let onStartFinding: () -> Void
+    var onStartMultiSelect: () -> Void = {}
     let onReturnToLatest: () -> Void
     let onLoadOutlinePairs: () async -> [OutlineSheet.Pair]
 
@@ -357,6 +359,7 @@ struct ChatTopBarView: View {
             cardOpen: $cardOpen,
             detailOpen: $detailOpen,
             onStartFinding: onStartFinding,
+            onStartMultiSelect: onStartMultiSelect,
             onReturnToLatest: onReturnToLatest,
             onLoadOutlinePairs: onLoadOutlinePairs
         )
@@ -1356,6 +1359,7 @@ private struct ChatTopBarControlsView: View {
     @Binding var detailOpen: Bool
 
     let onStartFinding: () -> Void
+    var onStartMultiSelect: () -> Void = {}
     let onReturnToLatest: () -> Void
     let onLoadOutlinePairs: () async -> [OutlineSheet.Pair]
 
@@ -1423,25 +1427,17 @@ private struct ChatTopBarControlsView: View {
                     }
                 }
                 Menu(L.t("chatMenu.manageExport"), systemImage: "tray.full") {
+                    menuButton("chat.multiSelect", icon: "checklist") {
+                        onStartMultiSelect()
+                    }
                     menuButton("chat.rename", icon: "pencil") {
                         renameText = team.title(of: chat.key) ?? ""
                         renaming = true
                     }
-                    menuButton("actions.share", icon: "square.and.arrow.up") {
-                        let title = team.title(of: chat.key) ?? bot.name
-                        Task {
-                            if let url = await team.exportChat(chat.key, title: title) {
-                                sharing = ChatPage.ShareFile(url: url)
-                                ToastCenter.shared.show("已准备好导出文件", symbol: "square.and.arrow.up")
-                            } else {
-                                exportFailed = true
-                                ToastCenter.shared.show(
-                                    L.t("errors.exportChat"),
-                                    symbol: "exclamationmark.triangle",
-                                    tint: Ink.warn
-                                )
-                            }
-                        }
+                    Menu(L.t("actions.export"), systemImage: "square.and.arrow.up") {
+                        menuButton("export.markdown", icon: "doc.text") { runChatExport(.markdown) }
+                        menuButton("export.pdf", icon: "doc.richtext") { runChatExport(.pdf) }
+                        menuButton("export.longImage", icon: "photo.on.rectangle") { runChatExport(.longImage) }
                     }
                     menuButton("chat.conversationHistory", icon: "book.pages") { leafing = true }
                 }
@@ -1467,6 +1463,23 @@ private struct ChatTopBarControlsView: View {
         Button(L.t(key), systemImage: icon) {
             onDismissTyping()
             action()
+        }
+    }
+
+    private func runChatExport(_ format: ChatExportFormat) {
+        let title = team.title(of: chat.key) ?? bot.name
+        Task {
+            if let url = await team.exportChat(chat.key, title: title, format: format) {
+                sharing = ChatPage.ShareFile(url: url)
+                ToastCenter.shared.show("已准备好导出文件", symbol: "square.and.arrow.up")
+            } else {
+                exportFailed = true
+                ToastCenter.shared.show(
+                    L.t("errors.exportChat"),
+                    symbol: "exclamationmark.triangle",
+                    tint: Ink.warn
+                )
+            }
         }
     }
 }

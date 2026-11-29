@@ -786,6 +786,8 @@ struct ChatListRowItem: Equatable {
     let hitStepLimit: Bool
     let working: Bool
     let speakingText: String?
+    var isMultiSelecting: Bool = false
+    var isSelectedForBatch: Bool = false
 
     var speakerTitle: String {
         speakerBot?.name ?? line.speakerName ?? defaultBotName

@@ -147,7 +147,16 @@
     "statusEditing": "编辑中",
     "statusRunning": "执行中",
     "statusOrganizing": "整理中",
-    "statusWorking": "处理中"
+    "statusWorking": "处理中",
+    "multiSelect": "多选",
+    "deleteWhileWorking": "回复进行中，请先停止或等待完成后再操作。",
+    "messageDeleted": "已删除这条消息",
+    "messagesDeletedCount": "已删除 %d 条消息",
+    "messagesRestored": "已恢复删除的消息",
+    "selectAll": "全选",
+    "deselectAll": "取消全选",
+    "selectedCount": "已选 %d 条",
+    "mergeCopy": "合并复制"
   },
   "approval": {
     "inlineDetails": "看完整的单子",
@@ -401,7 +410,10 @@
     "chatAndVoiceLine": "显示、压缩与语音转写",
     "privacy": "隐私与密码匣",
     "privacyLine": "面容锁与账号密码管理",
-    "careHubLine": "备份、用量、存储清理与运行诊断"
+    "careHubLine": "备份、用量、存储清理与运行诊断",
+    "topP": "核采样（Top-P）",
+    "frequencyPenalty": "频率惩罚",
+    "presencePenalty": "话题新颖度"
   },
   "alwaysOn": {
     "open": "常亮黑屏",
@@ -694,7 +706,8 @@
     "testModelOnly": "只测连通性",
     "approveConfirm": "确认批准",
     "revoke": "撤销",
-    "addPrivateEndpoint": "添加私人设备或内网服务"
+    "addPrivateEndpoint": "添加私人设备或内网服务",
+    "undo": "撤销"
   },
   "pet": {
     "done": "做完了",
@@ -1485,7 +1498,13 @@
     "oauthFailed": "没有完成登录。你可以重试，或用已有的 API 密钥连接。",
     "oauthReturnToApp": "授权码已收到，请返回 Clio。",
     "goKeyRejected": "请确认密钥属于已订阅 OpenCode Go 的账户，再试一次。",
-    "oauthInvalidCallback": "登录回调无效。请返回 Clio 重试。"
+    "oauthInvalidCallback": "登录回调无效。请返回 Clio 重试。",
+    "starredModels": "常用收藏",
+    "starModel": "收藏模型",
+    "unstarModel": "取消收藏",
+    "searchModels": "搜索模型名称或 ID",
+    "extraBody": "自定义请求参数（Extra Body）",
+    "extraBodyNote": "填写合法 JSON 对象附加到顶层请求体；model、messages、tools、stream、thinking 等核心协议字段会自动保护不被覆盖。"
   },
   "plan": {
     "executeAction": "按此方案执行",
@@ -1632,5 +1651,44 @@
     "default": "默认",
     "resetDefault": "恢复默认",
     "composerButton": "调整思考深度"
+  },
+  "export": {
+    "markdown": "导出 Markdown",
+    "pdf": "导出 PDF",
+    "longImage": "导出整段长图"
+  },
+  "prompts": {
+    "title": "常用提示词",
+    "settingsLine": "在输入框键入 / 快速调用的常用模板",
+    "hint": "在聊天输入框键入 / 即可快速选用，点一条可复制或直接填入。",
+    "empty": "还没有保存常用提示词，点右上角 + 新建一条。",
+    "noMatch": "没有匹配的提示词。",
+    "search": "搜索提示词标题或内容",
+    "new": "新建提示词",
+    "edit": "编辑提示词",
+    "insert": "填入输入框",
+    "manage": "管理常用提示词",
+    "manageNote": "新建、编辑或删除 / 里的常用模板",
+    "nameField": "名称",
+    "namePlaceholder": "例如：结构化总结、润色改写",
+    "bodyField": "提示词正文"
+  },
+  "tts": {
+    "sectionTitle": "朗读（TTS）",
+    "modeSystemTitle": "系统朗读",
+    "modeSystemSubtitle": "使用设备内置语音离线朗读，自动识别中英日韩。",
+    "modeCloudTitle": "云端语音接口",
+    "modeCloudSubtitle": "连接 OpenAI 兼容的 /audio/speech 接口，音色更自然，失败时自动回落系统朗读。",
+    "rateTitle": "朗读语速",
+    "voiceTitle": "音色",
+    "voiceAuto": "自动按语言选择",
+    "cloudSection": "云端朗读接口",
+    "modelLabel": "模型",
+    "apiKeyPlaceholder": "粘贴云端朗读 API Key",
+    "keyVaultNote": "密钥仅保存在本机钥匙串，按服务域名隔离，不会写入备份。",
+    "endpointSaved": "已保存云端朗读地址。",
+    "endpointCleared": "已清空云端朗读地址。",
+    "preview": "试听一句",
+    "stopPreview": "停止试听"
   }
 }

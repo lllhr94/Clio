@@ -95,6 +95,9 @@ struct ChatPage: View {
     @State var chromeCoordinator = ChatChromeCoordinator()
     @State var viewport = ChatViewport()
     @State var selecting: Set<UUID> = []
+    @State var multiSelectMode = false
+    @State var selectedMessageIDs: Set<String> = []
+    @State var promptLibraryOpen = false
     @State var sharing: ShareFile?
     @State var terminalOpen = false
     @State var chatSkillsOpen = false
@@ -122,7 +125,6 @@ struct ChatPage: View {
     var largeText: Bool { typeSize.isAccessibilitySize }
 
     @State var typing: Bool = false
-    @State var voice = AVSpeechSynthesizer()
 
     var isComposerFocused: Bool {
         useUIKitChatList ? composerFocusBridge.isFocused : typing
@@ -822,8 +824,8 @@ struct ChatPage: View {
     func listen() {
         if let existing = dictationSlot.instance, existing.busy { return }
         let active = dictationSlot.ensure()
-        if voice.isSpeaking {
-            _ = voice.stopSpeaking(at: .immediate)
+        if SpeechPlayer.shared.isActive {
+            SpeechPlayer.shared.stop()
             speakingText = nil
         }
         Haptics.grab()
@@ -901,6 +903,7 @@ struct ChatPage: View {
             contextMetrics: contextMetrics,
             workTimer: workTimer,
             finding: finding,
+            multiSelectMode: multiSelectMode,
             historyInView: historyPage != nil,
             largeText: largeText,
             confirmStop: confirmStop,
@@ -947,6 +950,14 @@ struct ChatPage: View {
             onReceiveURLs: { urls in receive(urls) },
             fileNote: { fileNote },
             outgoingText: { outgoing },
+            onOpenPrompts: {
+                setComposerFocused(false)
+                promptLibraryOpen = true
+            },
+            onStartMultiSelect: {
+                startMultiSelect(initialID: nil)
+            },
+            multiSelectBar: { AnyView(multiSelectBar) },
             findBar: { findBar }
         )
     }
@@ -986,7 +997,6 @@ struct ChatPage: View {
         let draftRef = draftState
         let noticeRef = notice
         let dictationRef = dictationSlot
-        let voiceRef = voice
 
         let viewingBinding = $viewing
         let quotingBinding = $quoting
@@ -1007,6 +1017,8 @@ struct ChatPage: View {
         let filesBinding = $files
         let queuedIdsBinding = $draftAttachmentQueuedIds
 
+        let multiSelectModeBinding = $multiSelectMode
+        let selectedMessageIDsBinding = $selectedMessageIDs
         let bridgeRef = bridge
         let focusRef = composerFocusBridge
         bridge.onViewPhoto = { [weak bridgeRef] ref in
@@ -1043,9 +1055,8 @@ struct ChatPage: View {
                 careOpen: careOpenBinding
             )
         }
-        bridge.onSpeak = { [weak dictationRef, weak voiceRef] text in
-            guard let dictationRef, let voiceRef else { return }
-            Self.performSpeak(text, dictationSlot: dictationRef, voice: voiceRef, speakingText: speakingTextBinding)
+        bridge.onSpeak = { [weak dictationRef] text in
+            Self.performSpeak(text, dictationSlot: dictationRef, speakingText: speakingTextBinding)
         }
         bridge.onSaveNote = { id, text in savingNoteBinding.wrappedValue = Noting(id: id, text: text) }
         bridge.onLongNote = { id, text in notingBinding.wrappedValue = Noting(id: id, text: text) }
@@ -1092,6 +1103,31 @@ struct ChatPage: View {
             Haptics.thud()
             followingBinding.wrappedValue = true
             teamRef.sendQueueNow(chatRef.key)
+        }
+        bridge.onDeleteMessage = { [weak chatRef, weak teamRef] id in
+            guard let chatRef, let teamRef else { return }
+            Self.executeDeleteMessages(ids: [id], chatKey: chatRef.key, team: teamRef)
+        }
+        bridge.onStartMultiSelect = { [weak focusRef] id in
+            typingBinding.wrappedValue = false
+            focusRef?.requestFocus(false)
+            withAnimation(Ink.Motion.quick) {
+                multiSelectModeBinding.wrappedValue = true
+                if !id.isEmpty {
+                    selectedMessageIDsBinding.wrappedValue = [id]
+                } else {
+                    selectedMessageIDsBinding.wrappedValue = []
+                }
+            }
+        }
+        bridge.onToggleBatchSelect = { id in
+            withAnimation(Ink.Motion.quick) {
+                if selectedMessageIDsBinding.wrappedValue.contains(id) {
+                    selectedMessageIDsBinding.wrappedValue.remove(id)
+                } else {
+                    selectedMessageIDsBinding.wrappedValue.insert(id)
+                }
+            }
         }
     }
 
@@ -1324,6 +1360,14 @@ struct ChatPage: View {
                 ApproveView(approval: approval, team: team)
                     .presentationDetents([.large])
             }
+            .sheet(isPresented: $promptLibraryOpen) {
+                PromptLibrarySheet { text in
+                    draft = draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                        ? text
+                        : draft + "\n" + text
+                    setComposerFocused(true)
+                }
+            }
     }
 
     private func withAlertAndDialogModifiers<Content: View>(_ content: Content) -> some View {
@@ -1466,7 +1510,7 @@ struct ChatPage: View {
         if next == .background {
             DiagTrail.record("退后台")
             dictationSlot.cancelIfActive()
-            _ = voice.stopSpeaking(at: .immediate)
+            SpeechPlayer.shared.stop()
             speakingText = nil
         } else if next == .active {
             DiagTrail.record("回前台")
@@ -1500,7 +1544,7 @@ struct ChatPage: View {
         pasteTask?.cancel()
         selecting.removeAll()
         dictationSlot.cancelIfActive()
-        _ = voice.stopSpeaking(at: .immediate)
+        SpeechPlayer.shared.stop()
         speakingText = nil
         ToastCenter.shared.unregisterChatGeometry(ownerID: toastOwnerID)
         bridge.unbind()
@@ -1601,7 +1645,7 @@ struct ChatPage: View {
     func leave() {
         setComposerFocused(false)
         dictationSlot.cancelIfActive()
-        _ = voice.stopSpeaking(at: .immediate)
+        SpeechPlayer.shared.stop()
         speakingText = nil
         Haptics.light()
         back()
@@ -1813,6 +1857,9 @@ final class ChatRowBridge {
     var onRetry: () -> Void = {}
     var onWithdrawQueued: (TeamModel.Queued) -> Void = { _ in }
     var onSendQueuedNow: () -> Void = {}
+    var onDeleteMessage: (String) -> Void = { _ in }
+    var onStartMultiSelect: (String) -> Void = { _ in }
+    var onToggleBatchSelect: (String) -> Void = { _ in }
 
     func unbind() {
         matchedHeroID = nil
@@ -1835,6 +1882,9 @@ final class ChatRowBridge {
         onRetry = {}
         onWithdrawQueued = { _ in }
         onSendQueuedNow = {}
+        onDeleteMessage = { _ in }
+        onStartMultiSelect = { _ in }
+        onToggleBatchSelect = { _ in }
     }
 }
 

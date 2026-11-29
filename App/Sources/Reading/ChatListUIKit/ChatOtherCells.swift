@@ -16,6 +16,8 @@ final class ChatUserCell: UICollectionViewCell, UIContextMenuInteractionDelegate
     var onSelectionChanged: ((UUID, Bool) -> Void)?
 
     private let litBackdrop = UIView()
+    private let selectionBadge = UIImageView()
+    private lazy var multiSelectTap = UITapGestureRecognizer(target: self, action: #selector(handleMultiSelectTap))
     private let timeGapLabel = UILabel()
     private let meAvatar = ChatMeAvatarView()
     private var photoViews: [ChatRemotePhotoView] = []
@@ -69,6 +71,12 @@ final class ChatUserCell: UICollectionViewCell, UIContextMenuInteractionDelegate
         richTextView.allowLongPressSelection = false
         bubbleView.addSubview(richTextView)
 
+        selectionBadge.contentMode = .scaleAspectFit
+        selectionBadge.isHidden = true
+        contentView.addSubview(selectionBadge)
+        multiSelectTap.isEnabled = false
+        contentView.addGestureRecognizer(multiSelectTap)
+
         registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (cell: ChatUserCell, _) in
             cell.refreshColors()
         }
@@ -88,6 +96,14 @@ final class ChatUserCell: UICollectionViewCell, UIContextMenuInteractionDelegate
         onSaveNoteExcerpt = nil
         onSpeakExcerpt = nil
         onSelectionChanged = nil
+        selectionBadge.isHidden = true
+        multiSelectTap.isEnabled = false
+    }
+
+    @objc private func handleMultiSelectTap() {
+        guard let row = currentRow, row.isMultiSelecting else { return }
+        Haptics.tick(0.4)
+        actions?.bridge.onToggleBatchSelect(row.line.id)
     }
 
     func activeSelectionOwnerIDs() -> [UUID] {
@@ -133,7 +149,15 @@ final class ChatUserCell: UICollectionViewCell, UIContextMenuInteractionDelegate
         self.currentEntry = entry
         self.actions = actions
 
-        litBackdrop.isHidden = !row.lit
+        litBackdrop.isHidden = !(row.lit || row.isSelectedForBatch)
+        selectionBadge.isHidden = !row.isMultiSelecting
+        multiSelectTap.isEnabled = row.isMultiSelecting
+        if row.isMultiSelecting {
+            let symbol = row.isSelectedForBatch ? "checkmark.circle.fill" : "circle"
+            selectionBadge.image = UIImage(systemName: symbol, withConfiguration: UIImage.SymbolConfiguration(pointSize: 20, weight: .medium))
+            selectionBadge.tintColor = UIColor(row.isSelectedForBatch ? Ink.accent : Ink.inkFaint)
+            contentView.bringSubviewToFront(selectionBadge)
+        }
 
         if entry.timeGapHeight > 0, let gap = row.timeGap {
             timeGapLabel.isHidden = false
@@ -318,17 +342,24 @@ final class ChatUserCell: UICollectionViewCell, UIContextMenuInteractionDelegate
                 height: max(20, (y - contentStartY) + inset * 2)
             )
         }
+        if !selectionBadge.isHidden {
+            let badgeSize: CGFloat = 22
+            selectionBadge.frame = CGRect(
+                x: pageMargin,
+                y: rowTopY + 8,
+                width: badgeSize,
+                height: badgeSize
+            )
+        }
     }
 
     // MARK: - UIContextMenuInteractionDelegate
 
     func contextMenuInteraction(_ interaction: UIContextMenuInteraction, configurationForMenuAtLocation location: CGPoint) -> UIContextMenuConfiguration? {
-        guard richTextView.selectedRange.length == 0, let row = currentRow else { return nil }
+        guard richTextView.selectedRange.length == 0, let row = currentRow, !row.isMultiSelecting else { return nil }
         return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { [weak self] _ in
-            let copyAction = UIAction(title: "复制", image: UIImage(systemName: "doc.on.doc")) { [weak self] _ in
-                UIPasteboard.general.string = row.line.text
-                Haptics.tick(0.5)
-                self?.actions?.bridge.onSay("复制好了。")
+            let copyAction = UIAction(title: "复制", image: UIImage(systemName: "doc.on.doc")) { _ in
+                ClipboardFeedback.copy(row.line.text)
             }
             let quoteAction = UIAction(title: "选字引用", image: UIImage(systemName: "text.quote")) { [weak self] _ in
                 self?.actions?.bridge.onQuote(row.line.id, row.line.text)
@@ -336,7 +367,13 @@ final class ChatUserCell: UICollectionViewCell, UIContextMenuInteractionDelegate
             let editAction = UIAction(title: "改了重发", image: UIImage(systemName: "pencil")) { [weak self] _ in
                 self?.actions?.bridge.onEdit(row.line.id, row.line.text)
             }
-            return UIMenu(children: [copyAction, quoteAction, editAction])
+            let multiSelectAction = UIAction(title: L.t("chat.multiSelect"), image: UIImage(systemName: "checklist")) { [weak self] _ in
+                self?.actions?.bridge.onStartMultiSelect(row.line.id)
+            }
+            let deleteAction = UIAction(title: L.t("actions.delete"), image: UIImage(systemName: "trash"), attributes: .destructive) { [weak self] _ in
+                self?.actions?.bridge.onDeleteMessage(row.line.id)
+            }
+            return UIMenu(children: [copyAction, quoteAction, editAction, multiSelectAction, deleteAction])
         }
     }
 

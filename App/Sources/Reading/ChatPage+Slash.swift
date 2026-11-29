@@ -26,7 +26,14 @@ extension ChatPage {
             chat: chat,
             team: team,
             files: $files,
-            detailOpen: $detailOpen
+            detailOpen: $detailOpen,
+            onOpenPrompts: {
+                setComposerFocused(false)
+                promptLibraryOpen = true
+            },
+            onStartMultiSelect: {
+                startMultiSelect(initialID: nil)
+            }
         )
     }
 
@@ -79,6 +86,8 @@ struct ChatComposerSuggestionsView: View {
     @ObservedObject var team: TeamModel
     @Binding var files: [String]
     @Binding var detailOpen: Bool
+    var onOpenPrompts: () -> Void = {}
+    var onStartMultiSelect: () -> Void = {}
 
     private var sendingBlocked: Bool {
         team.phase != .demo && !team.canAcceptInput(for: chat.key)
@@ -130,17 +139,46 @@ struct ChatComposerSuggestionsView: View {
                     draftState.text = ""
                     Task { _ = try? await team.compress(chat.key) }
                 },
-                ChatPage.Hint(id: "detail", icon: "square.and.arrow.up", title: "/导出", note: "看这段对话的详情，可导出成 Markdown") {
+                ChatPage.Hint(id: "detail", icon: "square.and.arrow.up", title: "/导出", note: "看这段对话的详情，可导出 Markdown / PDF / 长图") {
                     draftState.text = ""
                     detailOpen = true
                 },
+                ChatPage.Hint(id: "multiselect", icon: "checklist", title: "/多选", note: "多选消息，合并复制、导出或批量删除") {
+                    draftState.text = ""
+                    onStartMultiSelect()
+                },
             ]
+            for prompt in PromptLibrary.shared.prompts {
+                list.append(ChatPage.Hint(
+                    id: "prompt-" + prompt.id,
+                    icon: "text.bubble",
+                    title: "/" + prompt.title,
+                    note: prompt.body.replacingOccurrences(of: "\n", with: " ")
+                ) {
+                    draftState.text = prompt.body
+                })
+            }
             for item in draftState.skills where item.on {
                 list.append(ChatPage.Hint(id: "skill-" + item.id, icon: "wand.and.stars", title: "/" + item.skill.name, note: item.skill.description) {
                     draftState.text = "用技能「\(item.skill.name)」："
                 })
             }
-            return typed.isEmpty ? list : list.filter { $0.title.lowercased().contains(typed) || $0.note.lowercased().contains(typed) }
+            let manageHint = ChatPage.Hint(
+                id: "prompts-manage",
+                icon: "slider.horizontal.3",
+                title: L.t("prompts.manage"),
+                note: L.t("prompts.manageNote")
+            ) {
+                draftState.text = ""
+                onOpenPrompts()
+            }
+            let filtered = typed.isEmpty
+                ? list
+                : list.filter { $0.title.lowercased().contains(typed) || $0.note.lowercased().contains(typed) }
+            if typed.isEmpty || "提示词管理prompts".contains(typed) || filtered.isEmpty {
+                return filtered + [manageHint]
+            }
+            return filtered
         } else {
             let mountPrefix = MountedFolders.virtualFolder + "/"
             let all = draftState.files.lazy.filter { typed.isEmpty || $0.lowercased().contains(typed) }.prefix(8)
@@ -155,28 +193,31 @@ struct ChatComposerSuggestionsView: View {
     }
 
     private func hintStrip(_ hints: [ChatPage.Hint]) -> some View {
-        VStack(spacing: 0) {
-            ForEach(hints.prefix(6)) { hint in
-                Button {
-                    Haptics.tick(0.4)
-                    hint.run()
-                } label: {
-                    HStack(spacing: Ink.Space.m) {
-                        Image(systemName: hint.icon).font(.system(size: Ink.Size.sub)).foregroundStyle(Ink.accent).frame(width: 20)
-                        VStack(alignment: .leading, spacing: 1) {
-                            Text(hint.title).font(.system(size: Ink.Size.sub, weight: .semibold)).foregroundStyle(Ink.ink).lineLimit(1)
-                            Text(hint.note).font(Ink.footnote).foregroundStyle(Ink.inkSoft).lineLimit(1)
+        ScrollView {
+            VStack(spacing: 0) {
+                ForEach(hints.prefix(12)) { hint in
+                    Button {
+                        Haptics.tick(0.4)
+                        hint.run()
+                    } label: {
+                        HStack(spacing: Ink.Space.m) {
+                            Image(systemName: hint.icon).font(.system(size: Ink.Size.sub)).foregroundStyle(Ink.accent).frame(width: 20)
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text(hint.title).font(.system(size: Ink.Size.sub, weight: .semibold)).foregroundStyle(Ink.ink).lineLimit(1)
+                                Text(hint.note).font(Ink.footnote).foregroundStyle(Ink.inkSoft).lineLimit(1)
+                            }
+                            Spacer(minLength: 0)
                         }
-                        Spacer(minLength: 0)
+                        .padding(.horizontal, Ink.Space.m)
+                        .padding(.vertical, Ink.Space.s)
+                        .contentShape(Rectangle())
                     }
-                    .padding(.horizontal, Ink.Space.m)
-                    .padding(.vertical, Ink.Space.s)
-                    .contentShape(Rectangle())
+                    .buttonStyle(.plain)
                 }
-                .buttonStyle(.plain)
             }
+            .padding(.vertical, Ink.Space.xs)
         }
-        .padding(.vertical, Ink.Space.xs)
+        .frame(maxHeight: min(260, CGFloat(min(hints.count, 12)) * 48 + Ink.Space.s * 2))
         .paperCard()
         .padding(.bottom, Ink.Space.s)
         .transition(.opacity.combined(with: .offset(y: 6)))

@@ -67,17 +67,18 @@ struct ChatDetail: View {
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) { Button(L.t("actions.done")) { dismiss() } }
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button(L.t("actions.export"), systemImage: "square.and.arrow.up") {
-                        let name = team.title(of: chat.key) ?? title
-                        exporting = true
-                        Task {
-                            defer { exporting = false }
-                            if let url = await team.exportChat(chat.key, title: name) {
-                                sharing = ExportedChat(url: url)
-                            } else {
-                                exportFailed = true
-                            }
+                    Menu {
+                        Button(L.t("export.markdown"), systemImage: "doc.text") {
+                            runExport(.markdown)
                         }
+                        Button(L.t("export.pdf"), systemImage: "doc.richtext") {
+                            runExport(.pdf)
+                        }
+                        Button(L.t("export.longImage"), systemImage: "photo.on.rectangle") {
+                            runExport(.longImage)
+                        }
+                    } label: {
+                        Label(L.t("actions.export"), systemImage: "square.and.arrow.up")
                     }
                     .disabled(exporting)
                 }
@@ -245,6 +246,19 @@ struct ChatDetail: View {
                  title: (file.path as NSString).lastPathComponent,
                  line: "\(place.title) · \(file.path)",
                  end: .value(isNew ? "新建" : "改过"))
+    }
+
+    private func runExport(_ format: ChatExportFormat) {
+        let name = team.title(of: chat.key) ?? title
+        exporting = true
+        Task {
+            defer { exporting = false }
+            if let url = await team.exportChat(chat.key, title: name, format: format) {
+                sharing = ExportedChat(url: url)
+            } else {
+                exportFailed = true
+            }
+        }
     }
 }
 

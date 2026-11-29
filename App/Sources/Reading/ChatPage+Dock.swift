@@ -406,6 +406,7 @@ struct ChatBottomStackView<FindBar: View>: View {
     let workTimer: ChatWorkTimer
 
     let finding: Bool
+    var multiSelectMode: Bool = false
     let historyInView: Bool
     let largeText: Bool
     let confirmStop: Bool
@@ -445,6 +446,9 @@ struct ChatBottomStackView<FindBar: View>: View {
     let onReceiveURLs: ([URL]) -> Void
     let fileNote: () -> String
     let outgoingText: () -> String
+    var onOpenPrompts: () -> Void = {}
+    var onStartMultiSelect: () -> Void = {}
+    var multiSelectBar: (() -> AnyView)? = nil
     @ViewBuilder let findBar: () -> FindBar
 
     private var isRoom: Bool { chat.roomId != nil }
@@ -518,6 +522,8 @@ struct ChatBottomStackView<FindBar: View>: View {
                     )
                     if finding {
                         findBar()
+                    } else if multiSelectMode, let multiSelectBar {
+                        multiSelectBar()
                     } else {
                         ChatComposerBarView(
                             chat: chat,
@@ -562,7 +568,9 @@ struct ChatBottomStackView<FindBar: View>: View {
                             onPasteImage: onPasteImage,
                             onReceiveURLs: onReceiveURLs,
                             fileNote: fileNote,
-                            outgoingText: outgoingText
+                            outgoingText: outgoingText,
+                            onOpenPrompts: onOpenPrompts,
+                            onStartMultiSelect: onStartMultiSelect
                         )
                     }
                 }
@@ -869,6 +877,8 @@ struct ChatComposerBarView: View {
     let onReceiveURLs: ([URL]) -> Void
     let fileNote: () -> String
     let outgoingText: () -> String
+    var onOpenPrompts: () -> Void = {}
+    var onStartMultiSelect: () -> Void = {}
 
     @State private var thinkingPopoverOpen = false
 
@@ -954,7 +964,9 @@ struct ChatComposerBarView: View {
                 },
                 onRedoFrom: onRedoFrom,
                 fileNote: fileNote,
-                outgoingText: outgoingText
+                outgoingText: outgoingText,
+                onOpenPrompts: onOpenPrompts,
+                onStartMultiSelect: onStartMultiSelect
             )
         }
         .padding(.bottom, 8 * UIScale.factor)
@@ -1316,6 +1328,8 @@ private struct ChatComposerMainCard: View {
     let onRedoFrom: (String, String) -> Bool
     let fileNote: () -> String
     let outgoingText: () -> String
+    var onOpenPrompts: () -> Void = {}
+    var onStartMultiSelect: () -> Void = {}
 
     private var baseComposing: Bool {
         typing.wrappedValue
@@ -1348,7 +1362,9 @@ private struct ChatComposerMainCard: View {
                 chat: chat,
                 team: team,
                 files: $files,
-                detailOpen: $detailOpen
+                detailOpen: $detailOpen,
+                onOpenPrompts: onOpenPrompts,
+                onStartMultiSelect: onStartMultiSelect
             )
             if largeText {
                 ChatDraftFieldView(

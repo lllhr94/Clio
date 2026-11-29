@@ -26,6 +26,8 @@ final class ChatAssistantCell: UICollectionViewCell, ChatRevealDisplayClient {
     }
 
     private let litBackdrop = UIView()
+    private let selectionBadge = UIImageView()
+    private lazy var multiSelectTap = UITapGestureRecognizer(target: self, action: #selector(handleMultiSelectTap))
     private let timeGapLabel = UILabel()
     private let speakerAvatar = ChatPetAvatarView()
     private let speakerLabel = UILabel()
@@ -134,6 +136,12 @@ final class ChatAssistantCell: UICollectionViewCell, ChatRevealDisplayClient {
 
         footerView.isHidden = true
         contentView.addSubview(footerView)
+
+        selectionBadge.contentMode = .scaleAspectFit
+        selectionBadge.isHidden = true
+        contentView.addSubview(selectionBadge)
+        multiSelectTap.isEnabled = false
+        contentView.addGestureRecognizer(multiSelectTap)
 
         registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (cell: ChatAssistantCell, _) in
             cell.refreshColors()
@@ -284,6 +292,14 @@ final class ChatAssistantCell: UICollectionViewCell, ChatRevealDisplayClient {
         speakerAvatar.resetBounce()
         sourcesPill.resetForReuse()
         footerView.resetForReuse()
+        selectionBadge.isHidden = true
+        multiSelectTap.isEnabled = false
+    }
+
+    @objc private func handleMultiSelectTap() {
+        guard let row = currentRow, row.isMultiSelecting else { return }
+        Haptics.tick(0.4)
+        actions?.bridge.onToggleBatchSelect(row.line.id)
     }
 
     func activeSelectionOwnerIDs() -> [UUID] {
@@ -654,6 +670,8 @@ final class ChatAssistantCell: UICollectionViewCell, ChatRevealDisplayClient {
         self.callbacks = callbacks
 
         litBackdrop.isHidden = true
+        selectionBadge.isHidden = true
+        multiSelectTap.isEnabled = false
         timeGapLabel.isHidden = true
         speakerAvatar.isHidden = true
         speakerLabel.isHidden = true
@@ -719,7 +737,15 @@ final class ChatAssistantCell: UICollectionViewCell, ChatRevealDisplayClient {
         transferredSelection: ChatProseSelectionSnapshot?,
         transferredReveal: ChatRevealHandoff?
     ) {
-        litBackdrop.isHidden = !row.lit
+        litBackdrop.isHidden = !(row.lit || row.isSelectedForBatch)
+        selectionBadge.isHidden = !row.isMultiSelecting
+        multiSelectTap.isEnabled = row.isMultiSelecting
+        if row.isMultiSelecting {
+            let symbol = row.isSelectedForBatch ? "checkmark.circle.fill" : "circle"
+            selectionBadge.image = UIImage(systemName: symbol, withConfiguration: UIImage.SymbolConfiguration(pointSize: 20, weight: .medium))
+            selectionBadge.tintColor = UIColor(row.isSelectedForBatch ? Ink.accent : Ink.inkFaint)
+            contentView.bringSubviewToFront(selectionBadge)
+        }
 
         if entry.timeGapHeight > 0, let gap = row.timeGap {
             timeGapLabel.isHidden = false
@@ -773,10 +799,8 @@ final class ChatAssistantCell: UICollectionViewCell, ChatRevealDisplayClient {
 
         if entry.hasFooter {
             footerView.isHidden = false
-            footerView.onCopy = { [weak actions] in
-                UIPasteboard.general.string = row.line.text
-                Haptics.tick(0.5)
-                actions?.bridge.onSay("复制好了。")
+            footerView.onCopy = {
+                ClipboardFeedback.copy(row.line.text)
             }
             footerView.onSelectText = { [weak self] in
                 self?.beginTextSelection()
@@ -801,6 +825,12 @@ final class ChatAssistantCell: UICollectionViewCell, ChatRevealDisplayClient {
             }
             footerView.onFork = { [weak actions] in
                 actions?.bridge.onFork(row.line)
+            }
+            footerView.onMultiSelect = { [weak actions] in
+                actions?.bridge.onStartMultiSelect(row.line.id)
+            }
+            footerView.onDelete = { [weak actions] in
+                actions?.bridge.onDeleteMessage(row.line.id)
             }
             footerView.configure(row: row, showsSelectText: hasAnySelectableText(entry: entry))
         } else {
@@ -1443,6 +1473,15 @@ final class ChatAssistantCell: UICollectionViewCell, ChatRevealDisplayClient {
                 y: -inset,
                 width: contentWidth + inset * 2,
                 height: max(20, y + inset * 2)
+            )
+        }
+        if !selectionBadge.isHidden {
+            let badgeSize: CGFloat = 22
+            selectionBadge.frame = CGRect(
+                x: contentX + contentWidth - badgeSize,
+                y: 2,
+                width: badgeSize,
+                height: badgeSize
             )
         }
     }

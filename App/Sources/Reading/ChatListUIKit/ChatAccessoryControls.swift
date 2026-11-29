@@ -769,6 +769,8 @@ final class ChatBotFooterView: UIView {
     var onLongNote: (() -> Void)?
     var onShare: (() -> Void)?
     var onFork: (() -> Void)?
+    var onMultiSelect: (() -> Void)?
+    var onDelete: (() -> Void)?
 
     private let actionsCluster = UIView()
     private let copyButton = UIButton(type: .system)
@@ -906,6 +908,15 @@ final class ChatBotFooterView: UIView {
                 image: UIImage(systemName: "arrow.triangle.branch")
             ) { [weak self] _ in self?.onFork?() })
         }
+        items.append(UIAction(
+            title: L.t("chat.multiSelect"),
+            image: UIImage(systemName: "checklist")
+        ) { [weak self] _ in self?.onMultiSelect?() })
+        items.append(UIAction(
+            title: L.t("actions.delete"),
+            image: UIImage(systemName: "trash"),
+            attributes: .destructive
+        ) { [weak self] _ in self?.onDelete?() })
         return items
     }
 
@@ -930,6 +941,8 @@ final class ChatBotFooterView: UIView {
         onLongNote = nil
         onShare = nil
         onFork = nil
+        onMultiSelect = nil
+        onDelete = nil
     }
 
     private func refreshColors() {
