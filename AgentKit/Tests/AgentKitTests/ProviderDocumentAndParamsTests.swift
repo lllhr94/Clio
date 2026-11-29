@@ -24,7 +24,7 @@ final class ProviderDocumentAndParamsTests: XCTestCase {
         XCTAssertNil(report.accepted["thinking"])
         XCTAssertEqual(report.accepted["seed"]?.int, 42)
         XCTAssertEqual(report.accepted["user"], .string("clio-test"))
-        XCTAssertEqual(report.accepted["repetition_penalty"]?.double, 1.05)
+        XCTAssertEqual(report.accepted["repetition_penalty"]?.number, 1.05)
         XCTAssertTrue(report.strippedKeys.contains("model"))
         XCTAssertTrue(report.strippedKeys.contains("thinking"))
     }
@@ -40,7 +40,6 @@ final class ProviderDocumentAndParamsTests: XCTestCase {
     }
 
     func testOpenAIProviderSerializesSamplingParamsAndSafeExtraBody() {
-        let provider = OpenAIProvider(baseURL: URL(string: "https://api.openai.com/v1")!, apiKey: "test-key")
         let req = ModelRequest(
             model: "gpt-4o",
             system: "sys",
@@ -55,7 +54,7 @@ final class ProviderDocumentAndParamsTests: XCTestCase {
             ]
         )
 
-        let body = provider.requestBody(req)
+        let body = OpenAIProvider.body(req)
         XCTAssertEqual(body["model"] as? String, "gpt-4o")
         XCTAssertEqual(body["temperature"] as? Double, 0.7)
         XCTAssertEqual(body["top_p"] as? Double, 0.9)
@@ -65,7 +64,6 @@ final class ProviderDocumentAndParamsTests: XCTestCase {
     }
 
     func testAnthropicProviderSerializesNativePDFAndRespectsTemperatureTopPMutualExclusion() {
-        let provider = AnthropicProvider(baseURL: URL(string: "https://api.anthropic.com")!, apiKey: "test-key")
         let pdfBytes = Data("%PDF-1.4\n1 0 obj<<>>endobj\n%%EOF".utf8)
         let msg = Message.user(
             "Summarize this PDF",
@@ -80,14 +78,12 @@ final class ProviderDocumentAndParamsTests: XCTestCase {
             topP: 0.85,
             extraBody: ["metadata": .object(["user_id": .string("u1")]), "system": .string("override")]
         )
-        let body = provider.requestBody(reqWithTopPOnly)
+        let body = AnthropicProvider.body(reqWithTopPOnly)
         XCTAssertEqual(body["top_p"] as? Double, 0.85)
         XCTAssertNil(body["temperature"])
         XCTAssertNotNil(body["metadata"])
-        // Protected key "system" must not be overwritten by extraBody
         XCTAssertNotEqual(body["system"] as? String, "override")
 
-        // Verify native PDF document block was serialized
         let turns = body["messages"] as? [[String: Any]] ?? []
         let content = turns.first?["content"] as? [[String: Any]] ?? []
         let docBlock = content.first { ($0["type"] as? String) == "document" }
@@ -96,7 +92,6 @@ final class ProviderDocumentAndParamsTests: XCTestCase {
         XCTAssertEqual(source?["media_type"] as? String, "application/pdf")
         XCTAssertEqual(source?["data"] as? String, pdfBytes.base64EncodedString())
 
-        // When temperature is also set, Anthropic omits top_p to prevent 400 conflict
         let reqBoth = ModelRequest(
             model: "claude-sonnet-4-6",
             system: "sys",
@@ -104,13 +99,12 @@ final class ProviderDocumentAndParamsTests: XCTestCase {
             temperature: 0.5,
             topP: 0.9
         )
-        let bodyBoth = provider.requestBody(reqBoth)
+        let bodyBoth = AnthropicProvider.body(reqBoth)
         XCTAssertEqual(bodyBoth["temperature"] as? Double, 0.5)
         XCTAssertNil(bodyBoth["top_p"])
     }
 
     func testOpenAIResponsesProviderSerializesNativePDFInputFile() {
-        let provider = OpenAIResponsesProvider(baseURL: URL(string: "https://api.openai.com/v1")!, apiKey: "test-key")
         let pdfBytes = Data("%PDF-1.4\n%%EOF".utf8)
         let msg = Message.user(
             "Read PDF",
@@ -124,7 +118,7 @@ final class ProviderDocumentAndParamsTests: XCTestCase {
             extraBody: ["service_tier": .string("default"), "input": .string("bad")]
         )
 
-        let body = provider.requestBody(req)
+        let body = OpenAIResponsesProvider.body(req)
         XCTAssertEqual(body["top_p"] as? Double, 0.8)
         XCTAssertEqual(body["service_tier"] as? String, "default")
 

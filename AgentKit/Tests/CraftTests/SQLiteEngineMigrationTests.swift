@@ -50,15 +50,18 @@ final class SQLiteEngineMigrationTests: XCTestCase {
         let casual = CasualTrackStore(canonicalTeamDirectory: dir)
         let entry = CasualEntry(id: "e1", botID: "chief", role: .user, text: "hello", createdAtMs: 1000)
         XCTAssertTrue(try casual.appendEntry(entry))
-        XCTAssertEqual(casual.entries(botID: "chief").count, 1)
+        XCTAssertEqual(casual.entries(for: "chief").count, 1)
 
         let tasks = TaskStore(canonicalTeamDirectory: dir)
-        let thread = try tasks.createThread(
+        let created = try tasks.createThread(
             stableParentChatID: "bot-chief",
+            askerBotID: "chief",
             helperBotID: "helper",
+            helperBotName: "小助手",
             taskPrompt: "summarize",
-            workplace: SubtaskWorkplace(place: "desk", hostID: "desk", displayTitle: "书案")
+            inheritedPlanMode: false,
+            taintedIn: false
         )
-        XCTAssertEqual(tasks.threads(forParentChatID: "bot-chief").first?.threadID, thread.threadID)
+        XCTAssertEqual(tasks.threads(forParentChat: "bot-chief").first?.threadID, created.thread.threadID)
     }
 }
