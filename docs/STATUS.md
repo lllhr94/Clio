@@ -1,5 +1,21 @@
 # 现状与交接
 
+## 0.38 开发进展（11-29，`batch-0.38` 试签版就绪，待主人说「发」后再合入 `main`）
+
+- **当前分支与版本**：`batch-0.38`（`CFBundleShortVersionString = "0.38"`，未触碰 `main` / `latest`），已完成全部 **Batch 1 – Batch 4** 实现并通过本地 `check` + `test-build` 全绿门禁。
+- **Batch 1（P0 聊天基础手感 + 全格式压缩包与文档底层）**：
+  - **1A 复制零跳动反馈 + 自增高输入框/贴图 + 纸墨思考深度拉条**：`ClipboardFeedback` 剥离 `\u{200B}` 并统一轻震与 Toast；`FloatingToastWindowFilter` 放行 iOS 26 编辑菜单浮窗；`ChatScrollLockingCollectionView` 拦隐式 `scrollRectToVisible`；新建原生 `ChatComposerTextView`（1–6 行自增高、超限内滚、三级优先级 `paste(_:)` 剪贴板贴图/长文本转 `.txt`/短文本，选图放宽至 9 张）；新建 `ThinkingEffortSlider` 与唯一 `ThinkingSliderModel`（按模型真实档位动态排点，补齐 DeepSeek V4.1 规则，接通顶栏与输入区轻浮卡且不收键盘）。
+  - **1B & 1C 统一压缩包与全格式文档解析**：`AgentKit/Sources/Craft/ArchiveReader.swift`（链接系统 `libz`，零第三方依赖支持 `.zip`/`.tar`/`.tar.gz`/`.tgz`/`.gz`，防压缩炸弹/路径穿越并安全跳过外部软硬链接）+ `DocumentExtractor.swift`（纯 Swift 解析 `.docx`/`.xlsx`/`.pptx`/`.epub`/`.rtf` 与 UTF-16/GB18030/GBK 解码及二进制拦截）；打通书案（`StudyArchiveView` + 纯文本切换）、AI 工具（`inspect_archive` / `extract_archive` / `read_file`）、全文检索 `PaperShelf`、技能多包批量导入、记忆导入归档勾选。
+- **Batch 2（P1 附件多模态 + 双层可扩展正文可视化）**：
+  - **2A 附件与多模态**：恢复 `PlusSheet` 的「扫描文档」与「从书案选文件」；泛化 `VoiceTranscription.transcribe` 动态 MIME + `SFSpeechURLRecognitionRequest` 离线兜底 + `transcribe_audio` 工具与书案音频一键转文字；新增 `Message.DocumentPart` 接通 Anthropic `document` / OpenAI Responses `input_file` 原生 PDF 直传（≤10 MiB、走既有出站授权并自动回落 `read_pdf`）；闲谈输入栏复用 `ChatComposerTextView` 并补齐图片/文件转正式对话入口。
+  - **2B 双层可扩展正文可视化聊天**：共享 `AgentKit/Sources/Prose/VisualSpec.swift`（`InlineVisualDetector` + `TableSemanticHighlighter`）与 `App/Sources/Reading/Visuals/VisualBlockView.swift`；层一 120Hz 原生 SwiftUI + `Swift Charts` 积木（KPI、折线/面积/柱/条形/堆叠/环形/散点支持触控读数、热力评分矩阵、排行、拆解树、时间轴、对照卡、进度条、无框语义着色表格）；层二复用升级版 `CardStyleKit v2` + `InteractivePreview` 离线 CSP 沙盒与内置 MIT `mermaid.min.js` v11.4.1，按 `scrollHeight` 定高拍图缓存并支持点击全屏交互与横屏；同步修订 `MemorySafety` 旧画图规则并由「外观 › 正文可视化卡片」开关控制注入。
+- **Batch 3（P1 聊天操作、多格式导出、提示词库、测速参数与云端 TTS）**：
+  - `TeamModel+MessageOps` 支持安全关联删除（连带清理孤儿工具结果）与 5 秒撤销 Toast；新增多选模式与浮底栏（全选、合并复制、导出选中、批量删除撤销）；`ChatExport` 支持 Markdown / A4 多页 PDF / 纸墨长图（含层一/层二可视化卡片截图导出）；`PromptLibrary` 直接并入 `/` 联想条并在设置页提供管理入口。
+  - 抽出共享 `EndpointProbe` 测速器（TTFT 首字延迟 + 总耗时 + 错误分类）统一供 `ServicePage` 与 `CarePage` 共用；新增模型搜索与 `StarredModelsStore` 收藏置顶；打通 `Top-P`、频率/话题惩罚（`StopRow`）与硬过滤受保护键的安全 `Extra Body`；抽出统一 `SpeechPlayer`（系统语速 `StopRow` 与音色选择 + 可选 OpenAI `/audio/speech` 云端 TTS，密钥按域名隔离存 `Vault` 不进备份）；将全部非密钥新偏好与收藏/扩展配置纳入 `Backup`。
+- **Batch 4（P2 双轨系统分享扩展 + 剩余 Craft SQLite 统一迁移）**：
+  - 新增 `ClioShare` Extension（通配符自签兼容：文本/链接走 `Shelf` 共享钥匙串 + `clio://share` 与 URL 参数兜底；文件在有 App Group 时自动落盘导入，无共享容器时明确引导使用「用 Clio 打开」）。
+  - 将 Craft 中剩余 6 个裸 `sqlite3_open_v2` 模块（`CasualTrack`、`TaskStore`、`DocSearchIndex`、`MemoryStore`、`MemoryRecall`、`MemoryIndex`）全部统一迁入 `SQLiteConnection`，消除全部散落 SQLite 打开/关闭逻辑。
+
 ## 0.37 发版定稿（11-29，PR #103–#125 → `batch-0.37` → `main`）
 
 - **正式版本**：**Clio 0.37**（`CFBundleShortVersionString = "0.37"`，发行标签 `v0.37` / `latest`），基于 `batch-0.37`（`69dc488` + 发版文档定稿）快进合入 `main`，更新说明见 `docs/releases/0.37.md`。
