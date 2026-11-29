@@ -738,7 +738,136 @@ enum Workspace {
             }
             return ToolOutput(reading.shown(limit: 24_000))
         })
-        tools.append(DeskTool(name: "search_docs", description: "在书案和挂载文件夹的资料里找和问题有关的段落：PDF、Markdown、文本、网页存档、表格都算。先用它找到在哪个文件哪一页，再用 read_pdf 或 read_file 细读。关键词用空格隔开。", parameters: ["type": "object", "properties": ["query": ["type": "string", "description": "关键词，比如：报销 发票 期限"], "folder": ["type": "string", "description": "只在这个文件夹里找（可不填，如 挂载/Obsidian）"]], "required": ["query"]], label: { "翻资料：\(($0["query"]?.string ?? "").prefix(20))" }) { arguments in
+        tools.append(DeskTool(
+            name: "inspect_archive",
+            description: "查看书案或挂载文件夹里压缩包（.zip/.tar/.tar.gz/.tgz/.gz）的目录清单，或者传 entry 免解压读取其中某个文本/文档文件。",
+            parameters: [
+                "type": "object",
+                "properties": [
+                    "path": pathParameter,
+                    "entry": ["type": "string", "description": "可选：要直接读取的包内文件相对路径，留空则返回压缩包目录列表"],
+                    "from": ["type": "number", "description": "读包内文件时的起始行（默认 1）"],
+                    "lines": ["type": "number", "description": "读包内文件时的行数（默认 300）"],
+                ],
+                "required": ["path"],
+            ],
+            label: { arguments in
+                let p = (arguments["path"]?.string ?? "").split(separator: "/").last.map(String.init) ?? ""
+                if let e = arguments["entry"]?.string, !e.isEmpty {
+                    return "读压缩包：\(p)/\(e)"
+                }
+                return "看压缩包：\(p)"
+            }
+        ) { arguments in
+            let rawPath = arguments["path"]?.string ?? ""
+            guard !rawPath.isEmpty else { return ToolOutput("要看哪个压缩包？", isError: true) }
+            let secrets = Vault.allStrings().filter { !$0.isEmpty }.sorted { $0.count > $1.count }
+            do {
+                let bytes = try readBytes(rawPath)
+                let fileName = (rawPath as NSString).lastPathComponent
+                if let entry = arguments["entry"]?.string?.trimmingCharacters(in: .whitespacesAndNewlines), !entry.isEmpty {
+                    let entryData = try ArchiveReader.readEntry(entry, in: bytes.data, fileName: fileName)
+                    guard let extracted = DocumentExtractor.extract(data: entryData, fileName: entry) else {
+                        return ToolOutput("包内文件「\(entry)」不是可读文本或文档（\(entryData.count) 字节）。", isError: true)
+                    }
+                    let all = extracted.text.components(separatedBy: "\n")
+                    let start = max(1, arguments["from"]?.int ?? 1)
+                    let count = max(1, arguments["lines"]?.int ?? 300)
+                    let slice = all.dropFirst(start - 1).prefix(count)
+                    if slice.isEmpty { return ToolOutput("包内文件只有 \(all.count) 行。", isError: true) }
+                    let numbered = slice.enumerated().map { "\(start + $0.offset)\t\($0.element)" }.joined(separator: "\n")
+                    let more = start - 1 + slice.count < all.count ? "\n……共 \(all.count) 行，后面还有。" : ""
+                    let body = Shell.clip(MemorySafety.redactSecrets(numbered, secrets: secrets))
+                    return ToolOutput(body + more)
+                } else {
+                    let listed = try ArchiveReader.list(data: bytes.data, fileName: fileName)
+                    let files = listed.entries.filter { !$0.isDirectory }
+                    let links = files.filter(\.isLink)
+                    let header = "\(fileName)（\(listed.format.displayName)），共 \(files.count) 项"
+                        + (links.isEmpty ? "" : "（其中 \(links.count) 个外部链接会在解压时安全跳过）")
+                    let shown = files.prefix(200).map { item -> String in
+                        if item.isLink {
+                            return "- [链接·跳过] \(item.path) -> \(item.linkTarget ?? "?")"
+                        }
+                        return "- \(item.path) (\(HostEdit.size(item.size)))"
+                    }.joined(separator: "\n")
+                    let tail = files.count > 200 ? "\n……仅列前 200 项。" : ""
+                    return ToolOutput(header + "\n" + shown + tail)
+                }
+            } catch {
+                return ToolOutput(error.localizedDescription, isError: true)
+            }
+        })
+        tools.append(DeskTool(
+            name: "extract_archive",
+            description: "把书案（或挂载文件夹）里的压缩包（.zip/.tar/.tar.gz/.tgz/.gz）安全解压到书案文件夹内。包内外部软链接会自动跳过并汇报。",
+            parameters: [
+                "type": "object",
+                "properties": [
+                    "path": pathParameter,
+                    "to": ["type": "string", "description": "可选：解压到书案里的相对目录路径，留空则在压缩包同级自动建同名文件夹"],
+                ],
+                "required": ["path"],
+            ],
+            label: { "解压：\((($0["path"]?.string ?? "") as NSString).lastPathComponent)" },
+            approval: { arguments in
+                let p = arguments["path"]?.string ?? ""
+                let dest = arguments["to"]?.string ?? "自动创建目录"
+                return ApprovalAsk(title: "解压压缩包", reason: "\(p) → \(dest)")
+            }
+        ) { arguments in
+            if Disk.frozen {
+                return ToolOutput("刚恢复了备份，重新打开 Clio 后再试。", isError: true)
+            }
+            let rawPath = arguments["path"]?.string ?? ""
+            guard !rawPath.isEmpty else { return ToolOutput("要解压哪个压缩包？", isError: true) }
+            do {
+                let bytes = try readBytes(rawPath)
+                let fileName = (rawPath as NSString).lastPathComponent
+                let destURL: URL
+                if let customTo = arguments["to"]?.string?.trimmingCharacters(in: .whitespacesAndNewlines), !customTo.isEmpty {
+                    let parsedDest = try parse(customTo)
+                    guard case .desk(let url, let rel) = parsedDest, rel != "/", isInsideRealRoot(url, root: root) else {
+                        return ToolOutput("只能解压到书案内部的子文件夹。", isError: true)
+                    }
+                    destURL = url
+                } else {
+                    var folderName = fileName
+                    for suffix in [".tar.gz", ".tgz", ".zip", ".tar", ".gz"] {
+                        if folderName.lowercased().hasSuffix(suffix) {
+                            folderName = String(folderName.dropLast(suffix.count))
+                            break
+                        }
+                    }
+                    if folderName.isEmpty { folderName = "已解压文件" }
+                    let sourceTarget = try parse(rawPath)
+                    let baseParent: URL
+                    if case .desk(let srcURL, _) = sourceTarget {
+                        baseParent = srcURL.deletingLastPathComponent()
+                    } else {
+                        baseParent = root.appendingPathComponent("收件", isDirectory: true)
+                    }
+                    var candidate = baseParent.appendingPathComponent(folderName, isDirectory: true)
+                    var n = 2
+                    while FileManager.default.fileExists(atPath: candidate.path) {
+                        candidate = baseParent.appendingPathComponent("\(folderName)-\(n)", isDirectory: true)
+                        n += 1
+                    }
+                    destURL = candidate
+                }
+                let report = try ArchiveReader.extract(data: bytes.data, fileName: fileName, to: destURL)
+                let relDest = relative(report.destination)
+                var message = "已解压 \(report.extractedFiles.count) 个文件到 书案/\(relDest)（共 \(HostEdit.size(report.totalBytes))）。"
+                if !report.skippedLinks.isEmpty {
+                    let names = report.skippedLinks.prefix(10).map(\.path).joined(separator: "、")
+                    message += "\n已安全跳过 \(report.skippedLinks.count) 个外部/符号链接：\(names)"
+                }
+                return ToolOutput(message)
+            } catch {
+                return ToolOutput(error.localizedDescription, isError: true)
+            }
+        })
+        tools.append(DeskTool(name: "search_docs", description: "在书案和挂载文件夹的资料里找和问题有关的段落：PDF、Word/Excel/PPT、EPUB、RTF、Markdown、文本（含 GBK）、网页存档、表格都算。先用它找到在哪个文件哪一页，再用 read_pdf 或 read_file 细读。关键词用空格隔开。", parameters: ["type": "object", "properties": ["query": ["type": "string", "description": "关键词，比如：报销 发票 期限"], "folder": ["type": "string", "description": "只在这个文件夹里找（可不填，如 挂载/Obsidian）"]], "required": ["query"]], label: { "翻资料：\(($0["query"]?.string ?? "").prefix(20))" }) { arguments in
             if Disk.frozen {
                 return ToolOutput("刚恢复了备份，重新打开 Clio 后再试。", isError: true)
             }
@@ -995,7 +1124,10 @@ enum Reckoner {
 
 /// The papers in 书案 (and mounted folders) as text, for `search_docs`. A PDF's text is kept aside after the first reading, until the file changes.
 enum PaperShelf {
-    static let kinds: Set<String> = ["pdf", "txt", "md", "markdown", "csv", "tsv", "json", "html", "htm", "xml", "yaml", "yml", "log", "org", "rst", "tex"]
+    static let kinds: Set<String> = [
+        "pdf", "docx", "xlsx", "pptx", "epub", "rtf",
+        "txt", "md", "markdown", "csv", "tsv", "json", "html", "htm", "xml", "yaml", "yml", "log", "org", "rst", "tex",
+    ]
 
     struct ScannedEntry {
         let path: String
@@ -1058,19 +1190,26 @@ enum PaperShelf {
     }
 
     private static func text(of url: URL, displayPath: String, ext: String, size: Int, date: Date) -> String? {
-        guard ext == "pdf" else {
-            guard size < 8_000_000, let data = try? Data(contentsOf: url) else { return nil }
-            let text = String(data: data, encoding: .utf8) ?? String(data: data, encoding: .utf16)
-            return ext.hasPrefix("htm") ? text.map { WebText.page($0).text } : text
+        if ext == "pdf" || DocumentExtractor.structuredExtensions.contains(ext) {
+            let name = String(format: "%016llx", Tide.fnv("\(displayPath)|\(size)|\(date.timeIntervalSince1970)")) + ".txt"
+            let kept = shelf.appendingPathComponent(name)
+            if let cached = try? String(contentsOf: kept, encoding: .utf8) { return cached }
+            guard size < 32_000_000, let data = try? Data(contentsOf: url) else { return nil }
+            let extracted: String?
+            if ext == "pdf" {
+                extracted = PDFText.all(data)
+            } else {
+                extracted = DocumentExtractor.extract(data: data, fileName: url.lastPathComponent)?.text
+            }
+            guard let text = extracted, !text.isEmpty else { return nil }
+            if !Disk.frozen {
+                try? Data(text.utf8).write(to: kept, options: .atomic)
+            }
+            return text
         }
-        let name = String(format: "%016llx", Tide.fnv("\(displayPath)|\(size)|\(date.timeIntervalSince1970)")) + ".txt"
-        let kept = shelf.appendingPathComponent(name)
-        if let text = try? String(contentsOf: kept, encoding: .utf8) { return text }
-        guard let data = try? Data(contentsOf: url), let text = PDFText.all(data) else { return nil }
-        if !Disk.frozen {
-            try? Data(text.utf8).write(to: kept, options: .atomic)
-        }
-        return text
+        guard size < 8_000_000, let data = try? Data(contentsOf: url),
+              let decoded = DocumentExtractor.decodeText(data)?.text else { return nil }
+        return ext.hasPrefix("htm") ? WebText.page(decoded).text : decoded
     }
 }
 

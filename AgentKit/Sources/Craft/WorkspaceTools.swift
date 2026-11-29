@@ -135,22 +135,26 @@ public enum WorkspaceTools {
     // MARK: Files
 
     static func readFile(_ host: WorkspaceHost, _ kit: WorkspaceKit) -> AgentTool {
-        HostTool(name: "read_file", description: "读\(host.title)里的一个文本文件，每行带行号。大文件用 from（从第几行起，1 开始）和 lines（读几行，默认 400）分段读。", parameters: ["type": "object", "properties": ["path": path(host), "from": ["type": "number"], "lines": ["type": "number"]], "required": ["path"]], isReadOnlySafe: true, label: { "\(host.title)：读 \($0["path"]?.string ?? "")" }) { arguments in
+        HostTool(name: "read_file", description: "读\(host.title)里的文件（支持文本、UTF-8/GBK/UTF-16 以及 Word .docx / Excel .xlsx / PPT .pptx / EPUB / RTF），每行带行号。大文件用 from（从第几行起，1 开始）和 lines（读几行，默认 400）分段读。", parameters: ["type": "object", "properties": ["path": path(host), "from": ["type": "number"], "lines": ["type": "number"]], "required": ["path"]], isReadOnlySafe: true, label: { "\(host.title)：读 \($0["path"]?.string ?? "")" }) { arguments in
             let target = arguments["path"]?.string ?? ""
             do {
+                if ArchiveReader.isArchiveFileName(target) {
+                    return ToolOutput("「\(target)」是压缩包，请用 inspect_archive 查看包内目录或单读包内文件，或用 extract_archive 安全解压。", isError: true)
+                }
                 let data = try await host.readFile(target)
-                guard let text = String(data: data, encoding: .utf8) else {
+                guard let extracted = DocumentExtractor.extract(data: data, fileName: target) else {
                     let hint = kit.canSee ? "是图片的话用 view_image 看。" : ""
                     return ToolOutput(WorkspaceError.notText(target, data.count).localizedDescription + hint, isError: true)
                 }
-                let all = text.components(separatedBy: "\n")
+                let all = extracted.text.components(separatedBy: "\n")
                 let start = max(1, (arguments["from"]?.int ?? 1))
                 let count = max(1, (arguments["lines"]?.int ?? 400))
                 let slice = all.dropFirst(start - 1).prefix(count)
                 if slice.isEmpty { return ToolOutput("文件只有 \(all.count) 行。", isError: true) }
                 let numbered = slice.enumerated().map { "\(start + $0.offset)\t\($0.element)" }.joined(separator: "\n")
+                let header = extracted.note.map { "（\($0)）\n" } ?? ""
                 let more = start - 1 + slice.count < all.count ? "\n……共 \(all.count) 行，后面还有。" : ""
-                return ToolOutput(Shell.clip(Shell.mask(numbered, secrets: kit.secrets())) + more)
+                return ToolOutput(header + Shell.clip(Shell.mask(numbered, secrets: kit.secrets())) + more)
             } catch {
                 return ToolOutput(error.localizedDescription, isError: true)
             }

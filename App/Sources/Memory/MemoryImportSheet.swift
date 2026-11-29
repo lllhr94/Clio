@@ -27,15 +27,25 @@ struct MemoryImportSheet: View {
     @State private var parseGeneration = 0
     @State private var skipNextParseDebounce = false
     @State private var committing = false
+    @State private var pendingArchivePicker: PendingArchiveMemorySelection?
 
-    private static let maxImportBytes = 1_048_576
+    private static let maxImportBytes = 2_097_152
+    private static let maxArchiveImportBytes = 32 * 1024 * 1024
 
     private static var importableContentTypes: [UTType] {
         [
             .plainText,
             .text,
+            .zip,
+            .gzip,
+            .archive,
+            .rtf,
             UTType(filenameExtension: "md"),
             UTType(filenameExtension: "markdown"),
+            UTType(filenameExtension: "tgz"),
+            UTType(filenameExtension: "tar"),
+            UTType(filenameExtension: "docx"),
+            UTType(filenameExtension: "epub"),
         ].compactMap { $0 }
     }
 
@@ -94,9 +104,14 @@ struct MemoryImportSheet: View {
             .fileImporter(
                 isPresented: $pickingFile,
                 allowedContentTypes: Self.importableContentTypes,
-                allowsMultipleSelection: false
+                allowsMultipleSelection: true
             ) { result in
                 handlePickedFile(result)
+            }
+            .sheet(item: $pendingArchivePicker) { pending in
+                ArchiveMemoryEntryPickerSheet(pending: pending) { selectedPaths in
+                    loadArchiveEntries(from: pending, paths: selectedPaths)
+                }
             }
             .alert(
                 commitNotice ?? "",
@@ -506,28 +521,87 @@ struct MemoryImportSheet: View {
             }
             fileError = L.format("memoryImport.filePickFailed", error.localizedDescription)
         case .success(let urls):
-            guard let url = urls.first else { return }
-            let hasSecurityScope = url.startAccessingSecurityScopedResource()
+            guard !urls.isEmpty else { return }
             loadingFile = true
             fileError = nil
 
+            if urls.count == 1, let onlyURL = urls.first, ArchiveReader.isArchiveURL(onlyURL) {
+                let hasScope = onlyURL.startAccessingSecurityScopedResource()
+                Task {
+                    defer { loadingFile = false }
+                    let inspected = await Self.inspectArchive(at: onlyURL, hasSecurityScope: hasScope, maxBytes: Self.maxArchiveImportBytes)
+                    switch inspected {
+                    case .success(let pending):
+                        if pending.entries.isEmpty {
+                            fileError = "压缩包里没有找到可读取的文本或 Markdown 文件。"
+                        } else {
+                            pendingArchivePicker = pending
+                        }
+                    case .failure(let message):
+                        fileError = message
+                    }
+                }
+                return
+            }
+
+            let scoped = urls.map { (url: $0, hasScope: $0.startAccessingSecurityScopedResource()) }
             Task {
                 defer { loadingFile = false }
-                let loadResult = await Self.readTextFile(
-                    at: url,
-                    hasSecurityScope: hasSecurityScope,
-                    maxBytes: Self.maxImportBytes
-                )
+                let loadResult = await Self.readTextFiles(scoped, maxBytes: Self.maxImportBytes)
                 switch loadResult {
-                case .success(let decoded):
+                case .success(let combined):
                     fileError = nil
                     layerOverrides = [:]
-                    loadedFileName = url.lastPathComponent
+                    loadedFileName = urls.count == 1
+                        ? urls[0].lastPathComponent
+                        : "\(urls.count) 个文件（\(urls[0].lastPathComponent) 等）"
                     skipNextParseDebounce = true
-                    rawText = decoded
+                    rawText = combined
                 case .failure(let errorKey):
                     fileError = L.t(errorKey)
                 }
+            }
+        }
+    }
+
+    private func loadArchiveEntries(from pending: PendingArchiveMemorySelection, paths: [String]) {
+        guard !paths.isEmpty else { return }
+        loadingFile = true
+        fileError = nil
+        let archiveData = pending.data
+        let archiveName = pending.fileName
+        let limit = Self.maxImportBytes
+        Task {
+            defer { loadingFile = false }
+            let combined: Result<String, Error> = await Task.detached(priority: .userInitiated) {
+                var chunks: [String] = []
+                var totalBytes = 0
+                for path in paths {
+                    guard let entryData = try? ArchiveReader.readEntry(path, in: archiveData, fileName: archiveName),
+                          let extracted = DocumentExtractor.extract(data: entryData, fileName: path) else { continue }
+                    let trimmed = extracted.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard !trimmed.isEmpty else { continue }
+                    if totalBytes + trimmed.utf8.count > limit {
+                        let remaining = max(0, limit - totalBytes)
+                        if remaining > 256 {
+                            chunks.append(String(trimmed.prefix(remaining / 2)))
+                        }
+                        break
+                    }
+                    totalBytes += trimmed.utf8.count
+                    chunks.append(trimmed)
+                }
+                return .success(chunks.joined(separator: "\n\n"))
+            }.value
+            switch combined {
+            case .success(let text) where !text.isEmpty:
+                fileError = nil
+                layerOverrides = [:]
+                loadedFileName = "\(archiveName)（\(paths.count) 份）"
+                skipNextParseDebounce = true
+                rawText = text
+            default:
+                fileError = L.t("memoryImport.fileEncodingError")
             }
         }
     }
@@ -537,37 +611,82 @@ struct MemoryImportSheet: View {
         case failure(String)
     }
 
-    private nonisolated static func readTextFile(
+    private enum ArchiveInspectResult: Sendable {
+        case success(PendingArchiveMemorySelection)
+        case failure(String)
+    }
+
+    private nonisolated static func inspectArchive(
         at url: URL,
         hasSecurityScope: Bool,
+        maxBytes: Int
+    ) async -> ArchiveInspectResult {
+        await Task.detached(priority: .userInitiated) {
+            defer { if hasSecurityScope { url.stopAccessingSecurityScopedResource() } }
+            do {
+                let values = try url.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey])
+                guard values.isRegularFile != false else {
+                    return .failure(L.t("memoryImport.fileNotRegularError"))
+                }
+                if let size = values.fileSize, size > maxBytes {
+                    return .failure("压缩包太大了（超过 32 MB）。")
+                }
+                let data = try Data(contentsOf: url, options: .mappedIfSafe)
+                let listed = try ArchiveReader.list(data: data, fileName: url.lastPathComponent)
+                let readableExts: Set<String> = ["md", "markdown", "txt", "json", "yaml", "yml", "csv", "tsv", "docx", "rtf", "epub", "org"]
+                let readable = listed.entries.filter { entry in
+                    guard !entry.isDirectory, !entry.isLink, entry.size > 0 else { return false }
+                    let ext = (entry.path as NSString).pathExtension.lowercased()
+                    return readableExts.contains(ext)
+                }
+                let skippedLinks = listed.entries.filter(\.isLink).count
+                return .success(PendingArchiveMemorySelection(
+                    fileName: url.lastPathComponent,
+                    data: data,
+                    entries: readable,
+                    skippedLinkCount: skippedLinks
+                ))
+            } catch {
+                return .failure(error.localizedDescription)
+            }
+        }.value
+    }
+
+    private nonisolated static func readTextFiles(
+        _ items: [(url: URL, hasScope: Bool)],
         maxBytes: Int
     ) async -> FileReadResult {
         await Task.detached(priority: .userInitiated) {
             defer {
-                if hasSecurityScope { url.stopAccessingSecurityScopedResource() }
+                for item in items where item.hasScope {
+                    item.url.stopAccessingSecurityScopedResource()
+                }
             }
-            do {
-                let values = try url.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey])
-                if values.isRegularFile == false {
-                    return .failure("memoryImport.fileNotRegularError")
+            var parts: [String] = []
+            var totalBytes = 0
+            for item in items {
+                do {
+                    let values = try item.url.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey])
+                    if values.isRegularFile == false { continue }
+                    let data = try Data(contentsOf: item.url, options: .mappedIfSafe)
+                    guard let extracted = DocumentExtractor.extract(data: data, fileName: item.url.lastPathComponent) else {
+                        if items.count == 1 { return .failure("memoryImport.fileEncodingError") }
+                        continue
+                    }
+                    let trimmed = extracted.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard !trimmed.isEmpty else { continue }
+                    if totalBytes + trimmed.utf8.count > maxBytes {
+                        if items.count == 1 { return .failure("memoryImport.fileReadError") }
+                        break
+                    }
+                    totalBytes += trimmed.utf8.count
+                    parts.append(trimmed)
+                } catch {
+                    if items.count == 1 { return .failure("memoryImport.fileReadError") }
                 }
-                if let fileSize = values.fileSize, fileSize > maxBytes {
-                    return .failure("memoryImport.fileReadError")
-                }
-                let data = try Data(contentsOf: url, options: .mappedIfSafe)
-                guard data.count <= maxBytes else {
-                    return .failure("memoryImport.fileReadError")
-                }
-                if let utf8 = String(data: data, encoding: .utf8) {
-                    return .success(utf8)
-                }
-                if let utf16 = String(data: data, encoding: .utf16) {
-                    return .success(utf16)
-                }
-                return .failure("memoryImport.fileEncodingError")
-            } catch {
-                return .failure("memoryImport.fileReadError")
             }
+            guard !parts.isEmpty else { return .failure("memoryImport.fileEncodingError") }
+            return .success(parts.joined(separator: "\n\n"))
         }.value
     }
 
@@ -597,6 +716,123 @@ struct MemoryImportSheet: View {
                 committing = false
                 Haptics.lock()
                 commitNotice = error.localizedDescription
+            }
+        }
+    }
+}
+
+private struct PendingArchiveMemorySelection: Identifiable, Sendable {
+    let id = UUID()
+    let fileName: String
+    let data: Data
+    let entries: [ArchiveReader.ArchiveEntry]
+    let skippedLinkCount: Int
+}
+
+private struct ArchiveMemoryEntryPickerSheet: View {
+    let pending: PendingArchiveMemorySelection
+    let onConfirm: ([String]) -> Void
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var selectedPaths: Set<String>
+
+    init(pending: PendingArchiveMemorySelection, onConfirm: @escaping ([String]) -> Void) {
+        self.pending = pending
+        self.onConfirm = onConfirm
+        let preferred = pending.entries.filter { entry in
+            let upper = entry.path.uppercased()
+            let ext = (entry.path as NSString).pathExtension.lowercased()
+            let isTextDoc = ext == "md" || ext == "markdown" || ext == "txt"
+            return isTextDoc && !upper.contains("SKILL")
+        }
+        let defaults = preferred.isEmpty ? pending.entries : preferred
+        _selectedPaths = State(initialValue: Set(defaults.map(\.path)))
+    }
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: Ink.Space.l) {
+                    if pending.skippedLinkCount > 0 {
+                        Text("包内有 \(pending.skippedLinkCount) 个外部链接已自动跳过。")
+                            .font(.system(size: Ink.Size.small))
+                            .foregroundStyle(Ink.warn)
+                    }
+                    HStack {
+                        SectionTitle("选择要提取记忆的文件（\(selectedPaths.count)/\(pending.entries.count)）")
+                        Spacer()
+                        Button(selectedPaths.count == pending.entries.count ? "全不选" : "全选") {
+                            Haptics.light()
+                            if selectedPaths.count == pending.entries.count {
+                                selectedPaths.removeAll()
+                            } else {
+                                selectedPaths = Set(pending.entries.map(\.path))
+                            }
+                        }
+                        .font(.system(size: Ink.Size.small, weight: .medium))
+                        .foregroundStyle(Ink.accent)
+                    }
+                    VStack(spacing: 0) {
+                        ForEach(Array(pending.entries.enumerated()), id: \.element.id) { idx, entry in
+                            if idx > 0 { Kit.divider }
+                            let picked = selectedPaths.contains(entry.path)
+                            Button {
+                                Haptics.tick(0.4)
+                                if picked {
+                                    selectedPaths.remove(entry.path)
+                                } else {
+                                    selectedPaths.insert(entry.path)
+                                }
+                            } label: {
+                                HStack(spacing: Ink.Space.m) {
+                                    Image(systemName: picked ? "checkmark.circle.fill" : "circle")
+                                        .font(.system(size: Ink.Size.body))
+                                        .foregroundStyle(picked ? Ink.accent : Ink.inkFaint)
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text((entry.path as NSString).lastPathComponent)
+                                            .font(.system(size: Ink.Size.sub, weight: .medium))
+                                            .foregroundStyle(Ink.ink)
+                                            .lineLimit(1)
+                                        Text(entry.path)
+                                            .font(.system(size: Ink.Size.micro))
+                                            .foregroundStyle(Ink.inkFaint)
+                                            .lineLimit(1)
+                                            .truncationMode(.middle)
+                                    }
+                                    Spacer(minLength: Ink.Space.s)
+                                    Text(ByteCountFormatter.string(fromByteCount: Int64(entry.size), countStyle: .file))
+                                        .font(.system(size: Ink.Size.micro).monospacedDigit())
+                                        .foregroundStyle(Ink.inkFaint)
+                                }
+                                .padding(.horizontal, Ink.Space.l)
+                                .padding(.vertical, Ink.Space.m)
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    .padding(.vertical, Ink.Space.xs)
+                    .paperCard()
+                }
+                .padding(.horizontal, Ink.Space.page)
+                .padding(.vertical, Ink.Space.l)
+            }
+            .background(Ink.paper.ignoresSafeArea())
+            .navigationTitle(pending.fileName)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button(L.t("actions.cancel")) { dismiss() }
+                }
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("载入（\(selectedPaths.count)）") {
+                        let ordered = pending.entries.map(\.path).filter { selectedPaths.contains($0) }
+                        dismiss()
+                        onConfirm(ordered)
+                    }
+                    .fontWeight(.semibold)
+                    .disabled(selectedPaths.isEmpty)
+                }
             }
         }
     }

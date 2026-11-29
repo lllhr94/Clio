@@ -948,6 +948,8 @@ struct StudyFile: View {
     @State private var quickLookURL: URL?
 
     private var ext: String { url.pathExtension.lowercased() }
+    private var isArchive: Bool { ArchiveReader.isArchiveURL(url) }
+    private var isStructuredDoc: Bool { DocumentExtractor.structuredExtensions.contains(ext) }
     private var interactive: Bool { InteractiveDocument.supports(url) }
     private var taskKey: String { (mount?.id ?? "desk") + "|" + url.path + "|\(initialPage ?? 0)" }
     private var markdown: Bool { ["md", "markdown", "txt"].contains(ext) }
@@ -986,8 +988,12 @@ struct StudyFile: View {
                     .foregroundStyle(Ink.inkSoft)
                     .multilineTextAlignment(.center)
                     .padding(Ink.Space.page)
+            } else if isArchive, let allowedRoot {
+                StudyArchiveView(url: url, allowedRoot: allowedRoot, mount: mount)
             } else if interactive, let allowedRoot {
                 InteractivePreviewContent(document: InteractiveDocument(url: url, root: allowedRoot, mount: mount))
+            } else if isStructuredDoc, !plain, let quickLookURL {
+                QuickPreview(url: quickLookURL).ignoresSafeArea(edges: .bottom)
             } else if let picture {
                 ScrollView([.horizontal, .vertical]) {
                     Image(uiImage: picture)
@@ -1044,6 +1050,8 @@ struct StudyFile: View {
             ToolbarItemGroup(placement: .topBarTrailing) {
                 if (markdown || table) && text != nil && longPlainText == nil {
                     Button(plain ? (table ? L.t("files.showTable") : L.t("files.showFormatted")) : L.t("files.showSource")) { plain.toggle() }
+                } else if isStructuredDoc && text != nil && quickLookURL != nil {
+                    Button(plain ? L.t("files.showFormatted") : L.t("files.showPlainText")) { plain.toggle() }
                 }
                 if let resolvedShareURL {
                     ShareLink(item: resolvedShareURL) { Image(systemName: "square.and.arrow.up") }
@@ -1111,6 +1119,11 @@ struct StudyFile: View {
                 return
             }
             allowedRoot = effectiveRoot
+            if isArchive {
+                resolvedShareURL = resolvedInfo.resolvedURL
+                loaded = true
+                return
+            }
             if isInteractive {
                 resolvedShareURL = resolvedInfo.shareURL
                 return
@@ -1126,7 +1139,7 @@ struct StudyFile: View {
             csvRows = result.csvRows
             csvColumns = result.csvColumns
             csvColumnChars = result.csvColumnChars
-            if result.picture == nil && result.text == nil {
+            if (result.picture == nil && result.text == nil) || isStructuredDoc {
                 quickLookURL = QLPreviewController.canPreview(resolvedInfo.resolvedURL as NSURL) ? resolvedInfo.resolvedURL : nil
             }
             loaded = true
@@ -1155,9 +1168,11 @@ struct StudyFile: View {
            let image = WorkspaceFileRef.decodePreview(at: url, maxPixelSize: maxPixelSize) {
             return PreviewResult(picture: image)
         }
-        guard let size = try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize, size < 2_000_000,
-              let data = try? Data(contentsOf: url), data.count < 2_000_000,
-              let decoded = String(data: data, encoding: .utf8) else { return PreviewResult() }
+        let maxPreviewBytes = DocumentExtractor.structuredExtensions.contains(fileExt) ? 24_000_000 : 2_000_000
+        guard let size = try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize, size < maxPreviewBytes,
+              let data = try? Data(contentsOf: url), data.count < maxPreviewBytes,
+              let extracted = DocumentExtractor.extract(data: data, fileName: url.lastPathComponent) else { return PreviewResult() }
+        let decoded = extracted.text
         if ["csv", "tsv"].contains(fileExt) {
             let rows = CSV.rows(decoded, separator: fileExt == "tsv" ? "\t" : ",")
             let columns = rows.map(\.count).max() ?? 0

@@ -15,14 +15,14 @@ let package = Package(
         .target(
             name: "Craft",
             dependencies: ["AgentKit"],
-            linkerSettings: [.linkedLibrary("sqlite3")]
+            linkerSettings: [.linkedLibrary("sqlite3"), .linkedLibrary("z")]
         ),
         .testTarget(name: "AgentKitTests", dependencies: ["AgentKit"]),
         .testTarget(name: "ProseTests", dependencies: ["Prose"]),
         .testTarget(
             name: "CraftTests",
             dependencies: ["Craft", "AgentKit"],
-            linkerSettings: [.linkedLibrary("sqlite3")]
+            linkerSettings: [.linkedLibrary("sqlite3"), .linkedLibrary("z")]
         ),
     ]
 )

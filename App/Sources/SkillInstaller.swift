@@ -41,6 +41,7 @@ enum SkillInstaller {
     struct StagedBatch: Sendable {
         let scratchRoot: URL
         let skills: [StagedSkill]
+        var skippedLinks: [ArchiveReader.SkippedLink] = []
 
         func cleanup() {
             try? FileManager.default.removeItem(at: scratchRoot)
@@ -73,26 +74,37 @@ enum SkillInstaller {
 
     // MARK: Entry points
 
-    /// Stages a local `.zip` file chosen from the Files app into a temporary directory for user review.
+    /// Stages a local `.zip` / `.tar` / `.tar.gz` / `.tgz` archive chosen from the Files app into a temporary directory for user review.
     static func stageLocalZip(_ url: URL) async throws -> StagedBatch {
         let scratch = makeScratchDir()
         do {
-            try await Task.detached(priority: .userInitiated) {
+            let skippedLinks: [ArchiveReader.SkippedLink] = try await Task.detached(priority: .userInitiated) {
                 let accessing = url.startAccessingSecurityScopedResource()
                 defer { if accessing { url.stopAccessingSecurityScopedResource() } }
                 guard let size = try url.resourceValues(forKeys: [.fileSizeKey]).fileSize else {
-                    throw Problem.message("读不到这个 zip 文件的大小。")
+                    throw Problem.message("读不到这个压缩包的大小。")
                 }
                 guard size <= maxArchiveBytes else {
                     throw Problem.message("压缩包太大了（超过 32 MB）。")
                 }
-                guard let archive = try? Archive(url: url, accessMode: .read) else {
-                    throw Problem.message("打不开这个 zip 文件，可能已损坏或格式不对。")
-                }
-                try extract(archive, into: scratch)
+                let limits = ArchiveReader.Limits(
+                    maxCompressedBytes: maxArchiveBytes,
+                    maxUncompressedTotalBytes: maxUncompressedBytes,
+                    maxSingleFileBytes: maxUncompressedBytes,
+                    maxEntryCount: 1_000
+                )
+                let report = try ArchiveReader.extract(at: url, to: scratch, limits: limits)
+                return report.skippedLinks
             }.value
-            let skills = try discoverSkills(in: scratch, preferredName: url.deletingPathExtension().lastPathComponent)
-            return StagedBatch(scratchRoot: scratch, skills: skills)
+            var baseName = url.lastPathComponent
+            for suffix in [".tar.gz", ".tgz", ".zip", ".tar", ".gz"] {
+                if baseName.lowercased().hasSuffix(suffix) {
+                    baseName = String(baseName.dropLast(suffix.count))
+                    break
+                }
+            }
+            let skills = try discoverSkills(in: scratch, preferredName: baseName)
+            return StagedBatch(scratchRoot: scratch, skills: skills, skippedLinks: skippedLinks)
         } catch {
             try? FileManager.default.removeItem(at: scratch)
             throw error
@@ -500,7 +512,8 @@ enum SkillInstaller {
         var staged: [StagedSkill] = []
         for dir in skillDirs {
             guard let manifest = skillFile(in: dir),
-                  let text = try? String(contentsOf: manifest, encoding: .utf8) else { continue }
+                  let manifestData = try? Data(contentsOf: manifest),
+                  let text = DocumentExtractor.decodeText(manifestData)?.text else { continue }
             let dirName = dir.standardizedFileURL.path == root.standardizedFileURL.path
                 ? preferredName
                 : dir.lastPathComponent
@@ -734,7 +747,7 @@ struct SkillInstallSheet: View {
             }
             .scrollDismissesKeyboard(.interactively)
             .background(Ink.paper.ignoresSafeArea())
-            .navigationTitle(selected != nil ? "确认安装技能" : "从链接 / zip 安装")
+            .navigationTitle(selected != nil ? "确认安装技能" : "从链接 / 压缩包安装")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
@@ -744,7 +757,18 @@ struct SkillInstallSheet: View {
                     }
                 }
             }
-            .fileImporter(isPresented: $pickingZip, allowedContentTypes: [.zip], allowsMultipleSelection: false, onCompletion: handleZipPick)
+            .fileImporter(
+                isPresented: $pickingZip,
+                allowedContentTypes: [
+                    .zip,
+                    .gzip,
+                    .archive,
+                    UTType(filenameExtension: "tgz"),
+                    UTType(filenameExtension: "tar"),
+                ].compactMap { $0 },
+                allowsMultipleSelection: false,
+                onCompletion: handleZipPick
+            )
             .onDisappear { cleanup() }
         }
     }
@@ -794,7 +818,7 @@ struct SkillInstallSheet: View {
             }
 
             VStack(alignment: .leading, spacing: Ink.Space.s) {
-                SectionTitle("从本地 zip 安装")
+                SectionTitle("从本地压缩包安装")
                 RowCard {
                     Button {
                         Haptics.light()
@@ -803,8 +827,8 @@ struct SkillInstallSheet: View {
                         RowLabel(
                             "doc.zipper",
                             tint: Ink.Tile.dai,
-                            title: "从「文件」选择 zip",
-                            line: "选择包含 SKILL.md 的技能压缩包"
+                            title: "从「文件」选择压缩包",
+                            line: "支持 .zip / .tar.gz / .tgz / .tar（自动发现所有 SKILL.md）"
                         )
                     }
                     .buttonStyle(PressStyle(haptic: false))
@@ -822,9 +846,14 @@ struct SkillInstallSheet: View {
 
     private func chooseSkillView(_ batch: SkillInstaller.StagedBatch) -> some View {
         VStack(alignment: .leading, spacing: Ink.Space.xl) {
-            Text("里面找到了 \(batch.skills.count) 个技能，选一个查看详情并安装：")
+            Text("里面找到了 \(batch.skills.count) 个技能，可以点单条细看，或一键全部安装：")
                 .font(Ink.secondary)
                 .foregroundStyle(Ink.inkSoft)
+            if !batch.skippedLinks.isEmpty {
+                Text("已安全跳过 \(batch.skippedLinks.count) 个外部链接（如 \(batch.skippedLinks.first?.path ?? "")）。")
+                    .font(.system(size: Ink.Size.small))
+                    .foregroundStyle(Ink.warn)
+            }
             RowCard {
                 ForEach(batch.skills) { item in
                     Button {
@@ -842,6 +871,12 @@ struct SkillInstallSheet: View {
                     .buttonStyle(PressStyle(haptic: false))
                 }
             }
+            Button {
+                confirmInstallAll(batch.skills)
+            } label: {
+                Text("全部安装（\(batch.skills.count) 个技能）")
+            }
+            .buttonStyle(WideButtonStyle())
             Button("重新选择来源") {
                 resetSelection()
             }
@@ -1073,6 +1108,26 @@ struct SkillInstallSheet: View {
         }
         showBody = false
         Haptics.tick(0.6)
+    }
+
+    private func confirmInstallAll(_ items: [SkillInstaller.StagedSkill]) {
+        errorText = nil
+        var installedCount = 0
+        var lastName = ""
+        do {
+            for item in items {
+                try SkillInstaller.install(item)
+                installedCount += 1
+                lastName = item.skill.name
+            }
+            Haptics.thud()
+            cleanup()
+            onInstalled(installedCount == 1 ? lastName : "\(installedCount) 个技能")
+            dismiss()
+        } catch {
+            errorText = "已安装 \(installedCount) 个，其余失败：\(error.localizedDescription)"
+            Haptics.lock()
+        }
     }
 
     private func confirmInstall(_ staged: SkillInstaller.StagedSkill) {
