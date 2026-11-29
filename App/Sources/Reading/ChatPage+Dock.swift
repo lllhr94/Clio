@@ -1405,19 +1405,6 @@ private struct ChatComposerMainCard: View {
                 onOpenPrompts: onOpenPrompts,
                 onStartMultiSelect: onStartMultiSelect
             )
-            if largeText {
-                ChatDraftFieldView(
-                    draftState: draftState,
-                    chat: chat,
-                    team: team,
-                    dictationSlot: dictationSlot,
-                    botName: bot.name,
-                    largeText: largeText,
-                    typing: typing,
-                    onPasteChange: onPasteChange,
-                    onPasteImage: onPasteImage
-                )
-            }
             ChatComposerAccessoryRow(
                 chat: chat,
                 team: team,
@@ -1456,6 +1443,7 @@ private struct ChatComposerMainCard: View {
         .frostedChatChrome(in: RoundedRectangle(cornerRadius: max(26 * ChatBarMetrics.scale, Ink.Radius.card), style: .continuous))
         .padding(.horizontal, sidePadding)
         .animation(ClioTransition.layoutAnimation, value: composing)
+        .animation(ClioTransition.layoutAnimation, value: thinkingPopoverOpen)
         .animation(ClioTransition.layoutAnimation, value: quote)
     }
 }
@@ -1892,76 +1880,92 @@ private struct ChatComposerAccessoryCore: View {
             || isDictating
     }
 
+    private var expanded: Bool {
+        largeText || composing || thinkingPopoverOpen
+    }
+
     var body: some View {
-        HStack(alignment: .bottom, spacing: Ink.Space.s) {
-            Button {
-                Haptics.light()
-                typing.wrappedValue = false
-                attaching = true
-            } label: {
-                let lit = !photos.isEmpty || !files.isEmpty
-                Image(systemName: "plus")
-                    .font(.system(size: ChatBarMetrics.iconFontSize, weight: .medium))
-                    .foregroundStyle(lit ? Ink.accent : Ink.inkSoft)
-                    .frame(width: ChatBarMetrics.controlHeight, height: ChatBarMetrics.controlHeight)
-                    .background(lit ? Ink.accentWash : Color.clear, in: .circle)
-            }
-            .buttonStyle(PressStyle(haptic: false, grow: max(0, (44 - ChatBarMetrics.controlHeight) / 2)))
-            .accessibilityLabel(Words.t("加照片、文件，或改这段絮语的设置"))
-            .photosPicker(isPresented: $pickerShown, selection: $picks, maxSelectionCount: 9, matching: .images)
-            .fileImporter(isPresented: $importingFile, allowedContentTypes: [.item], allowsMultipleSelection: true) { result in
-                if case .success(let urls) = result { withAnimation(Ink.Motion.settle) { onReceiveURLs(urls) } }
-            }
-            if !largeText {
-                ChatDraftFieldView(
-                    draftState: draftState,
-                    chat: chat,
-                    team: team,
-                    dictationSlot: dictationSlot,
-                    botName: bot.name,
-                    largeText: largeText,
-                    typing: typing,
-                    onPasteChange: onPasteChange,
-                    onPasteImage: onPasteImage
-                )
-            }
-            if composing, team.place(of: chat.key) != .desk {
-                ChatPlaceChipView(chatKey: chat.key, team: team, notice: notice)
-                    .transition(.opacity.combined(with: .scale(scale: 0.8)))
-            }
-            thinkingQuickTrigger
-            let ringShare = contextMetrics.estimate?.share ?? 0
-            if composing || ringShare >= 0.5 {
-                ChatContextRingButton(
-                    contextMetrics: contextMetrics,
-                    composing: composing
-                ) {
-                    Haptics.light()
-                    typing.wrappedValue = false
-                    thinkingPopoverOpen = false
-                    usageOpen = true
-                }
-                .transition(.opacity.combined(with: .scale(scale: 0.8)))
-            }
-            ChatActionButtonView(
+        ChatComposerAdaptiveLayout(
+            expanded: expanded,
+            horizontalSpacing: Ink.Space.s,
+            verticalSpacing: Ink.Space.xs
+        ) {
+            ChatDraftFieldView(
+                draftState: draftState,
                 chat: chat,
                 team: team,
                 dictationSlot: dictationSlot,
-                draftState: draftState,
-                confirmStop: confirmStop,
-                askingStop: $askingStop,
-                editing: $editing,
-                quote: $quote,
-                photos: photos,
-                files: files,
-                fileNote: fileNote,
-                outgoingText: outgoingText,
-                onListen: onListen,
-                onClearComposer: onClearComposer,
-                onRedoFrom: onRedoFrom
+                botName: bot.name,
+                largeText: largeText,
+                typing: typing,
+                onPasteChange: onPasteChange,
+                onPasteImage: onPasteImage
             )
+
+            HStack(spacing: Ink.Space.s) {
+                Button {
+                    Haptics.light()
+                    typing.wrappedValue = false
+                    thinkingPopoverOpen = false
+                    attaching = true
+                } label: {
+                    let lit = !photos.isEmpty || !files.isEmpty
+                    Image(systemName: "plus")
+                        .font(.system(size: ChatBarMetrics.iconFontSize, weight: .medium))
+                        .foregroundStyle(lit ? Ink.accent : Ink.inkSoft)
+                        .frame(width: ChatBarMetrics.controlHeight, height: ChatBarMetrics.controlHeight)
+                        .background(lit ? Ink.accentWash : Color.clear, in: .circle)
+                }
+                .buttonStyle(PressStyle(haptic: false, grow: max(0, (44 - ChatBarMetrics.controlHeight) / 2)))
+                .accessibilityLabel(Words.t("加照片、文件，或改这段絮语的设置"))
+                .photosPicker(isPresented: $pickerShown, selection: $picks, maxSelectionCount: 9, matching: .images)
+                .fileImporter(isPresented: $importingFile, allowedContentTypes: [.item], allowsMultipleSelection: true) { result in
+                    if case .success(let urls) = result { withAnimation(Ink.Motion.settle) { onReceiveURLs(urls) } }
+                }
+                if expanded {
+                    if team.place(of: chat.key) != .desk {
+                        ChatPlaceChipView(chatKey: chat.key, team: team, notice: notice)
+                            .transition(.opacity.combined(with: .scale(scale: 0.9)))
+                    }
+                    thinkingQuickTrigger
+                        .transition(.opacity.combined(with: .scale(scale: 0.9)))
+                }
+            }
+
+            HStack(spacing: Ink.Space.s) {
+                let ringShare = contextMetrics.estimate?.share ?? 0
+                if ringShare >= 0.5 {
+                    ChatContextRingButton(
+                        contextMetrics: contextMetrics,
+                        composing: composing
+                    ) {
+                        Haptics.light()
+                        typing.wrappedValue = false
+                        thinkingPopoverOpen = false
+                        usageOpen = true
+                    }
+                    .transition(.opacity.combined(with: .scale(scale: 0.8)))
+                }
+                ChatActionButtonView(
+                    chat: chat,
+                    team: team,
+                    dictationSlot: dictationSlot,
+                    draftState: draftState,
+                    confirmStop: confirmStop,
+                    askingStop: $askingStop,
+                    editing: $editing,
+                    quote: $quote,
+                    photos: photos,
+                    files: files,
+                    fileNote: fileNote,
+                    outgoingText: outgoingText,
+                    onListen: onListen,
+                    onClearComposer: onClearComposer,
+                    onRedoFrom: onRedoFrom
+                )
+            }
         }
-        .animation(ClioTransition.shouldSimplifyMotion ? nil : Ink.Motion.settle, value: composing)
+        .animation(ClioTransition.shouldSimplifyMotion ? nil : Ink.Motion.settle, value: expanded)
     }
 
     @ViewBuilder
@@ -1971,40 +1975,30 @@ private struct ChatComposerAccessoryCore: View {
         let model = ThinkingSliderModel(offeredSelections: offered, savedSelection: saved)
         if model.hasAdjustableStops || model.isUnfulfilled {
             let isActive = thinkingPopoverOpen || !model.isDefault
-            let showIdleLabel = !composing && model.isDefault
-            let showActiveLabel = !model.isDefault
-            let showCapsule = isActive || showIdleLabel
+            let pillLabel = model.isDefault ? L.t("chat.thinking") : "\(L.t("chat.thinking")) · \(model.headerTitle)"
             Button {
                 Haptics.tick(0.45)
                 withAnimation(ClioTransition.shouldSimplifyMotion ? nil : Ink.Motion.quick) {
                     thinkingPopoverOpen.toggle()
                 }
             } label: {
-                HStack(spacing: 3 * ChatBarMetrics.scale) {
+                HStack(spacing: 4 * ChatBarMetrics.scale) {
                     Image(systemName: isActive ? "sparkles" : "sparkle")
                         .font(.system(size: Ink.Size.small, weight: .semibold))
-                    if showActiveLabel {
-                        Text(model.headerTitle)
-                            .font(.system(size: Ink.Size.micro, weight: .semibold))
-                            .lineLimit(1)
-                    } else if showIdleLabel {
-                        Text(L.t("chat.thinking"))
-                            .font(.system(size: Ink.Size.micro, weight: .medium))
-                            .lineLimit(1)
-                    }
+                    Text(pillLabel)
+                        .font(.system(size: Ink.Size.micro, weight: isActive ? .semibold : .medium))
+                        .lineLimit(1)
                 }
                 .foregroundStyle(model.isUnfulfilled ? Ink.warn : (isActive ? Ink.accent : Ink.inkSoft))
-                .padding(.horizontal, showCapsule ? Ink.Space.s : 0)
-                .frame(minWidth: ChatBarMetrics.controlHeight * 0.88, minHeight: ChatBarMetrics.controlHeight * 0.84)
+                .padding(.horizontal, Ink.Space.m)
+                .frame(minHeight: ChatBarMetrics.controlHeight * 0.84)
                 .background(
-                    isActive ? Ink.accentWash : (showIdleLabel ? Ink.surfaceSubtle : Color.clear),
+                    isActive ? Ink.accentWash : Ink.surfaceSubtle,
                     in: Capsule(style: .continuous)
                 )
                 .overlay {
-                    if showIdleLabel && !isActive {
-                        Capsule(style: .continuous)
-                            .strokeBorder(Ink.rule.opacity(0.75), lineWidth: 0.75)
-                    }
+                    Capsule(style: .continuous)
+                        .strokeBorder(isActive ? Ink.accent.opacity(0.35) : Ink.rule.opacity(0.75), lineWidth: 0.75)
                 }
                 .fixedSize(horizontal: true, vertical: false)
             }
@@ -2012,6 +2006,98 @@ private struct ChatComposerAccessoryCore: View {
             .fixedSize(horizontal: true, vertical: false)
             .accessibilityLabel(L.t("thinking.composerButton"))
             .accessibilityValue(model.headerTitle)
+        }
+    }
+}
+
+/// Preserves exact `ChatDraftFieldView` (`ComposerUITextView`) structural identity while smoothly morphing
+/// between a minimal 1-row idle pill (`+ | draft | mic`) and a full-width 2-row composing layout
+/// (`draft` on top at 100% width; `+`, `✦ 思考`, and `send` along the bottom toolbar).
+private struct ChatComposerAdaptiveLayout: Layout {
+    let expanded: Bool
+    let horizontalSpacing: CGFloat
+    let verticalSpacing: CGFloat
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        guard subviews.count == 3 else {
+            return subviews.first?.sizeThatFits(proposal) ?? .zero
+        }
+        let draft = subviews[0]
+        let leading = subviews[1]
+        let trailing = subviews[2]
+
+        let totalWidth: CGFloat
+        if let w = proposal.width, w.isFinite, w > 0 {
+            totalWidth = w
+        } else {
+            totalWidth = 320
+        }
+        let leadingSize = leading.sizeThatFits(.unspecified)
+        let trailingSize = trailing.sizeThatFits(.unspecified)
+
+        if expanded {
+            let draftWidth = max(80, totalWidth - 12)
+            let draftSize = draft.sizeThatFits(ProposedViewSize(width: draftWidth, height: nil))
+            let row2Height = max(leadingSize.height, trailingSize.height)
+            return CGSize(width: totalWidth, height: draftSize.height + verticalSpacing + row2Height)
+        } else {
+            let draftWidth = max(60, totalWidth - leadingSize.width - trailingSize.width - horizontalSpacing * 2)
+            let draftSize = draft.sizeThatFits(ProposedViewSize(width: draftWidth, height: nil))
+            let height = max(draftSize.height, max(leadingSize.height, trailingSize.height))
+            return CGSize(width: totalWidth, height: height)
+        }
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        guard subviews.count == 3 else { return }
+        let draft = subviews[0]
+        let leading = subviews[1]
+        let trailing = subviews[2]
+
+        let leadingSize = leading.sizeThatFits(.unspecified)
+        let trailingSize = trailing.sizeThatFits(.unspecified)
+
+        if expanded {
+            let draftWidth = max(80, bounds.width - 12)
+            let draftSize = draft.sizeThatFits(ProposedViewSize(width: draftWidth, height: nil))
+            draft.place(
+                at: CGPoint(x: bounds.minX + 6, y: bounds.minY),
+                anchor: .topLeading,
+                proposal: ProposedViewSize(width: draftWidth, height: draftSize.height)
+            )
+            let row2Top = bounds.minY + draftSize.height + verticalSpacing
+            let row2Height = max(leadingSize.height, trailingSize.height)
+            let row2MidY = row2Top + row2Height * 0.5
+            let maxLeadingWidth = max(0, bounds.width - trailingSize.width - horizontalSpacing)
+            leading.place(
+                at: CGPoint(x: bounds.minX, y: row2MidY),
+                anchor: .leading,
+                proposal: ProposedViewSize(width: min(leadingSize.width, maxLeadingWidth), height: leadingSize.height)
+            )
+            trailing.place(
+                at: CGPoint(x: bounds.maxX, y: row2MidY),
+                anchor: .trailing,
+                proposal: ProposedViewSize(width: trailingSize.width, height: trailingSize.height)
+            )
+        } else {
+            let draftWidth = max(60, bounds.width - leadingSize.width - trailingSize.width - horizontalSpacing * 2)
+            let draftSize = draft.sizeThatFits(ProposedViewSize(width: draftWidth, height: nil))
+            let midY = bounds.midY
+            leading.place(
+                at: CGPoint(x: bounds.minX, y: midY),
+                anchor: .leading,
+                proposal: ProposedViewSize(width: leadingSize.width, height: leadingSize.height)
+            )
+            draft.place(
+                at: CGPoint(x: bounds.minX + leadingSize.width + horizontalSpacing, y: midY),
+                anchor: .leading,
+                proposal: ProposedViewSize(width: draftWidth, height: draftSize.height)
+            )
+            trailing.place(
+                at: CGPoint(x: bounds.maxX, y: midY),
+                anchor: .trailing,
+                proposal: ProposedViewSize(width: trailingSize.width, height: trailingSize.height)
+            )
         }
     }
 }

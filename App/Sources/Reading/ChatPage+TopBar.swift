@@ -631,8 +631,6 @@ private struct ChatCompanionHubPopover: View {
     @State private var route: Route = .root
     @State private var navigatingForward = true
     @State private var compressing = false
-    @State private var probingThinkingDisable = false
-    @State private var thinkingProbeNote: String? = nil
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var isRoom: Bool { chat.roomId != nil }
@@ -692,27 +690,6 @@ private struct ChatCompanionHubPopover: View {
             return title
         }
         return ChatPage.companionStatus(waiting: nil, doing: nil, streaming: false)
-    }
-
-    private var offeredSelections: [ThinkingSelection] {
-        ChatPage.offeredThinkingSelections(in: chat, team: team, fallback: bot)
-    }
-
-    private var savedSelection: ThinkingSelection {
-        team.options(chat.key).effectiveThinkingSelection
-    }
-
-    private var displayedSelection: ThinkingSelection {
-        offeredSelections.contains(savedSelection) ? savedSelection : .inheritDefault
-    }
-
-    private var thinkingSelectionBinding: Binding<ThinkingSelection> {
-        Binding(
-            get: { displayedSelection },
-            set: { next in
-                team.setThinkingSelection(next, in: chat.key)
-            }
-        )
     }
 
     private var hubAnimation: Animation {
@@ -786,10 +763,6 @@ private struct ChatCompanionHubPopover: View {
             hairlineDivider
             rootModelRowSection
             if !isCasualTrack {
-                if offeredSelections.count > 1 || !savedSelection.isDefault {
-                    hairlineDivider
-                    rootThinkingSection
-                }
                 hairlineDivider
                 rootPlanModeSection
                 hairlineDivider
@@ -952,43 +925,6 @@ private struct ChatCompanionHubPopover: View {
         }
         .buttonStyle(PressStyle())
         .disabled(isRoom || isCasualTrack)
-    }
-
-    private var rootThinkingSection: some View {
-        let model = ThinkingSliderModel(
-            offeredSelections: offeredSelections,
-            savedSelection: savedSelection
-        )
-        let canProbe = team.canProbeThinkingDisable(in: chat.key, roomId: chat.roomId, fallback: bot)
-        return ThinkingEffortSlider(
-            model: model,
-            compact: true,
-            canProbeDisable: canProbe,
-            isProbing: probingThinkingDisable,
-            probeNote: thinkingProbeNote,
-            onSelect: { next in
-                team.setThinkingSelection(next, in: chat.key)
-            },
-            onProbeDisable: {
-                guard !probingThinkingDisable else { return }
-                probingThinkingDisable = true
-                thinkingProbeNote = nil
-                let chatKey = chat.key
-                let roomId = chat.roomId
-                let fallbackBot = bot
-                Task {
-                    let outcome = await team.probeDisableThinking(in: chatKey, roomId: roomId, fallback: fallbackBot)
-                    probingThinkingDisable = false
-                    thinkingProbeNote = outcome.note
-                    if outcome.unlocked { Haptics.grab() }
-                }
-            }
-        )
-        .padding(.horizontal, Ink.Space.m)
-        .padding(.vertical, Ink.Space.m)
-        .onChange(of: currentModelRef) { _, _ in
-            thinkingProbeNote = nil
-        }
     }
 
     private var rootContextSection: some View {

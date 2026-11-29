@@ -706,6 +706,11 @@ struct ChatPage: View {
             if let first = chat.lines.suffix(shownCount).first?.id { scroller?.scrollTo(first, anchor: .top) }
             try? await Task.sleep(for: .seconds(1))
             returnToLatest()
+        #if DEBUG
+        case "chat-composing":
+            team.setThinkingSelection(.effort("high"), in: chat.key)
+            draftState.text = "帮我对比一下这五家公司三季报的订单增速、估值分位和洁净室景气度，并画一张对比图"
+        #endif
         default:
             break
         }
