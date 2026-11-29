@@ -462,6 +462,18 @@ private struct Visual038ShowcasePage: View {
                         onSelect: { deepSeekChoice = $0 }
                     )
 
+                    ThinkingEffortSlider(
+                        model: ThinkingSliderModel(
+                            offeredSelections: [.inheritDefault, .effort("minimal"), .effort("low"), .effort("medium"), .effort("high"), .effort("xhigh")],
+                            savedSelection: .effort("medium")
+                        ),
+                        modelLabel: "自定义中转 · 全档位示例",
+                        compact: true,
+                        canProbeDisable: true,
+                        onSelect: { _ in },
+                        onProbeDisable: {}
+                    )
+
                     if let p = InlineVisualDetector.classify(language: "clio-visual", text: Self.kpiSource, closed: true) {
                         InlineVisualCardView(payload: p, containerWidth: 360)
                     }

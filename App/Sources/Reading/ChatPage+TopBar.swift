@@ -631,6 +631,8 @@ private struct ChatCompanionHubPopover: View {
     @State private var route: Route = .root
     @State private var navigatingForward = true
     @State private var compressing = false
+    @State private var probingThinkingDisable = false
+    @State private var thinkingProbeNote: String? = nil
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var isRoom: Bool { chat.roomId != nil }
@@ -957,15 +959,36 @@ private struct ChatCompanionHubPopover: View {
             offeredSelections: offeredSelections,
             savedSelection: savedSelection
         )
+        let canProbe = team.canProbeThinkingDisable(in: chat.key, roomId: chat.roomId, fallback: bot)
         return ThinkingEffortSlider(
             model: model,
             compact: true,
+            canProbeDisable: canProbe,
+            isProbing: probingThinkingDisable,
+            probeNote: thinkingProbeNote,
             onSelect: { next in
                 team.setThinkingSelection(next, in: chat.key)
+            },
+            onProbeDisable: {
+                guard !probingThinkingDisable else { return }
+                probingThinkingDisable = true
+                thinkingProbeNote = nil
+                let chatKey = chat.key
+                let roomId = chat.roomId
+                let fallbackBot = bot
+                Task {
+                    let outcome = await team.probeDisableThinking(in: chatKey, roomId: roomId, fallback: fallbackBot)
+                    probingThinkingDisable = false
+                    thinkingProbeNote = outcome.note
+                    if outcome.unlocked { Haptics.grab() }
+                }
             }
         )
         .padding(.horizontal, Ink.Space.m)
         .padding(.vertical, Ink.Space.m)
+        .onChange(of: currentModelRef) { _, _ in
+            thinkingProbeNote = nil
+        }
     }
 
     private var rootContextSection: some View {

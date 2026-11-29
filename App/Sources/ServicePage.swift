@@ -1305,6 +1305,8 @@ struct ModelSheet: View {
         var effortSet: Set<String> = []
         if endpoint.kind == .anthropic {
             effortSet.formUnion(["low", "medium", "high", "max"])
+        } else if endpoint.thinkingStyle == .effort {
+            effortSet.formUnion(["minimal", "low", "medium", "high", "xhigh", "max"])
         } else {
             let styleEfforts = endpoint.thinkingStyle
                 .levels(thinks: true)
@@ -1366,7 +1368,7 @@ struct ModelSheet: View {
                     .foregroundStyle(Ink.accent)
                 }
             }
-            if endpoint?.kind.supportsThinkingStyleSelection == true && endpoint?.thinkingStyle == .none {
+            if endpoint?.kind.supportsThinkingStyleSelection == true && endpoint?.thinkingStyle == ThinkingStyle.none {
                 Text("当前服务的思考参数格式为「不设置」，请先在服务页选择对应思考格式后再配置档位。")
                     .font(.system(size: Ink.Size.micro))
                     .foregroundStyle(Ink.inkFaint)
@@ -1584,27 +1586,42 @@ struct ModelSheet: View {
                     found.thinks = true
                     markThinksManual = true
                 }
-                // Persist ONLY verified non-off efforts on unconfirmed relays; never auto-promote `canDisable: true`
-                // from a single probe (user can explicitly confirm `不想` in the level chips above).
-                if let probedEfforts = thinking.levels?
-                    .filter({ $0 != .off && $0 != .auto })
-                    .compactMap({ ThinkingSelection.fromLegacy($0).effortName }),
-                   !probedEfforts.isEmpty,
+                let probedEfforts = (thinking.levels ?? [])
+                    .filter { $0 != .off && $0 != .auto }
+                    .compactMap { ThinkingSelection.fromLegacy($0).effortName }
+                if (!probedEfforts.isEmpty || thinking.canDisable),
                    let key = endpoint.contractKey(for: model) {
-                    let wireStyle: ThinkingStyle? = endpoint.kind.supportsThinkingStyleSelection ? endpoint.thinkingStyle : nil
+                    let wireStyle: ThinkingStyle? = endpoint.kind.supportsThinkingStyleSelection
+                        ? (thinking.matchedWireStyle ?? endpoint.thinkingStyle)
+                        : nil
                     let wireStyleIsDisabled: Bool = {
                         if let wireStyle, wireStyle == ThinkingStyle.none { return true }
                         return false
                     }()
                     if !wireStyleIsDisabled {
+                        let effectiveEfforts: [String]
+                        if !probedEfforts.isEmpty {
+                            effectiveEfforts = probedEfforts
+                        } else if let wireStyle {
+                            effectiveEfforts = wireStyle.levels(thinks: true)
+                                .filter { $0 != .auto && $0 != .off }
+                                .compactMap { ThinkingSelection.fromLegacy($0).effortName }
+                        } else {
+                            effectiveEfforts = ["low", "medium", "high", "max"]
+                        }
                         let rule = ManualThinkingRule(
                             contract: key,
-                            canDisable: false,
-                            supportedEfforts: probedEfforts,
+                            canDisable: thinking.canDisable,
+                            supportedEfforts: effectiveEfforts,
                             wireStyle: wireStyle
                         )
                         team.setManualThinkingRule(rule, for: model, in: endpointId)
-                        lines.append("已按实测结果更新本模型思考档位（如需关闭思考请在上方手动勾选「不想」）。")
+                        if thinking.canDisable {
+                            let styleNote = wireStyle.map { "（\($0.title)）" } ?? ""
+                            lines.append("已按实测结果自动解锁「关闭」及可用思考档位\(styleNote)。")
+                        } else {
+                            lines.append("已按实测结果更新本模型思考档位（实测暂未证实支持关闭思考）。")
+                        }
                     }
                 }
             }
@@ -1717,11 +1734,193 @@ extension TeamModel {
         }
     }
 
+    /// Ordered mainstream disable-thinking wire styles to probe for an OpenAI-family endpoint/model.
+    nonisolated static func candidateDisableStyles(for endpoint: Endpoint, model: String) -> [ThinkingStyle] {
+        guard endpoint.kind.isOpenAIFamily else { return [] }
+        let configured = endpoint.thinkingStyle
+        if configured == ThinkingStyle.none { return [] }
+        let lower = model.lowercased()
+        var ordered: [ThinkingStyle] = []
+        func appendIfStoppable(_ s: ThinkingStyle) {
+            guard s != ThinkingStyle.none, s.canStop, !ordered.contains(s) else { return }
+            ordered.append(s)
+        }
+        appendIfStoppable(configured)
+        if configured == .openrouter {
+            appendIfStoppable(.effort)
+            return ordered
+        }
+        if lower.contains("deepseek") {
+            appendIfStoppable(.deepseek)
+            appendIfStoppable(.effort)
+            appendIfStoppable(.qwen)
+        } else if lower.contains("glm") {
+            appendIfStoppable(.glm)
+            appendIfStoppable(.effort)
+            appendIfStoppable(.qwen)
+        } else if lower.contains("doubao") || lower.contains("seed") {
+            appendIfStoppable(.doubao)
+            appendIfStoppable(.effort)
+        } else if lower.contains("qwen") || lower.contains("qwq") {
+            appendIfStoppable(.qwen)
+            appendIfStoppable(.effort)
+            appendIfStoppable(.deepseek)
+        } else {
+            appendIfStoppable(.effort)
+            appendIfStoppable(.deepseek)
+            appendIfStoppable(.qwen)
+        }
+        return ordered
+    }
+
+    /// Whether the chat's active model can be differentially probed to auto-unlock 「关闭」 thinking.
+    func canProbeThinkingDisable(in key: String, roomId: String?, fallback bot: BotInfo) -> Bool {
+        if roomId != nil && options(key).model == nil { return false }
+        let speaker = roomId != nil ? (alwaysOnTurn(key).bot ?? bot) : bot
+        guard let current = current(key, bot: speaker),
+              current.endpoint.isActiveProtocol,
+              current.endpoint.contractKey(for: current.model) != nil else { return false }
+        let contract = thinkingContract(for: current.endpoint, model: current.model)
+        if contract.canExplicitlyDisable || contract.offeredSelections.contains(.explicitOff) {
+            return false
+        }
+        // Do not offer probe on confirmed official models that explicitly cannot disable thinking.
+        if contract.isKnownContract {
+            return false
+        }
+        if current.endpoint.kind.supportsThinkingStyleSelection && current.endpoint.thinkingStyle == ThinkingStyle.none {
+            return false
+        }
+        return contract.supportsThinking || contract.offeredSelections.count > 1
+    }
+
+    /// Fast differential probe triggered from the thinking slider: verifies thinking emits reasoning on a
+    /// thinking level and 0 reasoning characters with valid visible text on `.explicitOff`, trying mainstream
+    /// disable wire formats on OpenAI-compatible relays and saving `ManualThinkingRule` automatically.
+    func probeDisableThinking(in key: String, roomId: String?, fallback bot: BotInfo) async -> (unlocked: Bool, note: String) {
+        let speaker = roomId != nil ? (alwaysOnTurn(key).bot ?? bot) : bot
+        guard let current = current(key, bot: speaker),
+              current.endpoint.isActiveProtocol,
+              let contractKey = current.endpoint.contractKey(for: current.model),
+              let apiKey = await readAPIKey(for: current.endpoint), !apiKey.isEmpty else {
+            return (false, "当前模型缺少可用密钥或协议未启用，无法检测。")
+        }
+        let endpoint = current.endpoint
+        let model = current.model
+        let provider = endpoint.provider(key: apiKey)
+
+        func runCheck(level: Thinking, wireStyle: ThinkingStyle?) async -> (chars: Int, textChars: Int, refused: Bool, failed: Bool) {
+            let selection = ThinkingSelection.fromLegacy(level)
+            var bodyFields: [String: ThinkingWireValue]? = nil
+            if endpoint.kind.isOpenAIFamily, level != .auto {
+                let probeRule = ManualThinkingRule(
+                    contract: contractKey,
+                    canDisable: level == .off,
+                    supportedEfforts: selection.effortName.map { [$0] } ?? [],
+                    wireStyle: wireStyle
+                )
+                let probeContract = ThinkingRuleResolver.contract(for: contractKey, style: wireStyle, manualRule: probeRule)
+                let resolved = ThinkingRuleResolver.resolve(selection: selection, contract: probeContract, style: wireStyle)
+                bodyFields = resolved.bodyFields
+            }
+            let req = ModelRequest(
+                model: model,
+                system: "",
+                messages: [.user("17 × 23 等于多少？只回答数字。")],
+                outputLimit: 1200,
+                thinking: level,
+                thinkingBodyFields: bodyFields
+            )
+            do {
+                let collected = try await Self.collectProbeStream(provider.stream(req))
+                if collected.text.isEmpty && collected.reasoningChars == 0 {
+                    return (0, 0, false, true)
+                }
+                return (collected.reasoningChars, collected.text.count, false, false)
+            } catch let failure as ProviderError where failure.status == 400 || failure.status == 422 {
+                return (0, 0, true, false)
+            } catch {
+                return (0, 0, false, true)
+            }
+        }
+
+        // Step 1: Confirm baseline reasoning output exists on a thinking call.
+        let primaryStyle: ThinkingStyle? = endpoint.kind.supportsThinkingStyleSelection ? endpoint.thinkingStyle : nil
+        var control = await runCheck(level: .high, wireStyle: primaryStyle)
+        if control.refused || control.failed || control.chars == 0 {
+            let fallbackControl = await runCheck(level: .auto, wireStyle: primaryStyle)
+            if fallbackControl.chars > control.chars || (control.failed && !fallbackControl.failed) {
+                control = fallbackControl
+            }
+        }
+        if control.failed && control.textChars == 0 && control.chars == 0 {
+            return (false, "检测失败：接口暂时连不上或返回空内容。")
+        }
+        guard control.chars > 0 else {
+            return (false, "实测未收到思考内容，暂无法判断是否支持关闭思考。")
+        }
+
+        // Step 2: Test disable protocols in priority order.
+        let candidates: [ThinkingStyle?] = endpoint.kind.isOpenAIFamily
+            ? Self.candidateDisableStyles(for: endpoint, model: model).map { Optional($0) }
+            : [nil]
+        var matchedStyle: ThinkingStyle? = nil
+        var verified = false
+        var minResidualReasoning: Int? = nil
+        var allRefused = true
+
+        for candidate in candidates {
+            let offResult = await runCheck(level: .off, wireStyle: candidate)
+            if !offResult.refused { allRefused = false }
+            if !offResult.refused && !offResult.failed && offResult.textChars > 0 {
+                if offResult.chars == 0 {
+                    matchedStyle = candidate
+                    verified = true
+                    break
+                } else {
+                    minResidualReasoning = min(minResidualReasoning ?? offResult.chars, offResult.chars)
+                }
+            }
+        }
+
+        guard verified else {
+            if let residual = minResidualReasoning {
+                return (false, "已实测：发送关闭参数后仍输出思考（约 \(residual) 字），该端点暂不支持关闭。")
+            }
+            if allRefused {
+                return (false, "已实测：该端点拒绝了关闭思考参数，暂不支持「关闭」档。")
+            }
+            return (false, "未验证成功：未能确认该端点支持关闭思考。")
+        }
+
+        let existingContract = thinkingContract(for: endpoint, model: model)
+        var efforts = existingContract.offeredSelections.compactMap(\.effortName)
+        if efforts.isEmpty {
+            if let matchedStyle {
+                efforts = matchedStyle.levels(thinks: true)
+                    .filter { $0 != .auto && $0 != .off }
+                    .compactMap { ThinkingSelection.fromLegacy($0).effortName }
+            } else {
+                efforts = ["low", "medium", "high", "max"]
+            }
+        }
+        let rule = ManualThinkingRule(
+            contract: contractKey,
+            canDisable: true,
+            supportedEfforts: efforts,
+            wireStyle: endpoint.kind.supportsThinkingStyleSelection ? matchedStyle : nil
+        )
+        setManualThinkingRule(rule, for: model, in: endpoint.id)
+        let protoNote = matchedStyle.map { "（\($0.title)）" } ?? ""
+        return (true, "实测通过\(protoNote)，已解锁「关闭」档并永久记住。")
+    }
+
     /// Probes thinking using the same wire-field compilation path as real chat turns.
-    /// Requires non-empty visible text to count a level as accepted and never returns `.off` as auto-confirmed.
-    func probeThinking(_ endpoint: Endpoint, model: String) async -> (thinks: Bool?, note: String, levels: [Thinking]?) {
+    /// Verifies differential off behavior (control reasoning > 0 and off reasoning == 0 with visible text)
+    /// across candidate disable wire styles so relays that genuinely support disabling thinking unlock 「关闭」.
+    func probeThinking(_ endpoint: Endpoint, model: String) async -> (thinks: Bool?, note: String, levels: [Thinking]?, canDisable: Bool, matchedWireStyle: ThinkingStyle?) {
         guard endpoint.isActiveProtocol, let key = await readAPIKey(for: endpoint), !key.isEmpty else {
-            return (nil, "没试思考：没有密钥或协议未启用。", nil)
+            return (nil, "没试思考：没有密钥或协议未启用。", nil, false, nil)
         }
         let provider = endpoint.provider(key: key)
         let style: ThinkingStyle? = endpoint.kind.supportsThinkingStyleSelection ? endpoint.thinkingStyle : nil
@@ -1731,7 +1930,7 @@ extension TeamModel {
             route: endpoint.kind.defaultRoutePath,
             modelID: model
         )
-        func thought(_ level: Thinking) async -> (chars: Int, textChars: Int, refused: Bool, failed: Bool) {
+        func thought(_ level: Thinking, wireStyle: ThinkingStyle?) async -> (chars: Int, textChars: Int, refused: Bool, failed: Bool) {
             let selection = ThinkingSelection.fromLegacy(level)
             var bodyFields: [String: ThinkingWireValue]? = nil
             if endpoint.kind.isOpenAIFamily, level != .auto {
@@ -1739,10 +1938,10 @@ extension TeamModel {
                     contract: contractKey,
                     canDisable: level == .off,
                     supportedEfforts: selection.effortName.map { [$0] } ?? [],
-                    wireStyle: style
+                    wireStyle: wireStyle
                 )
-                let probeContract = ThinkingRuleResolver.contract(for: contractKey, style: style, manualRule: probeRule)
-                let resolved = ThinkingRuleResolver.resolve(selection: selection, contract: probeContract, style: style)
+                let probeContract = ThinkingRuleResolver.contract(for: contractKey, style: wireStyle, manualRule: probeRule)
+                let resolved = ThinkingRuleResolver.resolve(selection: selection, contract: probeContract, style: wireStyle)
                 bodyFields = resolved.bodyFields
             }
             let request = ModelRequest(
@@ -1769,15 +1968,15 @@ extension TeamModel {
             ? endpoint.thinkingStyle.levels(thinks: true).filter { $0 != .auto }
             : [.off, .low, .medium, .high, .max]
         if styleCandidates.isEmpty {
-            let autoRun = await thought(.auto)
-            if autoRun.failed { return (nil, "思考观察未完成：连不上或返回空内容。", nil) }
-            if autoRun.chars > 0 { return (true, "观察到思考输出（仅作参考，未改写目录规则）。", nil) }
-            return (false, "未观察到思考输出（仅作参考，未改写目录规则）。", nil)
+            let autoRun = await thought(.auto, wireStyle: style)
+            if autoRun.failed { return (nil, "思考观察未完成：连不上或返回空内容。", nil, false, nil) }
+            if autoRun.chars > 0 { return (true, "观察到思考输出（仅作参考，未改写目录规则）。", nil, false, nil) }
+            return (false, "未观察到思考输出（仅作参考，未改写目录规则）。", nil, false, nil)
         }
         let tried = styleCandidates
         var results: [Thinking: (chars: Int, textChars: Int, refused: Bool, failed: Bool)] = [:]
-        for level in tried { results[level] = await thought(level) }
-        if results.values.allSatisfy({ $0.failed }) { return (nil, "思考观察未完成：连不上或返回空内容。", nil) }
+        for level in tried { results[level] = await thought(level, wireStyle: style) }
+        if results.values.allSatisfy({ $0.failed }) { return (nil, "思考观察未完成：连不上或返回空内容。", nil, false, nil) }
         let taken = tried.filter {
             guard let r = results[$0] else { return false }
             return !r.refused && !r.failed && r.textChars > 0
@@ -1788,22 +1987,43 @@ extension TeamModel {
             return !r.refused && !r.failed && r.chars > 0
         }
         let deep = taken.filter { $0 != .off }.map { results[$0]?.chars ?? 0 }.max() ?? 0
-        let off = results[.off].map { ($0.refused || $0.failed || $0.textChars == 0) ? -1 : $0.chars } ?? -1
+        var off = results[.off].map { ($0.refused || $0.failed || $0.textChars == 0) ? -1 : $0.chars } ?? -1
+        var matchedStyle: ThinkingStyle? = style
+        var offVerified = (off == 0 && deep > 0)
+
+        // If primary wire style didn't cleanly disable thinking on an OpenAI-family relay, try alternate disable formats.
+        if anyThought && deep > 0 && !offVerified && endpoint.kind.isOpenAIFamily {
+            for altStyle in Self.candidateDisableStyles(for: endpoint, model: model) where altStyle != style {
+                let altOff = await thought(.off, wireStyle: altStyle)
+                if !altOff.refused && !altOff.failed && altOff.textChars > 0 && altOff.chars == 0 {
+                    off = 0
+                    offVerified = true
+                    matchedStyle = altStyle
+                    break
+                }
+            }
+        }
+
         var words: [String] = []
         if !anyThought {
             words.append(refused.count == tried.count ? "本次观察未接受思考参数" : "本次观察未返回思考文本")
             words.append("（目录与手动规则保持不变）。")
-            return (false, words.joined(), nil)
+            return (false, words.joined(), nil, false, nil)
         }
         let observedEfforts = taken.filter { $0 != .off }
         if !taken.isEmpty {
             words.append("本次接口接受并正常回复：" + taken.map(\.title).joined(separator: "、") + "。")
         }
         if !refused.isEmpty { words.append("拒绝：" + refused.map(\.title).joined(separator: "、") + "。") }
-        if off == 0 { words.append("「不想」正常回复且返回 0 字思考。") }
-        else if off > 0 && deep > off * 2 { words.append("「不想」仍有少量思考（\(off) 字，深档 \(deep) 字）。") }
-        else if off > 0 { words.append("各档思考字数接近（约 \(deep) 字）。") }
-        return (true, "观察到思考。" + words.joined(), observedEfforts.isEmpty ? nil : observedEfforts)
+        if offVerified {
+            let protoTag = (matchedStyle != style ? matchedStyle.map { "（自动匹配 \($0.title)）" } : nil) ?? ""
+            words.append("「关闭」正常回复且返回 0 字思考\(protoTag)。")
+        } else if off > 0 && deep > off * 2 {
+            words.append("「关闭」仍有少量思考（\(off) 字，高档 \(deep) 字）。")
+        } else if off > 0 {
+            words.append("各档思考字数接近（约 \(deep) 字）。")
+        }
+        return (true, "观察到思考。" + words.joined(), observedEfforts.isEmpty ? nil : observedEfforts, offVerified, matchedStyle)
     }
 
     /// Shows the model a red square and asks its colour. `sees` is nil when the test itself failed.

@@ -1650,7 +1650,9 @@
   "thinking": {
     "default": "默认",
     "resetDefault": "恢复默认",
-    "composerButton": "调整沉吟深浅"
+    "composerButton": "调整沉吟深浅",
+    "probeDisable": "检测关闭思考",
+    "probingDisable": "正在实测关闭思考…"
   },
   "export": {
     "markdown": "导出 Markdown",

@@ -4,26 +4,26 @@ import Foundation
 public enum Thinking: String, Codable, CaseIterable, Sendable {
     case auto, off, low, medium, high, max
 
-    /// 默认 · 不想 · 浅想 · 想一想 · 深想 · 想到底
+    /// 默认 · 关闭 · 低 · 中 · 高 · 最高
     public var title: String {
         switch self {
         case .auto: return "默认"
-        case .off: return "不想"
-        case .low: return "浅想"
-        case .medium: return "想一想"
-        case .high: return "深想"
-        case .max: return "想到底"
+        case .off: return "关闭"
+        case .low: return "低"
+        case .medium: return "中"
+        case .high: return "高"
+        case .max: return "最高"
         }
     }
 
     public var line: String {
         switch self {
-        case .auto: return "模型自己定，不额外设置"
-        case .off: return "直接回答，最快最省"
-        case .low: return "稍微想想，快"
-        case .medium: return "一般的事够用"
-        case .high: return "难题、写代码、做计划"
-        case .max: return "能想多久想多久，慢，也更费钱"
+        case .auto: return "跟随模型默认设定，不额外干预"
+        case .off: return "关闭思考，直接回答，最快最省"
+        case .low: return "轻度思考，响应较快"
+        case .medium: return "均衡思考，日常够用"
+        case .high: return "深度思考，适合难题、代码与规划"
+        case .max: return "最大深度推理，慢且更耗额度"
         }
     }
 

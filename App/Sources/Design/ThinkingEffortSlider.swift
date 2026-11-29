@@ -75,8 +75,12 @@ struct ThinkingEffortSlider: View {
     let model: ThinkingSliderModel
     var modelLabel: String? = nil
     var compact: Bool = false
+    var canProbeDisable: Bool = false
+    var isProbing: Bool = false
+    var probeNote: String? = nil
     var onSelect: (ThinkingSelection) -> Void
     var onTapModel: (() -> Void)? = nil
+    var onProbeDisable: (() -> Void)? = nil
 
     @State private var dragIndex: Int?
     @State private var dragProgress: CGFloat?
@@ -126,6 +130,9 @@ struct ThinkingEffortSlider: View {
             }
             if model.isUnfulfilled {
                 unfulfilledNotice
+            }
+            if canProbeDisable || isProbing || probeNote != nil {
+                probeFooterRow
             }
         }
         .accessibilityElement(children: .combine)
@@ -376,6 +383,44 @@ struct ThinkingEffortSlider: View {
                     .background(Ink.accentWash, in: Capsule(style: .continuous))
             }
             .buttonStyle(PressStyle(haptic: false))
+        }
+    }
+
+    @ViewBuilder
+    private var probeFooterRow: some View {
+        VStack(alignment: .leading, spacing: Ink.Space.xs) {
+            if canProbeDisable, let onProbeDisable {
+                Button {
+                    Haptics.tick(0.45)
+                    onProbeDisable()
+                } label: {
+                    HStack(spacing: Ink.Space.xs) {
+                        if isProbing {
+                            ProgressView()
+                                .controlSize(.mini)
+                                .tint(Ink.accent)
+                        } else {
+                            Image(systemName: "wand.and.stars")
+                                .font(.system(size: Ink.Size.micro, weight: .semibold))
+                        }
+                        Text(isProbing ? L.t("thinking.probingDisable") : L.t("thinking.probeDisable"))
+                            .font(.system(size: Ink.Size.micro, weight: .medium))
+                            .lineLimit(1)
+                    }
+                    .foregroundStyle(Ink.accent)
+                    .padding(.horizontal, Ink.Space.m)
+                    .padding(.vertical, Ink.Space.xs)
+                    .background(Ink.accentWash, in: Capsule(style: .continuous))
+                }
+                .buttonStyle(PressStyle(haptic: false))
+                .disabled(isProbing)
+            }
+            if let probeNote, !probeNote.isEmpty {
+                Text(probeNote)
+                    .font(.system(size: Ink.Size.micro))
+                    .foregroundStyle(Ink.inkSoft)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
         }
     }
 

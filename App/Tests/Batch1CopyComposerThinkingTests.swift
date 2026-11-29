@@ -94,4 +94,31 @@ final class Batch1CopyComposerThinkingTests: XCTestCase {
         XCTAssertEqual(ThinkingSliderModel.stopIndex(forNormalizedX: 0.67, count: 4), 2)
         XCTAssertEqual(ThinkingSliderModel.stopIndex(forNormalizedX: 1.0, count: 4), 3)
     }
+
+    func testMainstreamThinkingTitlesAndDisableProbeStyleOrdering() {
+        XCTAssertEqual(ThinkingSelection.inheritDefault.title, "默认")
+        XCTAssertEqual(ThinkingSelection.explicitOff.title, "关闭")
+        XCTAssertEqual(ThinkingSelection.effort("minimal").title, "极低")
+        XCTAssertEqual(ThinkingSelection.effort("low").title, "低")
+        XCTAssertEqual(ThinkingSelection.effort("medium").title, "中")
+        XCTAssertEqual(ThinkingSelection.effort("high").title, "高")
+        XCTAssertEqual(ThinkingSelection.effort("xhigh").title, "极高")
+        XCTAssertEqual(ThinkingSelection.effort("max").title, "最高")
+
+        let relay = Endpoint(id: "relay", name: "Relay", kind: .openai, baseURL: "https://relay.example.com/v1", models: ["deepseek-v4.1-flash"])
+        let dsStyles = TeamModel.candidateDisableStyles(for: relay, model: "deepseek-v4.1-flash")
+        XCTAssertEqual(dsStyles.first, .effort)
+        XCTAssertTrue(dsStyles.contains(.deepseek))
+        XCTAssertTrue(dsStyles.contains(.qwen))
+
+        let qwenStyles = TeamModel.candidateDisableStyles(for: relay, model: "qwen3-235b")
+        XCTAssertTrue(qwenStyles.contains(.qwen))
+        XCTAssertTrue(qwenStyles.contains(.effort))
+
+        // DeepSeek official V3.2 and Anthropic-compat endpoints support explicitOff out of the box
+        let dsKey = EndpointContractKey(origin: "https://api.deepseek.com", protocolKind: "anthropic", route: "/v1/messages", modelID: "deepseek-v3.2")
+        let dsContract = ThinkingRuleResolver.contract(for: dsKey, style: nil)
+        XCTAssertTrue(dsContract.canExplicitlyDisable)
+        XCTAssertTrue(dsContract.offeredSelections.contains(.explicitOff))
+    }
 }

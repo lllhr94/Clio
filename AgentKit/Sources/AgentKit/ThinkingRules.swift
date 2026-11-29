@@ -172,11 +172,11 @@ public enum ThinkingSelection: Equatable, Hashable, Sendable {
         case .explicitOn: return "开启"
         case .effort(let value, _):
             switch value.lowercased() {
-            case "minimal": return "极浅"
+            case "minimal": return "极低"
             case "low": return Thinking.low.title
             case "medium": return Thinking.medium.title
             case "high": return Thinking.high.title
-            case "xhigh": return "极深"
+            case "xhigh": return "极高"
             case "max": return Thinking.max.title
             default: return value
             }
@@ -192,11 +192,11 @@ public enum ThinkingSelection: Equatable, Hashable, Sendable {
         case .explicitOn: return "开启思考，由模型自定深度"
         case .effort(let value, _):
             switch value.lowercased() {
-            case "minimal": return "极少思考，更快"
+            case "minimal": return "极少思考，响应最快"
             case "low": return Thinking.low.line
             case "medium": return Thinking.medium.line
             case "high": return Thinking.high.line
-            case "xhigh": return "深度推理，适合高难任务"
+            case "xhigh": return "超高强度推理，适合高难任务"
             case "max": return Thinking.max.line
             default: return "思考强度：\(value)"
             }
@@ -1303,8 +1303,8 @@ public enum ThinkingRuleResolver {
 
         // 2. Confirmed official origins.
         if let officialKey {
-            // 2a. DeepSeek Official Chat Contract (`deepseek-flash`, `deepseek-v4-pro`, retired `deepseek-reasoner` compat).
-            if officialKey == "deepseek" && (key.protocolKind == "openai" || key.protocolKind == "openai_responses") {
+            // 2a. DeepSeek Official Chat Contract (`deepseek-flash`, `deepseek-v4-pro`, `deepseek-v3.2`, `deepseek-reasoner`, OpenAI & Anthropic compat).
+            if officialKey == "deepseek" && (key.protocolKind == "openai" || key.protocolKind == "openai_responses" || key.protocolKind == "anthropic") {
                 let isKnownDeepSeekThinkingModel = (match.entry?.thinks == true)
                     || bareModel == "deepseek-flash"
                     || bareModel == "deepseek-v4-flash"
@@ -1313,6 +1313,9 @@ public enum ThinkingRuleResolver {
                     || bareModel == "deepseek-v4-pro"
                     || bareModel == "deepseek-v4.1-pro"
                     || bareModel.hasPrefix("deepseek-v4")
+                    || bareModel.hasPrefix("deepseek-v3.1")
+                    || bareModel.hasPrefix("deepseek-v3.2")
+                    || bareModel == "deepseek-r1"
                     || bareModel == "deepseek-chat"
                     || bareModel == "deepseek-reasoner"
                 if isKnownDeepSeekThinkingModel {
@@ -1601,8 +1604,8 @@ public enum ThinkingRuleResolver {
             // Pre-flight zero-request gate: NEVER smuggle `explicitOff` by omitting fields!
             guard contract.isKnownContract && contract.canExplicitlyDisable else {
                 let reason = contract.isKnownContract
-                    ? "当前模型不支持关闭思考，无法按「不想」发送；已保留你的设定，未发起请求。"
-                    : "当前中转站或自定义端点缺少经确认的关闭思考契约，无法保证「不想」生效；已保留你的设定，未发起请求。"
+                    ? "当前模型不支持关闭思考，无法按「关闭」发送；已保留你的设定，未发起请求。"
+                    : "当前中转站或自定义端点缺少经确认的关闭思考契约，无法保证「关闭」生效；可点思考拉条里的「检测关闭思考」自动实测解锁，本次未发起请求。"
                 return Resolution(
                     contract: contract,
                     requested: selection,

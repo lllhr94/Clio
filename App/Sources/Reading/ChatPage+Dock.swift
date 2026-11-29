@@ -881,11 +881,32 @@ struct ChatComposerBarView: View {
     var onStartMultiSelect: () -> Void = {}
 
     @State private var thinkingPopoverOpen = false
+    @State private var probingThinkingDisable = false
+    @State private var thinkingProbeNote: String? = nil
 
     private var thinkingSliderModel: ThinkingSliderModel {
         let offered = ChatPage.offeredThinkingSelections(in: chat, team: team, fallback: bot)
         let saved = team.options(chat.key).effectiveThinkingSelection
         return ThinkingSliderModel(offeredSelections: offered, savedSelection: saved)
+    }
+
+    private var canProbeThinkingDisable: Bool {
+        team.canProbeThinkingDisable(in: chat.key, roomId: chat.roomId, fallback: bot)
+    }
+
+    private func runThinkingDisableProbe() {
+        guard !probingThinkingDisable else { return }
+        probingThinkingDisable = true
+        thinkingProbeNote = nil
+        let chatKey = chat.key
+        let roomId = chat.roomId
+        let fallbackBot = bot
+        Task {
+            let outcome = await team.probeDisableThinking(in: chatKey, roomId: roomId, fallback: fallbackBot)
+            probingThinkingDisable = false
+            thinkingProbeNote = outcome.note
+            if outcome.unlocked { Haptics.grab() }
+        }
     }
 
     private var activeModelLabel: String {
@@ -921,9 +942,13 @@ struct ChatComposerBarView: View {
                 ChatComposerThinkingPopoverCard(
                     model: thinkingSliderModel,
                     modelLabel: activeModelLabel,
+                    canProbeDisable: canProbeThinkingDisable,
+                    isProbing: probingThinkingDisable,
+                    probeNote: thinkingProbeNote,
                     onSelect: { next in
                         team.setThinkingSelection(next, in: chat.key)
                     },
+                    onProbeDisable: runThinkingDisableProbe,
                     onDismiss: {
                         withAnimation(Ink.Motion.quick) { thinkingPopoverOpen = false }
                     }
@@ -973,6 +998,10 @@ struct ChatComposerBarView: View {
         .padding(.bottom, 8 * UIScale.factor)
         .onChange(of: chat.key) { _, _ in
             thinkingPopoverOpen = false
+            thinkingProbeNote = nil
+        }
+        .onChange(of: activeModelLabel) { _, _ in
+            thinkingProbeNote = nil
         }
     }
 }
@@ -980,7 +1009,11 @@ struct ChatComposerBarView: View {
 private struct ChatComposerThinkingPopoverCard: View {
     let model: ThinkingSliderModel
     let modelLabel: String
+    var canProbeDisable: Bool = false
+    var isProbing: Bool = false
+    var probeNote: String? = nil
     let onSelect: (ThinkingSelection) -> Void
+    var onProbeDisable: (() -> Void)? = nil
     let onDismiss: () -> Void
 
     var body: some View {
@@ -989,7 +1022,11 @@ private struct ChatComposerThinkingPopoverCard: View {
                 model: model,
                 modelLabel: modelLabel,
                 compact: false,
-                onSelect: onSelect
+                canProbeDisable: canProbeDisable,
+                isProbing: isProbing,
+                probeNote: probeNote,
+                onSelect: onSelect,
+                onProbeDisable: onProbeDisable
             )
         }
         .frame(maxWidth: .infinity, alignment: .leading)
