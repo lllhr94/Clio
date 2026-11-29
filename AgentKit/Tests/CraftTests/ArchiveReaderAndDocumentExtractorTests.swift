@@ -44,18 +44,20 @@ final class ArchiveReaderAndDocumentExtractorTests: XCTestCase {
         defer { deflateEnd(&stream) }
         var out = Data()
         var buf = [UInt8](repeating: 0, count: 16384)
+        let bufSize = buf.count
         raw.withUnsafeBytes { rawBuf in
             stream.next_in = UnsafeMutablePointer<Bytef>(mutating: rawBuf.bindMemory(to: Bytef.self).baseAddress!)
             stream.avail_in = uInt(raw.count)
             var status: Int32 = Z_OK
             repeat {
+                var written = 0
                 buf.withUnsafeMutableBytes { outBuf in
                     stream.next_out = outBuf.bindMemory(to: Bytef.self).baseAddress!
-                    stream.avail_out = uInt(buf.count)
+                    stream.avail_out = uInt(bufSize)
                     status = deflate(&stream, Z_FINISH)
-                    let written = buf.count - Int(stream.avail_out)
-                    if written > 0 { out.append(contentsOf: buf[0..<written]) }
+                    written = bufSize - Int(stream.avail_out)
                 }
+                if written > 0 { out.append(contentsOf: buf[0..<written]) }
             } while status == Z_OK
         }
         return out
