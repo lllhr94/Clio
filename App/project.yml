@@ -52,6 +52,7 @@ targets:
         excludes: ["*.md"]
     dependencies:
       - target: ClioWidget
+      - target: ClioShare
       - package: AgentKit
         product: AgentKit
       - package: AgentKit
@@ -170,12 +171,42 @@ targets:
         TARGETED_DEVICE_FAMILY: "1"
         CODE_SIGNING_ALLOWED: "NO"
         SKIP_INSTALL: "YES"
+  ClioShare:
+    type: app-extension
+    platform: iOS
+    sources:
+      - ShareExtension
+      - Shared
+    info:
+      path: ClioShare-Info.plist
+      properties:
+        CFBundleDisplayName: Clio
+        CFBundleShortVersionString: "0.38"
+        CFBundleVersion: "38"
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.share-services
+          NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).ShareViewController
+          NSExtensionAttributes:
+            NSExtensionActivationRule:
+              NSExtensionActivationSupportsText: true
+              NSExtensionActivationSupportsWebURLWithMaxCount: 1
+              NSExtensionActivationSupportsWebPageWithMaxCount: 1
+              NSExtensionActivationSupportsFileWithMaxCount: 5
+              NSExtensionActivationSupportsImageWithMaxCount: 9
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: io.github.lllhr94.clio.share
+        SWIFT_VERSION: "5.0"
+        TARGETED_DEVICE_FAMILY: "1"
+        CODE_SIGNING_ALLOWED: "NO"
+        SKIP_INSTALL: "YES"
 schemes:
   Clio:
     build:
       targets:
         Clio: all
         ClioWidget: all
+        ClioShare: all
         ClioAppTests: [test]
     test:
       targets:

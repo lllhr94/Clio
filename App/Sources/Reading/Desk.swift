@@ -151,8 +151,10 @@ struct ClioRoot: View {
             let target = url.lastPathComponent
             ShortcutDoor.pendingChat = target
             NotificationCenter.default.post(name: .clioOpenChat, object: target)
-        case "ask", "share":
+        case "ask":
             ShortcutDoor.knock(.ask(ShortcutText.fromURL(url)))
+        case "share":
+            handleShareHandoff(url)
         case "dictate":
             ShortcutDoor.knock(.dictate)
         case "new":
@@ -165,6 +167,44 @@ struct ClioRoot: View {
             NotificationCenter.default.post(name: .clioSettingsRoute, object: nil)
         default:
             break
+        }
+    }
+
+    /// Consumes a handoff from `ClioShare` (shared Keychain draft, optional App Group inbox files, or URL query fallback).
+    private func handleShareHandoff(_ url: URL) {
+        if let inbox = Shelf.appGroupSharedInboxURL(),
+           let items = try? FileManager.default.contentsOfDirectory(at: inbox, includingPropertiesForKeys: nil),
+           !items.isEmpty {
+            let leases = items.map { ($0, InboxImport.ScopedLease($0)) }
+            Task.detached(priority: .userInitiated) {
+                var imported: [String] = []
+                var failed: [String] = []
+                for (itemURL, lease) in leases {
+                    do {
+                        let rel = try InboxImport.copyOne(lease)
+                        imported.append(rel)
+                    } catch {
+                        failed.append("没拿到「\(itemURL.lastPathComponent)」：\(error.localizedDescription)")
+                    }
+                    try? FileManager.default.removeItem(at: itemURL)
+                }
+                if !imported.isEmpty || !failed.isEmpty {
+                    await MainActor.run {
+                        ShortcutDoor.knock(.importedFiles(paths: imported, failed: failed))
+                    }
+                }
+            }
+        }
+        if let payload = Shelf.takeSharedDraft() {
+            let formatted = payload.formattedDraft
+            if !formatted.isEmpty {
+                ShortcutDoor.knock(.ask(formatted))
+                return
+            }
+        }
+        let fallback = ShortcutText.fromURL(url)
+        if !fallback.isEmpty {
+            ShortcutDoor.knock(.ask(fallback))
         }
     }
 }
