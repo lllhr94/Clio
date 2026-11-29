@@ -262,6 +262,8 @@ enum Pref {
     static var notifyDone: Bool { bool("notify.done", true) }
     /// Under a reply, a folded line with what the model thought on the way.
     static var showThinking: Bool { bool("look.thinking", true) }
+    /// Render inline charts, diagrams, SVG, Mermaid, and interactive visual cards right inside replies.
+    static var inlineVisuals: Bool { bool("look.inlineVisuals", true) }
     /// Scroll-driven collapsing of chat header and composer while browsing history (default off).
     static var immersiveChrome: Bool { bool("look.immersiveChrome", false) }
     /// The frame-rate meter in the corner, for checking smoothness.

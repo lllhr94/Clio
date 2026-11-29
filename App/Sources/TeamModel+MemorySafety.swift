@@ -290,7 +290,9 @@ extension TeamModel {
             skillsBlock: SkillShelf.promptBlock,
             memories: liveMemoryFacts(),
             memoryEnabled: memory && Grant.memory.policy != .off,
-            staticRules: MemorySafety.defaultStaticRules,
+            staticRules: Pref.inlineVisuals
+                ? (MemorySafety.defaultStaticRules + "\n" + MemorySafety.inlineVisualRules)
+                : MemorySafety.defaultStaticRules,
             timestampLine: timestampLine,
             diaryLine: diary,
             summaryBlock: summary,

@@ -1268,9 +1268,14 @@ private struct BlockView: View {
                 }
                 .environment(\.noteInk, noteInk ?? Ink.inkSoft)
             }
-        case .code(let language, let text, _):
-            let models = codeModels
-            CodeBlock(language: language, text: text, style: style, live: live, preparsedFolded: models.folded, preparsedFull: models.full)
+        case .code(let language, let text, let closed):
+            if Pref.inlineVisuals,
+               let visual = InlineVisualDetector.classify(language: language, text: text, closed: closed) {
+                InlineVisualCardView(payload: visual)
+            } else {
+                let models = codeModels
+                CodeBlock(language: language, text: text, style: style, live: live, preparsedFolded: models.folded, preparsedFull: models.full)
+            }
         case .table(let table):
             TableBlock(table: table, style: style, preparsed: tableModel)
         case .math(let text):
@@ -1817,10 +1822,12 @@ private struct TableBlock: View {
 
     private func cellText(_ styled: AttributedString, head: Bool, column: Int) -> some View {
         let align = column < table.aligns.count ? table.aligns[column] : .leading
-        // Cells in the reading face, like the words around the table; the body in full ink, as text to read.
+        let semanticTone = head ? nil : TableSemanticHighlighter.tone(for: String(styled.characters))
+        let color = semanticTone.map { VisualTonePalette.semanticTableColor(for: $0) } ?? Ink.ink
+        // Cells in the reading face, like the words around the table; semantic labels stand out clearly.
         return Text(styled)
-            .font(style.bodyFont(Double(style.tableCellSize), bold: head))
-            .foregroundStyle(Ink.ink)
+            .font(style.bodyFont(Double(style.tableCellSize), bold: head || semanticTone != nil))
+            .foregroundStyle(color)
             .multilineTextAlignment(align == .center ? .center : (align == .trailing ? .trailing : .leading))
             .lineSpacing(style.tableCellSize * 0.25)
             .fixedSize(horizontal: false, vertical: true)

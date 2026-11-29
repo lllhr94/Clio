@@ -516,7 +516,7 @@ final class ChatTableBlockView: UIView, UIContextMenuInteractionDelegate {
     private func setup() {
         clipsToBounds = true
         layer.cornerCurve = .continuous
-        layer.borderWidth = 0.5
+        layer.borderWidth = 0
 
         scrollView.showsHorizontalScrollIndicator = false
         scrollView.showsVerticalScrollIndicator = false
@@ -1098,11 +1098,18 @@ enum ChatMediaLayoutCache: Sendable {
         let paths: [String]
     }
 
+    private struct VisualHeightKey: Hashable, Sendable {
+        let widthKey: Int
+        let styleKey: String
+        let payloadHash: Int
+    }
+
     private static let localPictureAspects = BoundedLRUCache<String, CGFloat>(countLimit: 256)
     private static let remotePictureAspects = BoundedLRUCache<String, CGFloat>(countLimit: 256)
     private static let localPictureHeights = BoundedLRUCache<PictureHeightKey, CGFloat>(countLimit: 512)
     private static let remotePictureHeights = BoundedLRUCache<PictureHeightKey, CGFloat>(countLimit: 512)
     private static let fileCardHeights = BoundedLRUCache<FileCardsHeightKey, CGFloat>(countLimit: 256)
+    private static let visualBlockHeights = BoundedLRUCache<VisualHeightKey, CGFloat>(countLimit: 256)
 
     nonisolated(unsafe) private static let mountObserver: NSObjectProtocol = NotificationCenter.default.addObserver(
         forName: MountedFolders.changed,
@@ -1189,6 +1196,110 @@ enum ChatMediaLayoutCache: Sendable {
         let widthKey = Int((maxWidth * 2).rounded())
         let key = FileCardsHeightKey(widthKey: widthKey, styleKey: style.layoutStyleKey, paths: links.map(\.path))
         fileCardHeights.set(ceil(height), for: key)
+    }
+
+    nonisolated static func visualHeight(payload: InlineVisualPayload, maxWidth: CGFloat, style: ChatListStyle) -> CGFloat? {
+        let widthKey = Int((maxWidth * 2).rounded())
+        let key = VisualHeightKey(widthKey: widthKey, styleKey: style.layoutStyleKey, payloadHash: payload.hashValue)
+        return visualBlockHeights.get(key)
+    }
+
+    nonisolated static func storeVisualHeight(_ height: CGFloat, payload: InlineVisualPayload, maxWidth: CGFloat, style: ChatListStyle) {
+        guard height.isFinite, height > 20 else { return }
+        let widthKey = Int((maxWidth * 2).rounded())
+        let key = VisualHeightKey(widthKey: widthKey, styleKey: style.layoutStyleKey, payloadHash: payload.hashValue)
+        visualBlockHeights.set(ceil(height), for: key)
+    }
+}
+
+/// Thin UIKit host wrapping the shared SwiftUI `InlineVisualCardView` inside `ChatAssistantCell`.
+/// Reports exact rendered height back to `ChatListViewController` while never embedding live `WKWebView`s in scroll cells.
+@MainActor
+final class ChatVisualBlockView: UIView {
+    private var hostingController: UIHostingController<InlineVisualCardView>?
+    private var currentPayload: InlineVisualPayload?
+    private var currentWidth: CGFloat = 0
+    private var currentStyleKey: String = ""
+    private var lastReportedHeight: CGFloat = 0
+    private var onHeightChanged: ((CGFloat) -> Void)?
+
+    nonisolated static func estimatedHeight(for payload: InlineVisualPayload) -> CGFloat {
+        switch payload {
+        case .streaming:
+            return 176
+        case .canvas:
+            return 240
+        case .native(let spec, _):
+            switch spec.normalizedType {
+            case "kpi":
+                let count = spec.items?.count ?? 2
+                return count <= 2 ? 148 : 244
+            case "ranking", "rating", "dots":
+                return max(140, CGFloat((spec.ranking?.count ?? 4) * 34 + 72))
+            case "matrix", "heatmap":
+                return max(170, CGFloat((spec.rows?.count ?? 4) * 44 + 88))
+            case "timeline", "roadmap":
+                return max(160, CGFloat((spec.events?.count ?? 3) * 64 + 68))
+            default:
+                return 268
+            }
+        }
+    }
+
+    func configure(
+        payload: InlineVisualPayload,
+        containerWidth: CGFloat,
+        style: ChatListStyle,
+        expectedHeight: CGFloat,
+        onHeightChanged: @escaping (CGFloat) -> Void
+    ) {
+        self.onHeightChanged = onHeightChanged
+        let widthRounded = containerWidth.rounded()
+        let sig = "\(style.styleKey)|\(Int(widthRounded))"
+        if currentPayload == payload && currentStyleKey == sig {
+            return
+        }
+        currentPayload = payload
+        currentWidth = max(200, widthRounded)
+        currentStyleKey = sig
+        lastReportedHeight = expectedHeight
+
+        let rootView = InlineVisualCardView(
+            payload: payload,
+            containerWidth: currentWidth,
+            onMeasuredHeight: { [weak self] measured in
+                guard let self, let activePayload = self.currentPayload else { return }
+                let rounded = ceil(measured)
+                ChatMediaLayoutCache.storeVisualHeight(rounded, payload: activePayload, maxWidth: self.currentWidth, style: style)
+                if abs(rounded - self.lastReportedHeight) > 1.5 {
+                    self.lastReportedHeight = rounded
+                    self.onHeightChanged?(rounded)
+                }
+            }
+        )
+
+        if let host = hostingController {
+            host.rootView = rootView
+        } else {
+            let host = UIHostingController(rootView: rootView)
+            host.view.backgroundColor = .clear
+            host.safeAreaRegions = []
+            addSubview(host.view)
+            hostingController = host
+        }
+        setNeedsLayout()
+    }
+
+    func resetForReuse() {
+        currentPayload = nil
+        currentStyleKey = ""
+        lastReportedHeight = 0
+        onHeightChanged = nil
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        hostingController?.view.frame = bounds
     }
 }
 

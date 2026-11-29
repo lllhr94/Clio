@@ -26,6 +26,9 @@ struct ChatResolvedColors: Equatable, @unchecked Sendable {
     let quoteBackground: UIColor
     let quoteBorder: UIColor
     let quoteStripe: UIColor
+    let semanticPositive: UIColor
+    let semanticNegative: UIColor
+    let semanticWarn: UIColor
 
     @MainActor
     static func resolve(traits: UITraitCollection) -> ChatResolvedColors {
@@ -56,7 +59,10 @@ struct ChatResolvedColors: Equatable, @unchecked Sendable {
             ruleFill: rule.withAlphaComponent(0.85),
             quoteBackground: surfaceSubtle.withAlphaComponent(0.35),
             quoteBorder: .clear,
-            quoteStripe: accent.withAlphaComponent(0.55)
+            quoteStripe: accent.withAlphaComponent(0.55),
+            semanticPositive: pick(Ink.stop),
+            semanticNegative: pick(Ink.ok),
+            semanticWarn: pick(Ink.warn)
         )
     }
 }

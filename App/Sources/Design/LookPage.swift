@@ -592,6 +592,7 @@ struct ChatDisplayPage: View {
     @AppStorage("look.stats") private var stats = true
     @AppStorage("look.traceOpen") private var traceOpen = false
     @AppStorage("look.thinking") private var showThinking = true
+    @AppStorage("look.inlineVisuals") private var inlineVisuals = true
     @AppStorage("pulse.on") private var pulseOn = true
     @AppStorage("chat.faces") private var faces = false
     @AppStorage("chat.confirmStop") private var confirmStop = true
@@ -667,6 +668,7 @@ struct ChatDisplayPage: View {
                 Toggle(L.t("settings.chatFaces"), isOn: $faces)
                 Toggle(L.t("settings.confirmStop"), isOn: $confirmStop)
                 Toggle(L.t("settings.keepThinking"), isOn: $showThinking)
+                Toggle(L.t("settings.inlineVisuals"), isOn: $inlineVisuals)
                 Toggle(L.t("settings.expandSteps"), isOn: $traceOpen)
                 Toggle(L.t("settings.preReplyThought"), isOn: $pulseOn)
                 Toggle(L.t("settings.fadeReply"), isOn: $fade)
@@ -724,6 +726,7 @@ struct ChatDisplayPage: View {
         stats = true
         traceOpen = false
         showThinking = true
+        inlineVisuals = true
         pulseOn = true
         faces = false
         confirmStop = true

@@ -106,6 +106,7 @@ struct ChatTableSlice: Equatable, @unchecked Sendable {
 enum ChatProseSlice: @unchecked Sendable {
     case richText(ChatRenderedProse)
     case code(ChatCodeSlice, sliceIndex: Int)
+    case visual(InlineVisualPayload, sliceIndex: Int)
     case table(ChatTableSlice, sliceIndex: Int)
     case math(String, isLive: Bool, sliceIndex: Int)
     case fileCards([PreparsedFileLink], sliceIndex: Int)
@@ -534,6 +535,13 @@ final class ChatProseBuilder: @unchecked Sendable {
             case .block(let block, let sealedIndex, let isMessageTop):
                 switch block {
                 case .code(let lang, let codeText, let closed):
+                    let visualsEnabled = (UserDefaults.standard.object(forKey: "look.inlineVisuals") as? Bool) ?? true
+                    if visualsEnabled,
+                       let visualPayload = InlineVisualDetector.classify(language: lang, text: codeText, closed: closed) {
+                        slices.append(.visual(visualPayload, sliceIndex: sliceIdx))
+                        sliceIdx += 1
+                        continue
+                    }
                     let liveCode = isStreaming && isLastSegment && !closed
                     let slice: ChatCodeSlice
                     var cachedSealed: ChatCodeSlice?
@@ -994,13 +1002,24 @@ final class ChatProseBuilder: @unchecked Sendable {
         let tableFonts = style.fonts.table
         let monoFont = tableFonts.inlineCode
         let tableStroke = style.metrics.opticalProfile.tableBoldStroke
+        let plainCellString = String(source.characters)
+        let semanticTone = isHeader ? nil : TableSemanticHighlighter.tone(for: plainCellString)
+        let semanticUIColor: UIColor? = semanticTone.map { tone in
+            switch tone {
+            case .positive: return style.colors.semanticPositive
+            case .negative: return style.colors.semanticNegative
+            case .warn: return style.colors.semanticWarn
+            case .neutral: return style.colors.inkSoft
+            case .accent: return style.colors.accent
+            }
+        }
         var hasLink = false
         let out = NSMutableAttributedString()
         out.beginEditing()
         for run in source.runs {
             let chunk = String(source[run.range].characters)
             let intent = run.inlinePresentationIntent ?? []
-            let isBold = isHeader || intent.contains(.stronglyEmphasized)
+            let isBold = isHeader || intent.contains(.stronglyEmphasized) || semanticUIColor != nil
             let isItalic = intent.contains(.emphasized)
             let isCode = intent.contains(.code)
             let isStrike = intent.contains(.strikethrough)
@@ -1013,14 +1032,15 @@ final class ChatProseBuilder: @unchecked Sendable {
             } else {
                 font = isItalic ? tableFonts.italic : tableFonts.regular
             }
+            let resolvedForeground = semanticUIColor ?? ink
             var attrs: [NSAttributedString.Key: Any] = [
                 .font: font,
-                .foregroundColor: ink,
+                .foregroundColor: resolvedForeground,
                 .paragraphStyle: immutableParagraphStyle,
             ]
             if tableStroke != 0, isBold, !isCode {
                 attrs[.strokeWidth] = Double(tableStroke)
-                attrs[.strokeColor] = ink
+                attrs[.strokeColor] = resolvedForeground
             }
             if isCode {
                 attrs[.font] = monoFont
@@ -2513,6 +2533,13 @@ final class ChatLayoutCache: @unchecked Sendable {
                 let foldH = resolvedCode.folds ? style.codeFoldButtonHeight : 0
                 let total = ceil(style.codeHeaderHeight + bodyH + foldH)
                 return MeasuredSlice(slice: .code(resolvedCode, sliceIndex: sliceIndex), height: total, pictureHeights: [])
+
+            case .visual(let payload, let sliceIndex):
+                let key = "visual|\(ownerID)|\(sliceIndex)|\(widthKey)|\(style.styleKey)|\(payload.hashValue)"
+                let h = overrides[key]
+                    ?? ChatMediaLayoutCache.visualHeight(payload: payload, maxWidth: contentWidth, style: style)
+                    ?? ChatVisualBlockView.estimatedHeight(for: payload)
+                return MeasuredSlice(slice: slice, height: ceil(h), pictureHeights: [])
 
             case .table(let tableSlice, _):
                 let h = ChatTableBlockView.measureHeight(slice: tableSlice, maxWidth: contentWidth, style: style)

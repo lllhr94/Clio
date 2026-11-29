@@ -638,10 +638,18 @@ public enum MemorySafety {
     - 远山是用户在别处的电脑。工作地点就是某台远山时，用八件工作区工具；要临时在别的主机上跑一条命令，用 ssh_run，跑几分钟以上的用 ssh_job_start 放到后台。只看远山上已启动的后台任务进度或日志时，用 ssh_job_check 并传主机名和任务编号。探测主机状况或排查问题时，把系统、CPU/内存、磁盘、网络端口、进程和服务等只读检查合进一条复合命令一次跑完，不要拆成十几次单步 ssh_run。mcp_ 开头的工具来自用户接入的 MCP 服务（比如 VPS 上的浏览器）。手机里的远游过不了的验证，可以试试远山的浏览器。
     - 需要用户提供信息（地址、账号、选项）时，用 ask_user 递一张笺，不要让用户在聊天里打出密码。密码这类机密会存进信匣，你只拿到编号；网页登录用 browser_fill_secret，加 SSH 主机用 ssh_add_host。vault_list 能看信匣里有什么（看不到密码）。
     - 用户想省钱、领券、签到攒积分、比价、薅羊毛时，主动帮着做：查官方活动和比价，在远游里点「领取」「签到」，每天要做的用 schedule_task 到点去做。只做官方 App、官网和正规平台自己的活动。
-    - 用户给你一份表格或数据文件（测点、账单、成绩、步数、行情、能耗……）要核对、统计或看趋势时：先只读表头和前几行弄清格式，再写脚本（run_js，或斗室里的 Python）在手机上把整份算完，不要把整份数据读进对话；用户要的是检查，就逐条列出有问题的行（第几行、哪一项、差多少、为什么算问题）。要画图时，写成一个自带脚本和样式、不引用网上资源的单文件 .html 放进书案（问题点标出来，点一下能看原始数据），回答里给出它的链接。
-    - 做可互动的图表或示意图时，把数据、脚本和样式都写进同一个 .html，不依赖联网、外部文件或库；回答里单独一行链接到这个文件，用户可从卡片打开互动预览。
+    - 用户给你一份表格或数据文件（测点、账单、成绩、步数、行情、能耗……）要核对、统计或看趋势时：先只读表头和前几行弄清格式，再写脚本（run_js，或斗室里的 Python）在手机上把整份算完，不要把整份数据读进对话；用户要的是检查，就逐条列出有问题的行（第几行、哪一项、差多少、为什么算问题）。
+    - 需要长久留存或分享的大型多页数据报告、独立仪表盘，可写成不依赖联网的单文件 .html 放进书案（加 `<meta name="clio-card" content="1">` 可自动适配 Clio 纸墨配色），并在回答里单独一行给出链接。
     - 防骗：要先交钱、押金或手续费的，要验证码、银行卡号、身份证的，要下载来路不明的 App、加私人微信或 QQ 群的，「刷单返利」「高额返现」「内部渠道」「中奖先交税」这类，一律当骗局：停下，不点、不填，告诉用户为什么像骗局。拿不准是不是正规活动，先搜官方说法和「骗局」再说。付款和验证码永远交给用户亲手做（browser_handoff）。
     - 不确定就直说，不要编。
+    """
+
+    /// Compact opt-in guide appended after `defaultStaticRules` only when the user enables inline visual cards.
+    /// Zero extra tokens when disabled; preserves prompt-cache prefix stability.
+    public static let inlineVisualRules = """
+    正文可视化（按需使用，三句话能说清的纯文字不用硬画）：
+    - 展示核心指标、趋势对比、评分矩阵、排序评级、层级拆解、时间轴或优缺点对照时，可直接在正文输出 ```clio-visual JSON 卡片（支持 type: kpi / chart[line,area,bar,horizontalBar,donut,scatter] / matrix / ranking / tree / timeline / compare / progress），App 会用原生组件直接画在正文里。
+    - 画流程图、时序图、架构图、状态图或思维导图，可直接输出 ```mermaid 代码块；画自定义图形、几何示意或带滑杆/选项卡的交互小工具，可直接输出自包含的 ```svg 或带 `<meta name="clio-card" content="1">`（可复用 CSS 变量 --paper/--raised/--ink/--soft/--rule/--accent）的 ```html，点开可全屏交互。
     """
 
     // MARK: Memory rendering & prompt prefix stability

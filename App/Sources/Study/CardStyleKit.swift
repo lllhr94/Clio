@@ -1,7 +1,7 @@
 import Foundation
 
 enum CardStyleKit {
-    static let kitVersion = 1
+    static let kitVersion = 2
 
     struct Theme: Equatable, Hashable, Sendable {
         let scheme: String
@@ -10,16 +10,20 @@ enum CardStyleKit {
         let white: Bool
         var accent = "#526b63"
 
-        var signature: String { "\(scheme)|\(palette)|\(oled)|\(white)" }
+        var signature: String { "\(scheme)|\(palette)|\(oled)|\(white)|\(accent)" }
 
         var variables: String {
             let dark = scheme == "dark"
-            let paper = dark ? (oled ? "#000" : "#201e1b") : (white ? "#fff" : "#f6f2e9")
-            let raised = dark ? "#2a2723" : "#fffdf7"
+            let paper = dark ? (oled ? "#000000" : "#201e1b") : (white ? "#ffffff" : "#f6f2e9")
+            let raised = dark ? (oled ? "#141311" : "#2a2723") : "#fffdf7"
             let ink = dark ? "#f0e9db" : "#27231e"
             let soft = dark ? "#c1b8a9" : "#655d52"
-            let rule = dark ? "#51493e" : "#d8cfc0"
-            return ":root{color-scheme:\(dark ? "dark" : "light");--paper:\(paper);--raised:\(raised);--ink:\(ink);--soft:\(soft);--rule:\(rule);--accent:\(accent)}"
+            let rule = dark ? "#463f35" : "#ddd4c5"
+            let ok = dark ? "#6bb586" : "#3b7a57"
+            let warn = dark ? "#d8a454" : "#b87924"
+            let stop = dark ? "#e06d66" : "#c0483e"
+            let wash = dark ? "rgba(255,255,255,0.06)" : "rgba(82,107,99,0.09)"
+            return ":root{color-scheme:\(dark ? "dark" : "light");--paper:\(paper);--raised:\(raised);--ink:\(ink);--soft:\(soft);--rule:\(rule);--accent:\(accent);--ok:\(ok);--warn:\(warn);--stop:\(stop);--wash:\(wash)}"
         }
     }
 
@@ -100,6 +104,17 @@ enum CardStyleKit {
     :focus-visible{outline:2px solid var(--accent);outline-offset:3px}
     .clio-chart output{font-size:1rem;min-height:1.6em}
     .clio-chart svg [tabindex]{cursor:pointer}
+    .clio-stack{display:flex;flex-direction:column;gap:10px}
+    .clio-row{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
+    .clio-pill{display:inline-flex;align-items:center;gap:4px;padding:3px 10px;border-radius:999px;background:var(--wash);color:var(--accent);font-size:12px;font-weight:600}
+    .clio-badge-ok{color:var(--ok)} .clio-badge-warn{color:var(--warn)} .clio-badge-stop{color:var(--stop)}
+    .clio-table{width:100%;border-collapse:collapse;font-size:14px}
+    .clio-table th,.clio-table td{padding:8px 6px;border-bottom:1px solid var(--rule);text-align:left;vertical-align:top}
+    .clio-table th{color:var(--soft);font-weight:600;font-size:12px}
+    .clio-timeline{border-left:2px solid var(--rule);padding-left:14px;display:flex;flex-direction:column;gap:12px}
+    .clio-timeline>*{position:relative}
+    .clio-timeline>*::before{content:'';position:absolute;left:-19px;top:6px;width:8px;height:8px;border-radius:50%;background:var(--accent)}
+    svg{max-width:100%;height:auto}
     a{color:var(--accent)}
     """
 

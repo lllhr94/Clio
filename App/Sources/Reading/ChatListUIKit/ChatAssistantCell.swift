@@ -50,6 +50,7 @@ final class ChatAssistantCell: UICollectionViewCell, ChatRevealDisplayClient {
 
     private var richTextViews: [ChatRichTextView] = []
     private var codeBlockViews: [ChatCodeBlockView] = []
+    private var visualBlockViews: [ChatVisualBlockView] = []
     private var tableBlockViews: [ChatTableBlockView] = []
     private var formulaBlockViews: [ChatFormulaBlockView] = []
     private var fileCardBlockViews: [ChatFileCardsBlockView] = []
@@ -358,7 +359,7 @@ final class ChatAssistantCell: UICollectionViewCell, ChatRevealDisplayClient {
                     }
                     rtIndex += 1
                 }
-            case .table, .math, .fileCards:
+            case .table, .math, .fileCards, .visual:
                 break
             }
         }
@@ -932,6 +933,15 @@ final class ChatAssistantCell: UICollectionViewCell, ChatRevealDisplayClient {
         return codeBlockViews[index]
     }
 
+    private func ensureVisualBlockView(at index: Int) -> ChatVisualBlockView {
+        while visualBlockViews.count <= index {
+            let vb = ChatVisualBlockView()
+            contentView.addSubview(vb)
+            visualBlockViews.append(vb)
+        }
+        return visualBlockViews[index]
+    }
+
     private func ensureTableBlockView(at index: Int) -> ChatTableBlockView {
         while tableBlockViews.count <= index {
             let tb = ChatTableBlockView()
@@ -977,6 +987,7 @@ final class ChatAssistantCell: UICollectionViewCell, ChatRevealDisplayClient {
     ) {
         var rtIndex = 0
         var cbIndex = 0
+        var vbIndex = 0
         var tbIndex = 0
         var fbIndex = 0
         var fcIndex = 0
@@ -1083,6 +1094,29 @@ final class ChatAssistantCell: UICollectionViewCell, ChatRevealDisplayClient {
                     attributedLength: 0
                 ))
                 cbIndex += 1
+
+            case .visual(let payload, let sliceIndex):
+                let vb = ensureVisualBlockView(at: vbIndex)
+                vb.isHidden = false
+                let heightKey = "visual|\(lineID)|\(sliceIndex)|\(widthKey)|\(style.styleKey)|\(payload.hashValue)"
+                vb.configure(
+                    payload: payload,
+                    containerWidth: entry.contentWidth,
+                    style: style,
+                    expectedHeight: measured.height,
+                    onHeightChanged: { [weak self] h in
+                        self?.callbacks.onBlockHeightChanged(lineID, heightKey, h)
+                    }
+                )
+                nextRevealBindings.append(RevealSliceBinding(
+                    id: "\(lineID)#visual\(sliceIndex)",
+                    kind: .fileCards,
+                    view: vb,
+                    richTextView: nil,
+                    expectedHeight: measured.height,
+                    attributedLength: 0
+                ))
+                vbIndex += 1
 
             case .table(let tableSlice, let sliceIndex):
                 let tb = ensureTableBlockView(at: tbIndex)
@@ -1214,6 +1248,12 @@ final class ChatAssistantCell: UICollectionViewCell, ChatRevealDisplayClient {
             codeBlockViews[idx].transform = .identity
             codeBlockViews[idx].isHidden = true
             codeBlockViews[idx].resetForReuse()
+        }
+        for idx in vbIndex..<visualBlockViews.count {
+            visualBlockViews[idx].alpha = 1
+            visualBlockViews[idx].transform = .identity
+            visualBlockViews[idx].isHidden = true
+            visualBlockViews[idx].resetForReuse()
         }
         for idx in tbIndex..<tableBlockViews.count {
             tableBlockViews[idx].alpha = 1
@@ -1456,6 +1496,7 @@ final class ChatAssistantCell: UICollectionViewCell, ChatRevealDisplayClient {
     ) {
         var rtIndex = 0
         var cbIndex = 0
+        var vbIndex = 0
         var tbIndex = 0
         var fbIndex = 0
         var fcIndex = 0
@@ -1482,6 +1523,13 @@ final class ChatAssistantCell: UICollectionViewCell, ChatRevealDisplayClient {
                 if cbIndex < codeBlockViews.count {
                     codeBlockViews[cbIndex].frame = CGRect(x: x, y: y, width: width, height: measured.height)
                     cbIndex += 1
+                }
+                y += measured.height
+
+            case .visual:
+                if vbIndex < visualBlockViews.count {
+                    visualBlockViews[vbIndex].frame = CGRect(x: x, y: y, width: width, height: measured.height)
+                    vbIndex += 1
                 }
                 y += measured.height
 

@@ -1,6 +1,21 @@
+import Prose
 import SwiftUI
 import UIKit
 import WebKit
+
+/// In-memory open-ended inline visual source rendered inside Clio's offline sandbox (`SVG`, `HTML`, or `Mermaid`).
+struct InlineVisualSource: Equatable, Hashable, Sendable {
+    let kind: InlineCanvasKind
+    let source: String
+
+    var contentHash: UInt64 {
+        var h: UInt64 = 14695981039346656037
+        for b in kind.rawValue.utf8 { h ^= UInt64(b); h &*= 1099511628211 }
+        h ^= 0x7C; h &*= 1099511628211
+        for b in source.utf8 { h ^= UInt64(b); h &*= 1099511628211 }
+        return h
+    }
+}
 
 /// A local HTML or SVG document, viewed in an isolated web view with no connection to Roam.
 struct InteractiveDocument: Equatable, Sendable {
@@ -94,6 +109,124 @@ final class PreparedPreview: Sendable {
         let preview = PreparedPreview(file: file)
         guard (try? Data(html.utf8).write(to: file, options: [.atomic, .completeFileProtection])) != nil else { return nil }
         return preview
+    }
+
+    /// Builds an offline CSP-sandboxed preview from an in-memory inline `SVG`, `HTML`, or `Mermaid` block,
+    /// automatically injecting Clio's `CardStyleKit` paper-ink theme tokens so generated graphics feel native.
+    static func makeInline(_ inline: InlineVisualSource, theme: CardStyleKit.Theme) -> PreparedPreview? {
+        guard !inline.source.isEmpty, inline.source.utf8.count <= 2 * 1024 * 1024 else { return nil }
+        let policy = """
+        <meta charset="utf-8">
+        <meta name="viewport" content="width=device-width, initial-scale=1">
+        <meta http-equiv="x-dns-prefetch-control" content="off">
+        <meta http-equiv="Content-Security-Policy" content="\(restricted); frame-src 'none'">
+        """
+        let styleKit = CardStyleKit.injection(theme: theme)
+        let child: String
+        switch inline.kind {
+        case .svg:
+            child = """
+            <!doctype html><html><head>\(policy)\(styleKit)
+            <style>body{padding:14px;display:flex;justify-content:center;align-items:flex-start}svg{width:100%;max-width:100%;height:auto;display:block}</style>
+            </head><body>\(inline.source)</body></html>
+            """
+        case .html:
+            let hasDoc = inline.source.range(of: #"^\s*<!doctype\s+[^>]+>"#, options: [.regularExpression, .caseInsensitive]) != nil
+            let inner = hasDoc ? inline.source : "<!doctype html><html><head></head><body style=\"padding:14px\">\(inline.source)</body></html>"
+            if let doctype = inner.range(of: #"^\s*<!doctype\s+[^>]+>"#, options: [.regularExpression, .caseInsensitive]) {
+                child = String(inner[..<doctype.upperBound]) + policy + styleKit + String(inner[doctype.upperBound...])
+            } else {
+                child = policy + styleKit + inner
+            }
+        case .mermaid:
+            let mermaidJS = Self.bundledMermaidJS() ?? ""
+            let encoded = inline.source
+                .replacingOccurrences(of: "&", with: "&amp;")
+                .replacingOccurrences(of: "<", with: "&lt;")
+                .replacingOccurrences(of: ">", with: "&gt;")
+            let dark = theme.scheme == "dark"
+            let bg = dark ? (theme.oled ? "#000000" : "#201e1b") : (theme.white ? "#ffffff" : "#f6f2e9")
+            let raised = dark ? (theme.oled ? "#141311" : "#2a2723") : "#fffdf7"
+            let ink = dark ? "#f0e9db" : "#27231e"
+            let rule = dark ? "#51493e" : "#cfc4b2"
+            child = """
+            <!doctype html><html><head>\(policy)\(styleKit)
+            <style>body{padding:14px;background:\(bg)}#m-root{display:flex;justify-content:center;width:100%}#m-root svg{max-width:100%;height:auto}.m-err{color:var(--stop);font:13px/1.5 ui-monospace,monospace;white-space:pre-wrap}</style>
+            <script>\(mermaidJS)</script>
+            </head><body><div id="m-root"><pre class="mermaid">\(encoded)</pre></div>
+            <script>
+            (async () => {
+              if (typeof mermaid === 'undefined') {
+                document.getElementById('m-root').innerHTML = '<div class="m-err">Mermaid 引擎未加载</div>';
+                window.__clioVisualReady = true;
+                return;
+              }
+              try {
+                mermaid.initialize({
+                  startOnLoad: false,
+                  securityLevel: 'strict',
+                  theme: 'base',
+                  themeVariables: {
+                    background: '\(bg)',
+                    primaryColor: '\(raised)',
+                    primaryTextColor: '\(ink)',
+                    primaryBorderColor: '\(theme.accent)',
+                    lineColor: '\(rule)',
+                    secondaryColor: '\(raised)',
+                    tertiaryColor: '\(bg)',
+                    fontFamily: 'system-ui, -apple-system, sans-serif',
+                    fontSize: '14px'
+                  }
+                });
+                const src = document.querySelector('.mermaid').textContent;
+                const { svg } = await mermaid.render('clio-mmd', src);
+                document.getElementById('m-root').innerHTML = svg;
+              } catch (e) {
+                document.getElementById('m-root').innerHTML = '<div class="m-err">图表语法解析失败：' + String(e && e.message || e) + '</div>';
+              }
+              window.__clioVisualReady = true;
+            })();
+            </script></body></html>
+            """
+        }
+
+        let quoted = child.replacingOccurrences(of: "&", with: "&amp;").replacingOccurrences(of: "\"", with: "&quot;")
+        let html = """
+        <!doctype html><html><head><meta charset="utf-8">
+        <meta name="viewport" content="width=device-width, initial-scale=1">
+        <meta http-equiv="x-dns-prefetch-control" content="off">
+        <meta http-equiv="Content-Security-Policy" content="\(restricted); frame-src 'self' about:">
+        <style>html,body{margin:0;width:100%;height:100%;background:transparent}iframe{display:block;border:0;width:100%;height:100%}</style>
+        </head><body><iframe id="clio-frame" sandbox="allow-scripts" title="Preview" srcdoc="\(quoted)"></iframe></body></html>
+        """
+        let file = FileManager.default.temporaryDirectory.resolvingSymlinksInPath()
+            .appendingPathComponent("clio-inline-\(UUID().uuidString).html")
+        let preview = PreparedPreview(file: file)
+        guard (try? Data(html.utf8).write(to: file, options: [.atomic, .completeFileProtection])) != nil else { return nil }
+        return preview
+    }
+
+    private static let cachedMermaidLock = NSLock()
+    private static var cachedMermaidSource: String?
+
+    private static func bundledMermaidJS() -> String? {
+        cachedMermaidLock.lock()
+        if let cached = cachedMermaidSource {
+            cachedMermaidLock.unlock()
+            return cached
+        }
+        cachedMermaidLock.unlock()
+        guard let url = Bundle.main.url(forResource: "mermaid.min", withExtension: "js"),
+              let raw = try? String(contentsOf: url, encoding: .utf8),
+              !raw.isEmpty else {
+            return nil
+        }
+        // Prevent embedded `</script>` sequences inside minified JS from breaking inline script tag.
+        let safe = raw.replacingOccurrences(of: "</script", with: "<\\/script", options: .caseInsensitive)
+        cachedMermaidLock.lock()
+        cachedMermaidSource = safe
+        cachedMermaidLock.unlock()
+        return safe
     }
 
     private static func supports(_ url: URL) -> Bool {
@@ -357,6 +490,89 @@ final class InteractiveThumbnails {
         do { try await Task.sleep(for: .milliseconds(160)) } catch { return nil }
         return await web.still(in: frame)
     }
+
+    /// Renders an in-memory inline `SVG`/`HTML`/`Mermaid` visual serially using one offscreen WebView,
+    /// measures its natural content height, snapshots it to a Retina `UIImage`, and releases the WebView immediately.
+    func inlineSnapshot(
+        for inline: InlineVisualSource,
+        width: CGFloat,
+        theme: CardStyleKit.Theme? = nil
+    ) async -> (image: UIImage, height: CGFloat)? {
+        let resolvedTheme = theme ?? .current(dark: UITraitCollection.current.userInterfaceStyle == .dark)
+        let safeWidth = max(240, min(520, width.rounded()))
+        let key = "inline|\(CardStyleKit.kitVersion)|\(resolvedTheme.signature)|\(Int(safeWidth))|\(inline.contentHash)" as NSString
+        if let hit = cache.object(forKey: key) {
+            return (hit, hit.size.height)
+        }
+
+        let previous = tail
+        let id = UUID()
+        let job = Task { [weak self] () -> UIImage? in
+            _ = await previous?.value
+            guard let self, !Task.isCancelled else { return nil }
+            if let hit = self.cache.object(forKey: key) { return hit }
+            guard let image = await self.renderInline(inline, width: safeWidth, theme: resolvedTheme) else { return nil }
+            if let pixels = image.cgImage {
+                self.cache.setObject(image, forKey: key, cost: pixels.bytesPerRow * pixels.height)
+            }
+            return image
+        }
+        tail = job
+        lastJob = id
+        defer {
+            if lastJob == id { tail = nil; lastJob = nil }
+        }
+        guard let image = await withTaskCancellationHandler(operation: { await job.value }, onCancel: { job.cancel() }) else {
+            return nil
+        }
+        return (image, image.size.height)
+    }
+
+    private func renderInline(_ inline: InlineVisualSource, width: CGFloat, theme: CardStyleKit.Theme) async -> UIImage? {
+        let prepared = await Task.detached(priority: .utility) { PreparedPreview.makeInline(inline, theme: theme) }.value
+        guard let prepared, !Task.isCancelled, let rules = await PreviewRules.get(), !Task.isCancelled else { return nil }
+        let initialFrame = CGRect(x: 0, y: 0, width: width, height: 320)
+        let web = OfflineWebPreview(prepared, rules: rules, frame: initialFrame, muted: true)
+        let windows = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.flatMap(\.windows)
+        guard let window = windows.first(where: { $0.isKeyWindow }) else { return nil }
+        window.insertSubview(web.view, at: 0)
+        web.view.isUserInteractionEnabled = false
+        web.view.accessibilityElementsHidden = true
+        defer { web.stop(); web.view.removeFromSuperview() }
+        guard await web.load() else { return nil }
+
+        // Mermaid renders asynchronously; allow brief settle time.
+        let settleMs: UInt64 = inline.kind == .mermaid ? 380 : 180
+        do { try await Task.sleep(for: .milliseconds(settleMs)) } catch { return nil }
+
+        // Measure intrinsic content height inside the iframe when accessible (fallback to 260pt).
+        let measuredHeight: CGFloat
+        if let rawH = try? await web.view.evaluateJavaScript("""
+            (() => {
+              try {
+                const f = document.getElementById('clio-frame');
+                const doc = f && f.contentDocument;
+                if (!doc) return 260;
+                const svg = doc.querySelector('svg');
+                const bodyH = Math.max(doc.body ? doc.body.scrollHeight : 0, doc.documentElement ? doc.documentElement.scrollHeight : 0);
+                if (svg) {
+                  const r = svg.getBoundingClientRect();
+                  if (r.height > 24) return Math.max(bodyH, Math.ceil(r.height + 28));
+                }
+                return bodyH > 24 ? bodyH : 260;
+              } catch (_) { return 260; }
+            })()
+            """) as? NSNumber {
+            measuredHeight = min(540, max(120, CGFloat(rawH.doubleValue).rounded(.up)))
+        } else {
+            measuredHeight = 260
+        }
+
+        let finalFrame = CGRect(x: 0, y: 0, width: width, height: measuredHeight)
+        web.view.frame = finalFrame
+        do { try await Task.sleep(for: .milliseconds(60)) } catch { return nil }
+        return await web.still(in: finalFrame)
+    }
 }
 
 struct InteractivePreviewPage: View {
@@ -533,4 +749,90 @@ private struct PreviewWebView: UIViewRepresentable {
     let view: WKWebView
     func makeUIView(context: Context) -> WKWebView { view }
     func updateUIView(_ uiView: WKWebView, context: Context) {}
+}
+
+/// Full-screen live interactive sandbox page for an in-memory inline `SVG`, `HTML`, or `Mermaid` visual,
+/// supporting pinch-zoom, sliders/tabs, automatic landscape rotation, source view, and one-tap copy.
+struct InteractiveInlinePreviewPage: View {
+    let source: InlineVisualSource
+    let title: String
+
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.colorScheme) private var scheme
+    @State private var web: OfflineWebPreview?
+    @State private var ready = false
+    @State private var failed = false
+    @State private var showingSource = false
+
+    var body: some View {
+        let theme = CardStyleKit.Theme.current(dark: scheme == .dark)
+        NavigationStack {
+            ZStack {
+                if showingSource {
+                    ScrollView {
+                        Text(source.source)
+                            .font(Ink.code)
+                            .foregroundStyle(Ink.ink)
+                            .textSelection(.enabled)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(Ink.Space.page)
+                    }
+                    .background(Ink.paper.ignoresSafeArea())
+                } else {
+                    if let web {
+                        PreviewWebView(view: web.view)
+                            .opacity(ready ? 1 : 0)
+                            .ignoresSafeArea(edges: .bottom)
+                    }
+                    if failed {
+                        Text(L.t("interactivePreview.unavailable"))
+                            .font(Ink.secondary)
+                            .foregroundStyle(Ink.inkSoft)
+                            .padding(Ink.Space.page)
+                    } else if !ready {
+                        ProgressView(L.t("loading.generic"))
+                    }
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(Ink.paper.ignoresSafeArea())
+            .background { InteractivePreviewRotation() }
+            .navigationTitle(title)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItemGroup(placement: .topBarTrailing) {
+                    Button(showingSource ? "图示" : "源码") {
+                        Haptics.light()
+                        showingSource.toggle()
+                    }
+                    Button(L.t("actions.copy"), systemImage: "doc.on.doc") {
+                        ClipboardFeedback.copy(source.source)
+                    }
+                    Button(L.t("actions.done")) { dismiss() }
+                }
+            }
+        }
+        .task(id: "\(source.contentHash)|\(theme.signature)") {
+            web?.stop()
+            web = nil
+            ready = false
+            failed = false
+            let prepared = await Task.detached(priority: .userInitiated) {
+                PreparedPreview.makeInline(source, theme: theme)
+            }.value
+            let rules = await PreviewRules.get()
+            guard !Task.isCancelled else { return }
+            guard let prepared, let rules else { failed = true; return }
+            let page = OfflineWebPreview(prepared, rules: rules)
+            web = page
+            let loaded = await page.load()
+            guard !Task.isCancelled else { page.stop(); return }
+            ready = loaded
+            failed = !loaded
+        }
+        .onDisappear {
+            web?.stop()
+            web = nil
+        }
+    }
 }

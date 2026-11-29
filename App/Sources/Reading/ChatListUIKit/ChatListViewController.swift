@@ -4965,7 +4965,7 @@ private enum ChatPrefetchWorker {
                         palette: palette
                     ))
 
-                case .table, .math, .fileCards:
+                case .table, .math, .fileCards, .visual:
                     break
                 }
             }

@@ -500,6 +500,7 @@
     "expandSteps": "默认展开步骤",
     "chatFaces": "聊天里显示头像",
     "keepThinking": "回复上留着思考过程",
+    "inlineVisuals": "正文可视化卡片（图表与流程图）",
     "preReplyThought": "回复前先写一段思考",
     "showFrameRate": "角落显示帧率",
     "faceLockNote": "切到后台再回来时要先过面容（或密码）。手机没设密码时不会锁。",
