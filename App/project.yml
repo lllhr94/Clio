@@ -71,8 +71,8 @@ targets:
       properties:
         CFBundleDisplayName: Clio
         UIBackgroundModes: [audio, processing]
-        CFBundleShortVersionString: "0.37"
-        CFBundleVersion: "37"
+        CFBundleShortVersionString: "0.38"
+        CFBundleVersion: "38"
         UILaunchScreen: {}
         UIAppFonts: [ClioKai-Medium.ttf, ClioSeal-Regular.ttf, MapleMono-Regular.ttf, MapleMono-SemiBold.ttf, ClioMonoCN-Regular.ttf]
         UIFileSharingEnabled: true
@@ -159,8 +159,8 @@ targets:
       path: ClioWidget-Info.plist
       properties:
         CFBundleDisplayName: Clio
-        CFBundleShortVersionString: "0.37"
-        CFBundleVersion: "37"
+        CFBundleShortVersionString: "0.38"
+        CFBundleVersion: "38"
         NSExtension:
           NSExtensionPointIdentifier: com.apple.widgetkit-extension
     settings:
