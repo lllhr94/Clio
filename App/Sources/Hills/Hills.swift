@@ -650,57 +650,168 @@ final class Hills: ObservableObject {
         sshTools() + mcpToolEntries(canSee: canSee).map(\.tool)
     }
 
-    func sshTools() -> [AgentTool] {
-        var tools: [AgentTool] = []
-        if !hosts.isEmpty {
+    func sshTools(allowVaultSecrets: @escaping @Sendable () -> Bool = { Grant.vault.policy != .off }) -> [AgentTool] {
+        let hostSummary: String
+        if hosts.isEmpty {
+            hostSummary = "目前还没有已保存主机；调用 ssh_add_host 添完后，本轮就能直接用 ssh_run。"
+        } else {
             let names = hosts.map { "\($0.name)（\($0.user)@\($0.address)）" }.joined(separator: "、")
-            let snapshot = hosts
-            tools.append(DeskTool(name: "ssh_run", description: Words.t("在用户的远程主机（远山）上用 SSH 跑一条命令。可用的主机：\(names)。命令要能自己结束，不要开交互程序。"), parameters: ["type": "object", "properties": ["host": ["type": "string", "description": "主机名字"], "command": ["type": "string"], "timeout": ["type": "number", "description": "最多等几秒，默认 60，最多 600"]], "required": ["host", "command"]], label: { Words.t("远山：\($0["host"]?.string ?? "") · \(($0["command"]?.string ?? "").prefix(30))") }) { arguments in
-                let wanted = (arguments["host"]?.string ?? "").lowercased()
-                guard let host = snapshot.first(where: { $0.name.lowercased() == wanted || $0.address.lowercased() == wanted }) ?? (snapshot.count == 1 ? snapshot.first : nil) else {
-                    return ToolOutput("没有叫「\(arguments["host"]?.string ?? "")」的主机。可用：\(names)", isError: true)
-                }
-                do {
-                    let result = try await Hills.run(arguments["command"]?.string ?? "", on: host, timeout: min(600, max(5, arguments["timeout"]?.number ?? 60)))
-                    let text = Shell.maskedClip(result.output, secrets: Vault.allStrings())
-                    return ToolOutput((text.isEmpty ? "（没有输出）" : text) + (result.code == 0 ? "" : "\n（退出码 \(result.code)）"), isError: result.code != 0)
-                } catch {
-                    return ToolOutput("连 \(host.name) 出错：\(error.localizedDescription)", isError: true)
-                }
-            })
-            let pick: @Sendable (JSONValue) -> Host? = { arguments in
-                let wanted = (arguments["host"]?.string ?? "").lowercased()
-                return snapshot.first(where: { $0.name.lowercased() == wanted || $0.address.lowercased() == wanted }) ?? (snapshot.count == 1 ? snapshot.first : nil)
-            }
-            tools.append(DeskTool(name: "ssh_job_start", description: Words.t("在远山主机上把一条要跑很久的命令放到后台（编译、下载、训练、装软件）。连接断了它也接着跑。返回一个任务编号，之后用 ssh_job_check 看进度。"), parameters: ["type": "object", "properties": ["host": ["type": "string", "description": "主机名字"], "command": ["type": "string"]], "required": ["host", "command"]], label: { Words.t("远山：后台跑 \(($0["command"]?.string ?? "").prefix(30))") }) { arguments in
-                guard let host = pick(arguments) else { return ToolOutput("没有这台主机。可用：\(names)", isError: true) }
-                do {
-                    let id = try await Hills.startJob(arguments["command"]?.string ?? "", on: host)
-                    return ToolOutput("开始了，任务编号 \(id)。输出记在 \(host.name) 的 ~/.clio/jobs/\(id).log。过一会儿用 ssh_job_check 看。")
-                } catch {
-                    return ToolOutput("没能开始：\(error.localizedDescription)", isError: true)
-                }
-            })
-            tools.append(DeskTool(name: "ssh_job_check", description: Words.t("看远山后台任务的进度：还在不在跑、退出码、最后几十行输出。"), parameters: ["type": "object", "properties": ["host": ["type": "string"], "job": ["type": "string", "description": "ssh_job_start 给的编号"], "lines": ["type": "number", "description": "看最后几行，默认 40"]], "required": ["host", "job"]], label: { Words.t("远山：看后台任务 \($0["job"]?.string ?? "")") }) { arguments in
-                guard let host = pick(arguments) else { return ToolOutput("没有这台主机。可用：\(names)", isError: true) }
-                do {
-                    let state = try await Hills.checkJob(arguments["job"]?.string ?? "", on: host, lines: min(400, max(5, (arguments["lines"]?.int ?? 40))))
-                    let head = state.running ? "还在跑。" : "跑完了，退出码 \(state.exit.map(String.init) ?? "不明")。"
-                    return ToolOutput(head + "\n最后的输出：\n" + (state.tail.isEmpty ? "（还没有输出）" : Shell.maskedClip(state.tail, secrets: Vault.allStrings())))
-                } catch {
-                    return ToolOutput(error.localizedDescription, isError: true)
-                }
-            })
-            tools.append(DeskTool(name: "ssh_job_stop", description: Words.t("停掉远山上的一个后台任务。"), parameters: ["type": "object", "properties": ["host": ["type": "string"], "job": ["type": "string"]], "required": ["host", "job"]], label: { Words.t("远山：停掉后台任务 \($0["job"]?.string ?? "")") }) { arguments in
-                guard let host = pick(arguments) else { return ToolOutput("没有这台主机。可用：\(names)", isError: true) }
-                do {
-                    try await Hills.stopJob(arguments["job"]?.string ?? "", on: host)
-                    return ToolOutput("停掉了。")
-                } catch {
-                    return ToolOutput(error.localizedDescription, isError: true)
-                }
-            })
+            hostSummary = "当前可用主机：\(names)（同轮新添的主机也会实时生效）。"
         }
+
+        let pickLive: @Sendable (JSONValue) async -> (host: Host?, availableNames: String) = { arguments in
+            let liveHosts = await MainActor.run { Hills.shared.hosts }
+            let names = liveHosts.map { "\($0.name)（\($0.user)@\($0.address)）" }.joined(separator: "、")
+            let wanted = (arguments["host"]?.string ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            let found = liveHosts.first(where: { $0.name.lowercased() == wanted || $0.address.lowercased() == wanted })
+                ?? (liveHosts.count == 1 ? liveHosts.first : nil)
+            return (found, names)
+        }
+
+        var tools: [AgentTool] = []
+        tools.append(DeskTool(
+            name: "ssh_run",
+            description: Words.t("在用户的远程主机（远山）上用 SSH 跑一条命令（密码或手机公钥自动从钥匙串读取，不经过本地 shell）。\(hostSummary)命令要能自己结束，不要开交互程序。若命令里还需使用信匣里的其他密文，可传 secret_env: {\"变量名\": \"信匣编号\"} 并在命令里用 \"$变量名\"。"),
+            parameters: [
+                "type": "object",
+                "properties": [
+                    "host": ["type": "string", "description": "主机名字或地址"],
+                    "command": ["type": "string"],
+                    "timeout": ["type": "number", "description": "最多等几秒，默认 60，最多 600"],
+                    "secret_env": ["type": "object", "description": .string(Words.t("可选：从信匣按编号把密文作为环境变量受控注入本次远端命令，格式 {\"ENV_NAME\": \"信匣编号\"}（最多 4 项，每次强制请用户批准）。"))],
+                ],
+                "required": ["host", "command"],
+            ],
+            label: { arguments in
+                let secretTag = SecretEnvSpec.hasAny(arguments["secret_env"]) ? Words.t("（含信匣密文）") : ""
+                return Words.t("远山：\(arguments["host"]?.string ?? "") · \((arguments["command"]?.string ?? "").prefix(30))\(secretTag)")
+            },
+            approval: { arguments in
+                guard SecretEnvSpec.hasAny(arguments["secret_env"]) else { return nil }
+                let hostLabel = (arguments["host"]?.string ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                let target = hostLabel.isEmpty ? Words.t("远山主机") : Words.t("远山主机「\(hostLabel)」")
+                return Secrets.formattedCommandSecretApproval(
+                    arguments: arguments,
+                    targetDescription: target,
+                    command: arguments["command"]?.string ?? ""
+                )
+            }
+        ) { arguments in
+            let picked = await pickLive(arguments)
+            guard let host = picked.host else {
+                if picked.availableNames.isEmpty {
+                    return ToolOutput(Words.t("远山里还没有主机。请先调用 ssh_add_host 添一台，或在「设置 › 远山」里添加。"), isError: true)
+                }
+                return ToolOutput("没有叫「\(arguments["host"]?.string ?? "")」的主机。可用：\(picked.availableNames)", isError: true)
+            }
+            var injectedEnv: [String: String] = [:]
+            if SecretEnvSpec.hasAny(arguments["secret_env"]) {
+                switch Secrets.resolveCommandSecretEnv(arguments["secret_env"], vaultAllowed: allowVaultSecrets) {
+                case .success(let resolved):
+                    injectedEnv = resolved
+                case .failure(let error):
+                    return ToolOutput(error.localizedDescription, isError: true)
+                }
+            }
+            let injectedValues = Array(injectedEnv.values)
+            let rawCommand = arguments["command"]?.string ?? ""
+            let finalCommand = injectedEnv.isEmpty ? rawCommand : Shell.prependExportedEnvironment(injectedEnv, to: rawCommand)
+            do {
+                let result = try await Hills.run(finalCommand, on: host, timeout: min(600, max(5, arguments["timeout"]?.number ?? 60)))
+                let text = Shell.maskedClip(result.output, secrets: Vault.allStrings(), injectedSecrets: injectedValues)
+                return ToolOutput((text.isEmpty ? "（没有输出）" : text) + (result.code == 0 ? "" : "\n（退出码 \(result.code)）"), isError: result.code != 0)
+            } catch {
+                let safeErr = Shell.mask(error.localizedDescription, secrets: Vault.allStrings(), injectedSecrets: injectedValues)
+                return ToolOutput("连 \(host.name) 出错：\(safeErr)", isError: true)
+            }
+        })
+
+        tools.append(DeskTool(
+            name: "ssh_job_start",
+            description: Words.t("在远山主机上把一条要跑很久的命令放到后台（编译、下载、训练、装软件）。连接断了它也接着跑。返回一个任务编号，之后用 ssh_job_check 看进度。\(hostSummary)"),
+            parameters: [
+                "type": "object",
+                "properties": [
+                    "host": ["type": "string", "description": "主机名字或地址"],
+                    "command": ["type": "string"],
+                ],
+                "required": ["host", "command"],
+            ],
+            label: { Words.t("远山：后台跑 \(($0["command"]?.string ?? "").prefix(30))") }
+        ) { arguments in
+            let picked = await pickLive(arguments)
+            guard let host = picked.host else {
+                if picked.availableNames.isEmpty {
+                    return ToolOutput(Words.t("远山里还没有主机。请先调用 ssh_add_host 添一台。"), isError: true)
+                }
+                return ToolOutput("没有这台主机。可用：\(picked.availableNames)", isError: true)
+            }
+            do {
+                let id = try await Hills.startJob(arguments["command"]?.string ?? "", on: host)
+                return ToolOutput("开始了，任务编号 \(id)。输出记在 \(host.name) 的 ~/.clio/jobs/\(id).log。过一会儿用 ssh_job_check 看。")
+            } catch {
+                return ToolOutput("没能开始：\(error.localizedDescription)", isError: true)
+            }
+        })
+
+        tools.append(DeskTool(
+            name: "ssh_job_check",
+            description: Words.t("看远山后台任务的进度：还在不在跑、退出码、最后几十行输出。"),
+            parameters: [
+                "type": "object",
+                "properties": [
+                    "host": ["type": "string"],
+                    "job": ["type": "string", "description": "ssh_job_start 给的编号"],
+                    "lines": ["type": "number", "description": "看最后几行，默认 40"],
+                ],
+                "required": ["host", "job"],
+            ],
+            label: { Words.t("远山：看后台任务 \($0["job"]?.string ?? "")") }
+        ) { arguments in
+            let picked = await pickLive(arguments)
+            guard let host = picked.host else {
+                if picked.availableNames.isEmpty {
+                    return ToolOutput(Words.t("远山里还没有主机。"), isError: true)
+                }
+                return ToolOutput("没有这台主机。可用：\(picked.availableNames)", isError: true)
+            }
+            do {
+                let state = try await Hills.checkJob(arguments["job"]?.string ?? "", on: host, lines: min(400, max(5, (arguments["lines"]?.int ?? 40))))
+                let head = state.running ? "还在跑。" : "跑完了，退出码 \(state.exit.map(String.init) ?? "不明")。"
+                return ToolOutput(head + "\n最后的输出：\n" + (state.tail.isEmpty ? "（还没有输出）" : Shell.maskedClip(state.tail, secrets: Vault.allStrings())))
+            } catch {
+                return ToolOutput(error.localizedDescription, isError: true)
+            }
+        })
+
+        tools.append(DeskTool(
+            name: "ssh_job_stop",
+            description: Words.t("停掉远山上的一个后台任务。"),
+            parameters: [
+                "type": "object",
+                "properties": [
+                    "host": ["type": "string"],
+                    "job": ["type": "string"],
+                ],
+                "required": ["host", "job"],
+            ],
+            label: { Words.t("远山：停掉后台任务 \($0["job"]?.string ?? "")") }
+        ) { arguments in
+            let picked = await pickLive(arguments)
+            guard let host = picked.host else {
+                if picked.availableNames.isEmpty {
+                    return ToolOutput(Words.t("远山里还没有主机。"), isError: true)
+                }
+                return ToolOutput("没有这台主机。可用：\(picked.availableNames)", isError: true)
+            }
+            do {
+                try await Hills.stopJob(arguments["job"]?.string ?? "", on: host)
+                return ToolOutput("停掉了。")
+            } catch {
+                return ToolOutput(error.localizedDescription, isError: true)
+            }
+        })
+
         return tools
     }
 

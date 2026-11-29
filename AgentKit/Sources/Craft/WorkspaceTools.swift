@@ -7,17 +7,20 @@ public struct HostTool: AgentTool {
     public let isReadOnlySafe: Bool
     public let hasSideEffects: Bool
     let shown: @Sendable (JSONValue) -> String
+    let asking: (@Sendable (JSONValue) -> ApprovalAsk?)?
     let act: @Sendable (JSONValue) async throws -> ToolOutput
 
-    public init(name: String, description: String, parameters: JSONValue, isReadOnlySafe: Bool = false, hasSideEffects: Bool? = nil, label: @escaping @Sendable (JSONValue) -> String, act: @escaping @Sendable (JSONValue) async throws -> ToolOutput) {
+    public init(name: String, description: String, parameters: JSONValue, isReadOnlySafe: Bool = false, hasSideEffects: Bool? = nil, label: @escaping @Sendable (JSONValue) -> String, approval: (@Sendable (JSONValue) -> ApprovalAsk?)? = nil, act: @escaping @Sendable (JSONValue) async throws -> ToolOutput) {
         spec = ToolSpec(name: name, description: description, parameters: parameters)
         self.isReadOnlySafe = isReadOnlySafe
         self.hasSideEffects = hasSideEffects ?? !isReadOnlySafe
         shown = label
+        asking = approval
         self.act = act
     }
 
     public func label(for arguments: JSONValue) -> String { shown(arguments) }
+    public func approval(for arguments: JSONValue) -> ApprovalAsk? { asking?(arguments) }
     public func run(_ arguments: JSONValue) async throws -> ToolOutput { try await act(arguments) }
 }
 
@@ -33,13 +36,27 @@ public struct WorkspaceKit: Sendable {
     public var tail: @Sendable (String) -> Void
     /// Conversation-scoped loader for a saved tool image, when the host has one.
     public var reloadImage: (@Sendable (String) async -> ToolOutput)?
+    /// Builds a mandatory `forced: true` approval card whenever `secret_env` is requested on `shell`.
+    public var secretEnvApproval: (@Sendable (_ arguments: JSONValue, _ targetTitle: String, _ command: String) -> ApprovalAsk?)?
+    /// Resolves validated `secret_env` bindings (`VAR -> Vault item ID`) into `[VAR: plaintext]` right before execution.
+    public var resolveSecretEnv: (@Sendable (_ raw: JSONValue?) async -> Result<[String: String], Error>)?
 
-    public init(canSee: Bool, secrets: @escaping @Sendable () -> [String] = { [] }, beforeChange: @escaping @Sendable (WorkspaceHost, String) async -> Void = { _, _ in }, tail: @escaping @Sendable (String) -> Void = { _ in }, reloadImage: (@Sendable (String) async -> ToolOutput)? = nil) {
+    public init(
+        canSee: Bool,
+        secrets: @escaping @Sendable () -> [String] = { [] },
+        beforeChange: @escaping @Sendable (WorkspaceHost, String) async -> Void = { _, _ in },
+        tail: @escaping @Sendable (String) -> Void = { _ in },
+        reloadImage: (@Sendable (String) async -> ToolOutput)? = nil,
+        secretEnvApproval: (@Sendable (_ arguments: JSONValue, _ targetTitle: String, _ command: String) -> ApprovalAsk?)? = nil,
+        resolveSecretEnv: (@Sendable (_ raw: JSONValue?) async -> Result<[String: String], Error>)? = nil
+    ) {
         self.canSee = canSee
         self.secrets = secrets
         self.beforeChange = beforeChange
         self.tail = tail
         self.reloadImage = reloadImage
+        self.secretEnvApproval = secretEnvApproval
+        self.resolveSecretEnv = resolveSecretEnv
     }
 }
 
@@ -73,26 +90,39 @@ public enum WorkspaceTools {
             "timeout": ["type": "number", "description": "最多等几秒，默认 120，最多 600"],
         ]
         var extra = ""
+        if kit.resolveSecretEnv != nil {
+            properties["secret_env"] = ["type": "object", "description": "可选：从信匣按编号把密文作为环境变量受控注入本次命令，格式 {\"ENV_NAME\": \"信匣编号\"}（最多 4 项，先用 vault_list 找编号）。明文不会发给模型，每次都会强制请用户批准。"]
+            extra += "\n- 需要用信匣里的密码/令牌时，传 secret_env: {\"VAR\": \"信匣编号\"} 并在命令里用 \"$VAR\"，不要写占位符模板。"
+        }
         if host.canBackground {
             properties["background"] = ["type": "boolean", "description": "放到后台跑（编译、下载、训练）。手机锁屏、断网都不影响，返回任务编号"]
             properties["job"] = ["type": "string", "description": "查一个后台任务：填任务编号（这时不用填 command）"]
             properties["stop"] = ["type": "boolean", "description": "和 job 一起用：停掉这个后台任务"]
             properties["lines"] = ["type": "number", "description": "查后台任务时看最后几行，默认 40"]
-            extra = "\n- 要跑很久的命令带 background: true 放到后台，之后用 job 查进度和日志。"
+            extra += "\n- 要跑很久的命令带 background: true 放到后台，之后用 job 查进度和日志。"
         }
         let description = """
         在\(host.shellTitle)跑 shell 命令，从 \(host.root) 开始。
         - 一次跑一条或几条，命令要能自己结束，不要开交互程序（vim、top、python 交互模式）。
         - 输出超过两万字只留头尾各一万字，必要时用 head、tail、grep 缩小范围。\(extra)
         """
+        let secretApproval: (@Sendable (JSONValue) -> ApprovalAsk?)? = kit.secretEnvApproval.map { makeApproval in
+            { arguments in
+                guard SecretEnvSpec.hasAny(arguments["secret_env"]) else { return nil }
+                return makeApproval(arguments, host.shellTitle, arguments["command"]?.string ?? "")
+            }
+        }
         return HostTool(name: "shell", description: description, parameters: ["type": "object", "properties": .object(properties)], label: { arguments in
             if let job = arguments["job"]?.string, !job.isEmpty {
                 return "\(host.shellTitle)：\(arguments["stop"]?.bool == true ? "停掉" : "看看")后台任务 \(job)"
             }
             let command = (arguments["command"]?.string ?? "").prefix(40)
-            return "\(host.shellTitle)：\(command)\(arguments["background"]?.bool == true ? "（后台）" : "")"
-        }) { arguments in
-            let hide: (String) -> String = { Shell.mask($0, secrets: kit.secrets()) }
+            let secretTag = SecretEnvSpec.hasAny(arguments["secret_env"]) ? "（含信匣密文）" : ""
+            return "\(host.shellTitle)：\(command)\(arguments["background"]?.bool == true ? "（后台）" : "")\(secretTag)"
+        }, approval: secretApproval) { arguments in
+            let hide: (String, [String]) -> String = { text, injected in
+                Shell.mask(text, secrets: kit.secrets(), injectedSecrets: injected)
+            }
             if let job = arguments["job"]?.string, !job.isEmpty {
                 do {
                     if arguments["stop"]?.bool == true {
@@ -101,7 +131,7 @@ public enum WorkspaceTools {
                     }
                     let state = try await host.checkJob(job, lines: min(400, max(5, (arguments["lines"]?.int ?? 40))))
                     let head = state.running ? "还在跑。" : "跑完了，退出码 \(state.exit.map(String.init) ?? "不明")。"
-                    return ToolOutput(head + "\n最后的输出：\n" + (state.tail.isEmpty ? "（还没有输出）" : Shell.clip(hide(state.tail))))
+                    return ToolOutput(head + "\n最后的输出：\n" + (state.tail.isEmpty ? "（还没有输出）" : Shell.clip(hide(state.tail, []))))
                 } catch {
                     return ToolOutput(error.localizedDescription, isError: true)
                 }
@@ -109,6 +139,9 @@ public enum WorkspaceTools {
             let command = arguments["command"]?.string ?? ""
             guard !command.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return ToolOutput("命令是空的。", isError: true) }
             if arguments["background"]?.bool == true {
+                if SecretEnvSpec.hasAny(arguments["secret_env"]) {
+                    return ToolOutput("出于安全考虑，后台任务（background: true）暂不支持注入信匣密文，请改用前台命令。", isError: true)
+                }
                 do {
                     let id = try await host.startJob(command)
                     return ToolOutput("放到后台了，任务编号 \(id)。手机锁屏、断网都不影响。过一会儿用 shell 带 job: \"\(id)\" 看进度和日志。")
@@ -116,10 +149,23 @@ public enum WorkspaceTools {
                     return ToolOutput(error.localizedDescription, isError: true)
                 }
             }
+            var injectedEnv: [String: String] = [:]
+            if SecretEnvSpec.hasAny(arguments["secret_env"]) {
+                guard let resolver = kit.resolveSecretEnv else {
+                    return ToolOutput("当前环境未开启信匣密文注入。", isError: true)
+                }
+                switch await resolver(arguments["secret_env"]) {
+                case .success(let resolved):
+                    injectedEnv = resolved
+                case .failure(let error):
+                    return ToolOutput(error.localizedDescription, isError: true)
+                }
+            }
+            let injectedValues = Array(injectedEnv.values)
             let timeout = min(600, max(5, arguments["timeout"]?.number ?? 120))
             do {
-                let result = try await host.execStream(command, timeout: timeout, onOutput: { kit.tail(hide($0)) })
-                let text = Shell.clip(hide(result.output))
+                let result = try await host.execStream(command, timeout: timeout, environment: injectedEnv, onOutput: { kit.tail(hide($0, injectedValues)) })
+                let text = Shell.maskedClip(result.output, secrets: kit.secrets(), injectedSecrets: injectedValues)
                 if result.timedOut {
                     let hint = host.canBackground ? "要跑很久的命令可以带 background: true 放到后台。" : ""
                     return ToolOutput((text.isEmpty ? "" : text + "\n") + "（超过 \(Int(timeout)) 秒没跑完，已经停掉。\(hint)）", isError: true)
@@ -127,7 +173,7 @@ public enum WorkspaceTools {
                 let tail = result.code == 0 ? "" : "\n（退出码 \(result.code)）"
                 return ToolOutput((text.isEmpty ? "（没有输出）" : text) + tail, isError: result.code != 0)
             } catch {
-                return ToolOutput(error.localizedDescription, isError: true)
+                return ToolOutput(hide(error.localizedDescription, injectedValues), isError: true)
             }
         }
     }

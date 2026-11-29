@@ -91,6 +91,74 @@ final class Secrets: ObservableObject {
         return ApprovalAsk(title: Words.t("从信匣取出来填进网页"), reason: reason, detail: detail, forced: true)
     }
 
+    /// Mandatory `forced: true` approval card whenever a command (`ssh_run` or `shell`) injects Vault secrets via `secret_env`.
+    nonisolated static func formattedCommandSecretApproval(
+        arguments: JSONValue,
+        targetDescription: String,
+        command: String
+    ) -> ApprovalAsk {
+        let parsed = SecretEnvSpec.parse(arguments["secret_env"])
+        let mappingLines: [String]
+        let shortNames: [String]
+        switch parsed {
+        case .success(let bindings) where !bindings.isEmpty:
+            mappingLines = bindings.map { binding in
+                if let item = cachedItem(binding.secretID) {
+                    let sitePart = item.site.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let siteSuffix = sitePart.isEmpty ? "" : " · \(sitePart)"
+                    return "$\(binding.envVar) ← 「\(item.title)」[\(item.id)]\(siteSuffix)"
+                }
+                return "$\(binding.envVar) ← 编号 \(binding.secretID)（未找到条目）"
+            }
+            shortNames = bindings.map { binding in
+                if let item = cachedItem(binding.secretID) { return "「\(item.title)」→ $\(binding.envVar)" }
+                return "\(binding.secretID) → $\(binding.envVar)"
+            }
+        case .failure(let error):
+            mappingLines = [error.localizedDescription]
+            shortNames = ["参数待校验"]
+        default:
+            mappingLines = ["（未指定密文）"]
+            shortNames = []
+        }
+        let reason = Words.t("将信匣密文（\(shortNames.joined(separator: "、"))）注入到 \(targetDescription) 执行命令")
+        let detail = Words.t("执行目标：\(targetDescription)\n注入映射：\n" + mappingLines.joined(separator: "\n") + "\n说明：密文仅作为本次命令的环境变量注入，不会发给模型；请确认下方命令不会把密文打印或外传。")
+        return ApprovalAsk(
+            title: Words.t("从信匣注入密文执行命令"),
+            reason: reason,
+            detail: detail,
+            code: command.isEmpty ? nil : command,
+            forced: true
+        )
+    }
+
+    /// Resolves validated `secret_env` bindings into `[ENV_VAR: plaintext]` without ever exposing values to the model.
+    nonisolated static func resolveCommandSecretEnv(
+        _ raw: JSONValue?,
+        vaultAllowed: () -> Bool = { Grant.vault.policy != .off }
+    ) -> Result<[String: String], Error> {
+        switch SecretEnvSpec.parse(raw) {
+        case .failure(let error):
+            return .failure(error)
+        case .success(let bindings):
+            guard !bindings.isEmpty else { return .success([:]) }
+            guard Grant.vault.policy != .off, vaultAllowed() else {
+                return .failure(ProviderError(Words.t("「信匣」权限已关闭，不能向命令注入密文。")))
+            }
+            var env: [String: String] = [:]
+            for binding in bindings {
+                guard let item = cachedItem(binding.secretID) else {
+                    return .failure(ProviderError(Words.t("信匣里没有编号或名称为「\(binding.secretID)」的条目，请先用 vault_list 确认。")))
+                }
+                guard let value = secret(item.id), !value.isEmpty else {
+                    return .failure(ProviderError(Words.t("信匣条目「\(item.title)」没有保存密文，无法注入 $\(binding.envVar)。")))
+                }
+                env[binding.envVar] = value
+            }
+            return .success(env)
+        }
+    }
+
     func save(_ item: Item, secret: String?) {
         var item = item
         item.at = Date().timeIntervalSince1970 * 1000

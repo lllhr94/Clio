@@ -141,4 +141,33 @@ final class Batch1CopyComposerThinkingTests: XCTestCase {
         )
         XCTAssertEqual(resolvedEfforts, ["low", "high", "max"])
     }
+
+    func testSSHToolsAlwaysRegisteredAndSecretEnvRequiresForcedApproval() {
+        let sshTools = Hills.shared.sshTools()
+        let names = Set(sshTools.map(\.spec.name))
+        XCTAssertTrue(names.contains("ssh_run"), "ssh_run must stay registered even before hosts exist so same-turn ssh_add_host works immediately")
+        XCTAssertTrue(names.contains("ssh_job_start"))
+        XCTAssertTrue(names.contains("ssh_job_check"))
+        XCTAssertTrue(names.contains("ssh_job_stop"))
+
+        let sshRun = sshTools.first { $0.spec.name == "ssh_run" }
+        XCTAssertNotNil(sshRun)
+        // Normal ssh_run without secret_env delegates to Grant policy (nil tool-level forced ask).
+        XCTAssertNil(sshRun?.approval(for: .object(["host": .string("极空间NAS"), "command": .string("hostname")])))
+
+        // ssh_run with secret_env MUST emit a forced approval card displaying command and target.
+        let secretAsk = sshRun?.approval(for: .object([
+            "host": .string("极空间NAS"),
+            "command": .string("echo ok"),
+            "secret_env": .object(["NAS_PASS": .string("2049974d")]),
+        ]))
+        XCTAssertEqual(secretAsk?.forced, true)
+        XCTAssertEqual(secretAsk?.code, "echo ok")
+
+        // Vault disabled refuses resolution cleanly.
+        let denied = Secrets.resolveCommandSecretEnv(.object(["NAS_PASS": .string("2049974d")]), vaultAllowed: { false })
+        if case .success = denied {
+            XCTFail("Expected vault-disabled refusal")
+        }
+    }
 }

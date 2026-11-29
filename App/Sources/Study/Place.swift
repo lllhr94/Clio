@@ -113,6 +113,10 @@ struct LocalDeskHost: WorkspaceHost {
         try await DenHost().execStream(command, timeout: timeout, onOutput: onOutput)
     }
 
+    func execStream(_ command: String, timeout: Double, environment: [String: String], onOutput: @escaping @Sendable (String) -> Void) async throws -> ExecResult {
+        try await DenHost().execStream(command, timeout: timeout, environment: environment, onOutput: onOutput)
+    }
+
     nonisolated func readFile(_ path: String) async throws -> Data {
         switch try Workspace.parse(path) {
         case .desk(let url, _):
@@ -354,7 +358,11 @@ struct DenHost: WorkspaceHost {
     var canBackground: Bool { false }
 
     func execStream(_ command: String, timeout: Double, onOutput: @escaping @Sendable (String) -> Void) async throws -> ExecResult {
-        let result = await Den.shared.run("cd /root/desk 2>/dev/null; " + command, timeout: timeout, onOutput: onOutput)
+        try await execStream(command, timeout: timeout, environment: [:], onOutput: onOutput)
+    }
+
+    func execStream(_ command: String, timeout: Double, environment: [String: String], onOutput: @escaping @Sendable (String) -> Void) async throws -> ExecResult {
+        let result = await Den.shared.run("cd /root/desk 2>/dev/null; " + command, timeout: timeout, extraEnvironment: environment, onOutput: onOutput)
         var output = result.output
         if !result.errorOutput.isEmpty { output += (output.isEmpty ? "" : "\n") + result.errorOutput }
         return ExecResult(code: Int(result.code), output: output, timedOut: result.timedOut)

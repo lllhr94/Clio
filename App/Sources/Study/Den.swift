@@ -449,7 +449,9 @@ final class Den: ObservableObject {
 
     /// Runs a shell command. Stops waiting after `timeout` seconds and kills it.
     /// Runs one command. `onOutput` hears each line as it is printed.
-    func run(_ command: String, timeout: Double = 120, keep: Int = 400_000, shown: Bool = true, onOutput: (@Sendable (String) -> Void)? = nil) async -> Outcome {
+    /// `extraEnvironment` is merged directly into the child's POSIX `envp` (never interpolated into argv)
+    /// and its values are redacted from streamed output, stdout, and stderr.
+    func run(_ command: String, timeout: Double = 120, keep: Int = 400_000, shown: Bool = true, extraEnvironment: [String: String] = [:], onOutput: (@Sendable (String) -> Void)? = nil) async -> Outcome {
         while cleaningTemp {
             await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
                 cleanWaiters.append(continuation)
@@ -458,10 +460,10 @@ final class Den: ObservableObject {
                 return Outcome(code: -1, output: "", errorOutput: "命令已取消。", timedOut: false)
             }
         }
-        return await runExecutingCommand(command, timeout: timeout, keep: keep, shown: shown, onOutput: onOutput)
+        return await runExecutingCommand(command, timeout: timeout, keep: keep, shown: shown, extraEnvironment: extraEnvironment, onOutput: onOutput)
     }
 
-    private func runExecutingCommand(_ command: String, timeout: Double, keep: Int, shown: Bool, onOutput: (@Sendable (String) -> Void)?) async -> Outcome {
+    private func runExecutingCommand(_ command: String, timeout: Double, keep: Int, shown: Bool, extraEnvironment: [String: String] = [:], onOutput: (@Sendable (String) -> Void)?) async -> Outcome {
         guard await wake() else {
             if case .broken(let why) = state { return Outcome(code: -1, output: "", errorOutput: why, timedOut: false) }
             return Outcome(code: -1, output: "", errorOutput: Words.t("斗室没醒。"), timedOut: false)
@@ -473,19 +475,30 @@ final class Den: ObservableObject {
         if shown { note(.command, command) }
         let control = CommandControl()
         let printed = PrintedLines()
+        var shellEnv = NetworkRuntime.shared.shellEnvironment()
+        var injectedSecrets: [String] = []
+        for (envKey, envVal) in extraEnvironment where SecretEnvSpec.isValidEnvVarName(envKey) && !SecretEnvSpec.isReservedEnvVarName(envKey) {
+            shellEnv[envKey] = envVal
+            if !envVal.isEmpty { injectedSecrets.append(envVal) }
+        }
+        let secretsToMask = injectedSecrets
+        let redact: @Sendable (String) -> String = { raw in
+            let netClean = NetworkRuntime.shared.redactSecrets(in: raw)
+            if secretsToMask.isEmpty { return netClean }
+            return Shell.mask(netClean, secrets: [], injectedSecrets: secretsToMask)
+        }
         let receive: @Sendable (String, Bool) -> Void = { [weak self] rawLine, isError in
-            let line = NetworkRuntime.shared.redactSecrets(in: rawLine)
+            let line = redact(rawLine)
             printed.add(line)
             onOutput?(line)
             if shown { self?.buffer(Line(kind: isError ? .error : .out, text: line)) }
         }
-        let shellEnv = NetworkRuntime.shared.shellEnvironment()
         let result = await withTaskCancellationHandler {
             await withCheckedContinuation { continuation in
                 let once = Once(continuation)
                 let pid = DenKernel.run("cd /root 2>/dev/null; " + command, environment: shellEnv.isEmpty ? nil : shellEnv, maxOutput: maxKeep, onLine: receive, done: { code, output, errorOutput in
-                    let cleanOut = NetworkRuntime.shared.redactSecrets(in: output)
-                    var cleanErr = NetworkRuntime.shared.redactSecrets(in: errorOutput)
+                    let cleanOut = redact(output)
+                    var cleanErr = redact(errorOutput)
                     if code != 0, let hint = NetworkErrorDiagnostics.hint(for: cleanOut + "\n" + cleanErr) {
                         if !cleanErr.isEmpty && !cleanErr.hasSuffix("\n") { cleanErr += "\n" }
                         cleanErr += hint + "\n"

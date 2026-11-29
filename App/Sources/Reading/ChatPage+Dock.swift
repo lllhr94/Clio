@@ -1839,6 +1839,7 @@ private struct ChatActiveComposerAccessoryRow: View {
 private struct ChatComposerAccessoryCore: View {
     let chat: ChatModel
     @ObservedObject var team: TeamModel
+    @ObservedObject private var hills = Hills.shared
     let bot: BotInfo
     let dictationSlot: ChatDictationSlot
     let draftState: ChatDraft
@@ -1923,7 +1924,7 @@ private struct ChatComposerAccessoryCore: View {
                     if case .success(let urls) = result { withAnimation(Ink.Motion.settle) { onReceiveURLs(urls) } }
                 }
                 if expanded {
-                    if team.place(of: chat.key) != .desk {
+                    if team.place(of: chat.key) != .desk || !hills.hosts.isEmpty {
                         ChatPlaceChipView(chatKey: chat.key, team: team, notice: notice)
                             .transition(.opacity.combined(with: .scale(scale: 0.9)))
                     }

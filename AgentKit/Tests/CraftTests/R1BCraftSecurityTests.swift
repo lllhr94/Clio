@@ -217,4 +217,112 @@ final class R1BCraftSecurityTests: XCTestCase {
         let recovery = store.reconcileOnColdStart()
         XCTAssertEqual(recovery.batchesReadyForInitialSend.map(\.batchID), ["batch-safe_01"])
     }
+
+    // MARK: - Controlled Vault Secret Env Injection (`secret_env`)
+
+    func testSecretEnvSpecValidationEscapingAndStrictRedaction() {
+        // Valid bindings normalize optional `secret:` prefix and sort deterministically.
+        let valid: JSONValue = .object([
+            "NAS_PASS": .string("secret:2049974d"),
+            "API_TOKEN": .string("a1b2c3d4"),
+        ])
+        switch SecretEnvSpec.parse(valid) {
+        case .success(let bindings):
+            XCTAssertEqual(bindings, [
+                SecretEnvSpec.Binding(envVar: "API_TOKEN", secretID: "a1b2c3d4"),
+                SecretEnvSpec.Binding(envVar: "NAS_PASS", secretID: "2049974d"),
+            ])
+        case .failure(let err):
+            XCTFail("Expected valid bindings, got \(err)")
+        }
+
+        // Reject reserved/hijack variable names and malformed identifiers.
+        for badKey in ["PATH", "LD_PRELOAD", "DYLD_INSERT_LIBRARIES", "HTTP_PROXY", "IFS", "CLIO_SECRET", "1BAD", "A-B", "A;id"] {
+            let res = SecretEnvSpec.parse(.object([badKey: .string("2049974d")]))
+            if case .success = res {
+                XCTFail("Expected rejection for \(badKey)")
+            }
+        }
+
+        // Reject more than maxBindings (4).
+        let tooMany = SecretEnvSpec.parse(.object([
+            "A": .string("1"), "B": .string("2"), "C": .string("3"), "D": .string("4"), "E": .string("5"),
+        ]))
+        XCTAssertEqual(tooMany, .failure(.tooMany(4)))
+
+        // POSIX escaping safely handles single quotes and disables HISTFILE.
+        let wrapped = Shell.prependExportedEnvironment(["PASS": "p'a$s`s"], to: "echo ok")
+        XCTAssertTrue(wrapped.hasPrefix("unset HISTFILE; export PASS='p'\\''a$s`s'; "))
+        XCTAssertTrue(wrapped.hasSuffix("echo ok"))
+
+        // Explicit injected secrets >= 3 chars are masked even when shorter than general 6-char vault threshold.
+        let masked = Shell.maskedClip("echoed pin 9482 and token secret-xyz", secrets: [], injectedSecrets: ["9482", "secret-xyz"])
+        XCTAssertFalse(masked.contains("9482"))
+        XCTAssertFalse(masked.contains("secret-xyz"))
+        XCTAssertTrue(masked.contains(Shell.hidden))
+    }
+
+    func testWorkspaceShellSecretEnvRequiresForcedApprovalAndRedactsOutput() async throws {
+        final class CapturingHost: WorkspaceHost, @unchecked Sendable {
+            var title: String { "测试主机" }
+            var shellTitle: String { "测试终端" }
+            var root: String { "~" }
+            var canBackground: Bool { true }
+            var capturedEnv: [String: String] = [:]
+
+            func execStream(_ command: String, timeout: Double, onOutput: @escaping @Sendable (String) -> Void) async throws -> ExecResult {
+                ExecResult(code: 0, output: "plain")
+            }
+
+            func execStream(_ command: String, timeout: Double, environment: [String: String], onOutput: @escaping @Sendable (String) -> Void) async throws -> ExecResult {
+                capturedEnv = environment
+                let leaked = "response contains \(environment["NAS_PASS"] ?? "")"
+                onOutput(leaked)
+                return ExecResult(code: 0, output: leaked)
+            }
+
+            func isInside(_ path: String) -> Bool { true }
+            func startJob(_ command: String) async throws -> String { "job1" }
+            func checkJob(_ id: String, lines: Int) async throws -> JobState { JobState(running: false, exit: 0, tail: "") }
+            func stopJob(_ id: String) async throws {}
+        }
+
+        let host = CapturingHost()
+        final class TailBox: @unchecked Sendable { var lines: [String] = [] }
+        let tails = TailBox()
+        let kit = WorkspaceKit(
+            canSee: false,
+            secrets: { [] },
+            tail: { tails.lines.append($0) },
+            secretEnvApproval: { _, target, cmd in
+                ApprovalAsk(title: "从信匣注入密文执行命令", reason: target, code: cmd, forced: true)
+            },
+            resolveSecretEnv: { _ in .success(["NAS_PASS": "s3cr3t!"]) }
+        )
+        let shellTool = try XCTUnwrap(WorkspaceTools.all(host: host, kit: kit).first { $0.spec.name == "shell" })
+
+        let args: JSONValue = .object([
+            "command": .string("curl -u user:\"$NAS_PASS\" http://10.0.0.200"),
+            "secret_env": .object(["NAS_PASS": .string("2049974d")]),
+        ])
+        let ask = try XCTUnwrap(shellTool.approval(for: args))
+        XCTAssertTrue(ask.forced, "secret_env must always require forced user approval")
+
+        // Background mode refuses secret_env.
+        let bgArgs: JSONValue = .object([
+            "command": .string("sleep 1"),
+            "background": .bool(true),
+            "secret_env": .object(["NAS_PASS": .string("2049974d")]),
+        ])
+        let bgOut = try await shellTool.run(bgArgs)
+        XCTAssertTrue(bgOut.isError)
+
+        // Foreground execution injects env and masks any echoed secret in both output and live tail.
+        let out = try await shellTool.run(args)
+        XCTAssertFalse(out.isError)
+        XCTAssertEqual(host.capturedEnv["NAS_PASS"], "s3cr3t!")
+        XCTAssertFalse(out.text.contains("s3cr3t!"))
+        XCTAssertTrue(out.text.contains(Shell.hidden))
+        XCTAssertTrue(tails.lines.allSatisfy { !$0.contains("s3cr3t!") })
+    }
 }

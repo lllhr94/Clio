@@ -2116,12 +2116,26 @@ final class TeamModel: ObservableObject {
         } else {
             reloadImage = nil
         }
+        let chatGrantGate = liveChatMemoryGate
+        let allowVaultSecrets: @Sendable () -> Bool = {
+            Grant.vault.policy != .off && !chatGrantGate.isGrantDisabled(Grant.vault.rawValue, for: policyChat)
+        }
         let kit = WorkspaceKit(
             canSee: canSee,
             secrets: { Vault.allStrings() },
             beforeChange: { host, path in await Snapshots.shared.keep(key, place: code, host: host, path: path) },
             tail: { output.add($0) },
-            reloadImage: reloadImage
+            reloadImage: reloadImage,
+            secretEnvApproval: { arguments, targetTitle, command in
+                Secrets.formattedCommandSecretApproval(
+                    arguments: arguments,
+                    targetDescription: targetTitle,
+                    command: command
+                )
+            },
+            resolveSecretEnv: { raw in
+                Secrets.resolveCommandSecretEnv(raw, vaultAllowed: allowVaultSecrets)
+            }
         )
         all += WorkspaceTools.all(host: host, kit: kit)
         let deskHost = LocalDeskHost()
@@ -2141,7 +2155,7 @@ final class TeamModel: ObservableObject {
             ))
         }
         all += Phone.tools()
-        all += Hills.shared.sshTools()
+        all += Hills.shared.sshTools(allowVaultSecrets: allowVaultSecrets)
         all += GoogleTools.all()
         all.append(Self.planTool(key: key, team: self))
         all += SecretTools.all(botName: bot.name, chat: key, displayChat: approvalChat, subtasks: subtasks)
@@ -2150,7 +2164,6 @@ final class TeamModel: ObservableObject {
         for name in WorkspaceTools.names { grants[name] = workplace.grant(for: name) }
         grants["image_note"] = workplace.grant(for: "view_image")
         let off = Set(options(policyChat).off)
-        let chatGrantGate = liveChatMemoryGate
         let taintBook = taint
         let receipts = approvalReceipts
         let queue = approvalQueue
