@@ -60,6 +60,9 @@ public struct AnthropicModelCapabilities: Equatable, Sendable {
     public static func resolve(for model: String) -> AnthropicModelCapabilities {
         let name = model.lowercased()
         if AnthropicProvider.adaptive(name) {
+            let efforts = AnthropicProvider.supportsXHighEffort(name)
+                ? ["low", "medium", "high", "xhigh", "max"]
+                : ["low", "medium", "high", "max"]
             return AnthropicModelCapabilities(
                 thinkingMode: .adaptive,
                 canDisableThinking: true,
@@ -67,7 +70,7 @@ public struct AnthropicModelCapabilities: Equatable, Sendable {
                 maxOutputTokensCap: 64_000,
                 minBudgetTokens: 1024,
                 maxBudgetTokens: 32_000,
-                supportedEfforts: ["low", "medium", "high", "max"],
+                supportedEfforts: efforts,
                 allowsTemperatureWithThinking: false,
                 supportsParallelTools: true
             )
@@ -676,14 +679,24 @@ public struct AnthropicProvider: ModelProvider {
         return [wholeBlock]
     }
 
-    /// Claude 4.6 and later choose how long to think themselves and take an effort level; earlier ones take a token budget.
+    /// Claude 4.6 and later (including Claude 5 / Fable 5) use adaptive thinking with `output_config.effort`; earlier models take `budget_tokens`.
     static func adaptive(_ model: String) -> Bool {
         let name = model.lowercased()
-        guard let match = name.range(of: #"(opus|sonnet|haiku)-(\d{1,2})(?:[-.](\d{1,2}))?(?!\d)"#, options: .regularExpression) else { return false }
+        guard let match = name.range(of: #"(opus|sonnet|haiku|fable)-(\d{1,2})(?:[-.](\d{1,2}))?(?!\d)"#, options: .regularExpression) else { return false }
         let numbers = name[match].split { !$0.isNumber }.compactMap { Int($0) }
         guard let major = numbers.first else { return false }
         let minor = numbers.count > 1 ? numbers[1] : 0
         return major > 4 || (major == 4 && minor >= 6)
+    }
+
+    /// Claude 4.7+ and Claude 5+ (including Fable 5) support `xhigh` inside `output_config.effort`.
+    static func supportsXHighEffort(_ model: String) -> Bool {
+        let name = model.lowercased()
+        guard let match = name.range(of: #"(opus|sonnet|haiku|fable)-(\d{1,2})(?:[-.](\d{1,2}))?(?!\d)"#, options: .regularExpression) else { return false }
+        let numbers = name[match].split { !$0.isNumber }.compactMap { Int($0) }
+        guard let major = numbers.first else { return false }
+        let minor = numbers.count > 1 ? numbers[1] : 0
+        return major > 4 || (major == 4 && minor >= 7)
     }
 
     static func decode(_ payload: String) throws -> [StreamEvent] {

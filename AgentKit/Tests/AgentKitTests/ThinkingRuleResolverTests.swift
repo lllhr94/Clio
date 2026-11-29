@@ -916,4 +916,289 @@ final class ThinkingRuleResolverTests: XCTestCase {
         let medAliased = ThinkingRuleResolver.resolve(selection: .effort("medium"), contract: healedContract, style: .deepseek)
         XCTAssertEqual(medAliased.bodyFields["reasoning_effort"], .string("high"))
     }
+
+    func testAllMajorVendorsWireAndOfferingFidelity() throws {
+        let json: [String: Any] = [
+            "schemaVersion": 2,
+            "services": [
+                "anthropic": [
+                    "models": [
+                        "claude-opus-4-7": [
+                            "reasoning": true,
+                            "tool_call": true,
+                            "modalities": ["input": ["text", "image"]],
+                            "limit": ["context": 1_000_000, "output": 128_000],
+                            "reasoning_options": [
+                                ["type": "toggle"],
+                                ["type": "effort", "values": ["low", "medium", "high", "xhigh", "max"]],
+                            ],
+                        ],
+                        "claude-fable-5": [
+                            "reasoning": true,
+                            "tool_call": true,
+                            "modalities": ["input": ["text", "image"]],
+                            "limit": ["context": 1_000_000, "output": 128_000],
+                            "reasoning_options": [
+                                ["type": "effort", "values": ["low", "medium", "high", "xhigh", "max"]],
+                            ],
+                        ],
+                    ],
+                ],
+                "minimax-cn": [
+                    "models": [
+                        "MiniMax-M3": [
+                            "reasoning": true,
+                            "tool_call": true,
+                            "modalities": ["input": ["text"]],
+                            "limit": ["context": 1_000_000, "output": 128_000],
+                            "reasoning_options": [
+                                ["type": "toggle"],
+                            ],
+                        ],
+                        "MiniMax-M3.1-Flash": [
+                            "reasoning": true,
+                            "tool_call": true,
+                            "modalities": ["input": ["text"]],
+                            "limit": ["context": 1_000_000, "output": 128_000],
+                            "reasoning_options": [
+                                ["type": "effort", "values": ["low", "medium", "high", "xhigh", "max"]],
+                            ],
+                        ],
+                    ],
+                ],
+                "moonshotai-cn": [
+                    "models": [
+                        "kimi-k2.6": [
+                            "reasoning": true,
+                            "tool_call": true,
+                            "modalities": ["input": ["text"]],
+                            "limit": ["context": 262_144, "output": 65_536],
+                            "interleaved": ["field": "reasoning_content"],
+                            "reasoning_options": [
+                                ["type": "toggle"],
+                            ],
+                        ],
+                        "kimi-k3": [
+                            "reasoning": true,
+                            "tool_call": true,
+                            "modalities": ["input": ["text"]],
+                            "limit": ["context": 262_144, "output": 65_536],
+                            "interleaved": ["field": "reasoning_content"],
+                            "reasoning_options": [
+                                ["type": "effort", "values": ["low", "high", "max"]],
+                            ],
+                        ],
+                    ],
+                ],
+                "google": [
+                    "models": [
+                        "gemini-2.5-pro": [
+                            "reasoning": true,
+                            "tool_call": true,
+                            "modalities": ["input": ["text", "image"]],
+                            "limit": ["context": 1_048_576, "output": 65_536],
+                            "reasoning_options": [
+                                ["type": "budget_tokens", "min": 128, "max": 32_768],
+                            ],
+                        ],
+                        "gemma-4-31b-it": [
+                            "reasoning": true,
+                            "tool_call": true,
+                            "modalities": ["input": ["text"]],
+                            "limit": ["context": 128_000, "output": 8_192],
+                            "reasoning_options": [
+                                ["type": "toggle"],
+                            ],
+                        ],
+                    ],
+                ],
+                "alibaba-cn": [
+                    "models": [
+                        "deepseek-v3.2": [
+                            "reasoning": true,
+                            "tool_call": true,
+                            "modalities": ["input": ["text"]],
+                            "limit": ["context": 131_072, "output": 16_384],
+                            "reasoning_options": [
+                                ["type": "toggle"],
+                            ],
+                        ],
+                        "deepseek-r1": [
+                            "reasoning": true,
+                            "tool_call": false,
+                            "modalities": ["input": ["text"]],
+                            "limit": ["context": 131_072, "output": 16_384],
+                            "reasoning_options": [],
+                        ],
+                    ],
+                ],
+                "siliconflow-cn": [
+                    "models": [
+                        "deepseek-ai/DeepSeek-V4.1-Flash": [
+                            "reasoning": true,
+                            "tool_call": true,
+                            "modalities": ["input": ["text"]],
+                            "limit": ["context": 1_048_576, "output": 65_536],
+                            "interleaved": ["field": "reasoning_content"],
+                            "reasoning_options": [
+                                ["type": "toggle"],
+                                ["type": "effort", "values": ["high", "max"]],
+                            ],
+                        ],
+                        "zai-org/GLM-5.3": [
+                            "reasoning": true,
+                            "tool_call": true,
+                            "modalities": ["input": ["text"]],
+                            "limit": ["context": 200_000, "output": 65_536],
+                            "interleaved": ["field": "reasoning_content"],
+                            "reasoning_options": [
+                                ["type": "effort", "values": ["low", "high", "max"]],
+                            ],
+                        ],
+                        "deepseek-ai/DeepSeek-R1": [
+                            "reasoning": true,
+                            "tool_call": true,
+                            "modalities": ["input": ["text"]],
+                            "limit": ["context": 163_840, "output": 16_384],
+                            "reasoning_options": [
+                                ["type": "budget_tokens", "min": 128, "max": 32_768],
+                            ],
+                        ],
+                    ],
+                ],
+            ],
+        ]
+        let data = try JSONSerialization.data(withJSONObject: json)
+        let policy = ModelsDevCatalogSnapshot.ValidationPolicy(
+            maxBytes: 1_000_000,
+            minProviders: 5,
+            maxProviders: 50,
+            minModels: 10,
+            maxModels: 500,
+            minReasoningOptionsModels: 10,
+            minInterleavedModels: 3,
+            minValidModelFieldRatio: 0.7
+        )
+        let snapshot = try ModelsDevCatalogSnapshot.parseAndValidate(data: data, generation: 10, policy: policy)
+
+        // 1. Anthropic Claude Opus 4.7 & Fable 5 preserve `xhigh` via native `output_config.effort`.
+        for model in ["claude-opus-4-7", "claude-fable-5"] {
+            let key = EndpointContractKey(origin: "https://api.anthropic.com", protocolKind: "anthropic", route: "/v1/messages", modelID: model)
+            let contract = ThinkingRuleResolver.contract(for: key, style: nil, snapshot: snapshot)
+            let res = ThinkingRuleResolver.resolve(selection: .effort("xhigh"), contract: contract, style: nil)
+            XCTAssertEqual(res.bodyFields["thinking"], .object(["type": .string("adaptive")]))
+            XCTAssertEqual(res.bodyFields["output_config"], .object(["effort": .string("xhigh")]))
+            let body = AnthropicProvider.body(ModelRequest(model: model, system: "", messages: [.user("hi")], thinking: .high, thinkingBodyFields: res.bodyFields))
+            XCTAssertEqual((body["output_config"] as? [String: String])?["effort"], "xhigh")
+            XCTAssertEqual((body["thinking"] as? [String: String])?["type"], "adaptive")
+        }
+
+        // 2. MiniMax M3 (toggle) & M3.1-Flash (effort) emit real wire fields instead of empty `reasoning_split` only.
+        let mmM3 = ThinkingRuleResolver.contract(
+            for: EndpointContractKey(origin: "https://api.minimaxi.com", protocolKind: "openai", route: "/v1/chat/completions", modelID: "MiniMax-M3"),
+            style: .minimax,
+            snapshot: snapshot
+        )
+        XCTAssertEqual(mmM3.offeredSelections, [.inheritDefault, .explicitOff, .explicitOn()])
+        let mmM3Off = ThinkingRuleResolver.resolve(selection: .explicitOff, contract: mmM3, style: .minimax)
+        XCTAssertEqual(mmM3Off.bodyFields["thinking"], .object(["type": .string("disabled")]))
+        XCTAssertNil(mmM3Off.bodyFields["reasoning_split"])
+        let mmM3On = ThinkingRuleResolver.resolve(selection: .explicitOn(), contract: mmM3, style: .minimax)
+        XCTAssertEqual(mmM3On.bodyFields["thinking"], .object(["type": .string("enabled")]))
+        XCTAssertEqual(mmM3On.bodyFields["reasoning_split"], .bool(true))
+
+        let mmFlash = ThinkingRuleResolver.contract(
+            for: EndpointContractKey(origin: "https://api.minimaxi.com", protocolKind: "openai", route: "/v1/chat/completions", modelID: "MiniMax-M3.1-Flash"),
+            style: .minimax,
+            snapshot: snapshot
+        )
+        XCTAssertFalse(mmFlash.canExplicitlyDisable)
+        let mmFlashXHigh = ThinkingRuleResolver.resolve(selection: .effort("xhigh"), contract: mmFlash, style: .minimax)
+        XCTAssertEqual(mmFlashXHigh.bodyFields["reasoning_effort"], .string("xhigh"))
+        XCTAssertEqual(mmFlashXHigh.bodyFields["reasoning_split"], .bool(true))
+
+        // 3. Kimi K2.6 uses `thinking: {type}` (NO `reasoning_effort`); Kimi K3 uses `reasoning_effort` ONLY (NO `thinking`).
+        let k26 = ThinkingRuleResolver.contract(
+            for: EndpointContractKey(origin: "https://api.moonshot.cn", protocolKind: "openai", route: "/v1/chat/completions", modelID: "kimi-k2.6"),
+            style: .kimi,
+            snapshot: snapshot
+        )
+        XCTAssertEqual(k26.offeredSelections, [.inheritDefault, .explicitOff, .explicitOn()])
+        let k26Off = ThinkingRuleResolver.resolve(selection: .explicitOff, contract: k26, style: .kimi)
+        XCTAssertEqual(k26Off.bodyFields["thinking"], .object(["type": .string("disabled")]))
+        XCTAssertNil(k26Off.bodyFields["reasoning_effort"])
+        let k26On = ThinkingRuleResolver.resolve(selection: .explicitOn(), contract: k26, style: .kimi)
+        XCTAssertEqual(k26On.bodyFields["thinking"], .object(["type": .string("enabled")]))
+
+        let k3 = ThinkingRuleResolver.contract(
+            for: EndpointContractKey(origin: "https://api.moonshot.cn", protocolKind: "openai", route: "/v1/chat/completions", modelID: "kimi-k3"),
+            style: .kimi,
+            snapshot: snapshot
+        )
+        XCTAssertFalse(k3.canExplicitlyDisable)
+        XCTAssertEqual(k3.offeredSelections, [.inheritDefault, .effort("low"), .effort("high"), .effort("max")])
+        let k3Max = ThinkingRuleResolver.resolve(selection: .effort("max"), contract: k3, style: .kimi)
+        XCTAssertEqual(k3Max.bodyFields["reasoning_effort"], .string("max"))
+        XCTAssertNil(k3Max.bodyFields["thinking"])
+
+        // 4. Google Gemini 2.5 Pro (`budget_tokens min: 128`, no toggle) MUST NOT allow explicitOff; Gemma 4 toggle emits explicitOn.
+        let gemPro = ThinkingRuleResolver.contract(
+            for: EndpointContractKey(origin: "https://generativelanguage.googleapis.com", protocolKind: "openai", route: "/v1beta/openai/chat/completions", modelID: "gemini-2.5-pro"),
+            style: .gemini,
+            snapshot: snapshot
+        )
+        XCTAssertFalse(gemPro.canExplicitlyDisable)
+        XCTAssertFalse(gemPro.offeredSelections.contains(.explicitOff))
+
+        let gemma4 = ThinkingRuleResolver.contract(
+            for: EndpointContractKey(origin: "https://generativelanguage.googleapis.com", protocolKind: "openai", route: "/v1beta/openai/chat/completions", modelID: "gemma-4-31b-it"),
+            style: .gemini,
+            snapshot: snapshot
+        )
+        let gemma4On = ThinkingRuleResolver.resolve(selection: .explicitOn(), contract: gemma4, style: .gemini)
+        XCTAssertNotNil(gemma4On.bodyFields["reasoning_effort"])
+
+        // 5. Bailian `deepseek-v3.2` (toggleOnly) offers off/on only; `deepseek-r1` (forced) offers default only.
+        let bailianV32 = ThinkingRuleResolver.contract(
+            for: EndpointContractKey(origin: "https://dashscope.aliyuncs.com", protocolKind: "openai", route: "/compatible-mode/v1/chat/completions", modelID: "deepseek-v3.2"),
+            style: .qwen,
+            snapshot: snapshot
+        )
+        XCTAssertEqual(bailianV32.offeredSelections, [.inheritDefault, .explicitOff, .explicitOn()])
+
+        let bailianR1 = ThinkingRuleResolver.contract(
+            for: EndpointContractKey(origin: "https://dashscope.aliyuncs.com", protocolKind: "openai", route: "/compatible-mode/v1/chat/completions", modelID: "deepseek-r1"),
+            style: .qwen,
+            snapshot: snapshot
+        )
+        XCTAssertEqual(bailianR1.offeredSelections, [.inheritDefault])
+        XCTAssertFalse(bailianR1.canExplicitlyDisable)
+
+        // 6. SiliconFlow effort models emit `reasoning_effort` (no conflicting `thinking_budget`); R1 budgetOnly min 128 blocks explicitOff.
+        let sfDS = ThinkingRuleResolver.contract(
+            for: EndpointContractKey(origin: "https://api.siliconflow.cn", protocolKind: "openai", route: "/v1/chat/completions", modelID: "deepseek-ai/DeepSeek-V4.1-Flash"),
+            style: .qwen,
+            snapshot: snapshot
+        )
+        let sfDSMax = ThinkingRuleResolver.resolve(selection: .effort("max"), contract: sfDS, style: .qwen)
+        XCTAssertEqual(sfDSMax.bodyFields["reasoning_effort"], .string("max"))
+        XCTAssertEqual(sfDSMax.bodyFields["enable_thinking"], .bool(true))
+        XCTAssertNil(sfDSMax.bodyFields["thinking_budget"])
+
+        let sfGLM = ThinkingRuleResolver.contract(
+            for: EndpointContractKey(origin: "https://api.siliconflow.cn", protocolKind: "openai", route: "/v1/chat/completions", modelID: "zai-org/GLM-5.3"),
+            style: .qwen,
+            snapshot: snapshot
+        )
+        let sfGLMHigh = ThinkingRuleResolver.resolve(selection: .effort("high"), contract: sfGLM, style: .qwen)
+        XCTAssertEqual(sfGLMHigh.bodyFields["reasoning_effort"], .string("high"))
+        XCTAssertNil(sfGLMHigh.bodyFields["thinking_budget"])
+
+        let sfR1 = ThinkingRuleResolver.contract(
+            for: EndpointContractKey(origin: "https://api.siliconflow.cn", protocolKind: "openai", route: "/v1/chat/completions", modelID: "deepseek-ai/DeepSeek-R1"),
+            style: .qwen,
+            snapshot: snapshot
+        )
+        XCTAssertFalse(sfR1.canExplicitlyDisable)
+    }
 }

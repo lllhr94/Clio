@@ -1299,7 +1299,7 @@ struct ModelSheet: View {
             return []
         }
         var options: [ThinkingSelection] = []
-        if endpoint.kind == .anthropic || endpoint.thinkingStyle.canStop {
+        if endpoint.kind == .anthropic || endpoint.thinkingStyle.canStop || currentThinkingContract?.canExplicitlyDisable == true {
             options.append(.explicitOff)
         }
         var effortSet: Set<String> = []
@@ -1412,8 +1412,8 @@ struct ModelSheet: View {
     private func toggleEditableThinkingOption(_ option: ThinkingSelection) {
         guard let endpoint, let key = endpoint.contractKey(for: model) else { return }
         guard !(endpoint.kind.supportsThinkingStyleSelection && endpoint.thinkingStyle == .none) else { return }
-        let allowDisable = endpoint.kind == .anthropic || endpoint.thinkingStyle.canStop
         let current = team.thinkingContract(for: endpoint, model: model)
+        let allowDisable = endpoint.kind == .anthropic || endpoint.thinkingStyle.canStop || current.canExplicitlyDisable || current.matchResult.entry?.canToggleOff == true
         var canDisable = allowDisable && current.canExplicitlyDisable && current.offeredSelections.contains(.explicitOff)
         var efforts = current.offeredSelections.compactMap(\.effortName)
         switch option {

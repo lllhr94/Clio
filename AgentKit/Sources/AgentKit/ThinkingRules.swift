@@ -1340,7 +1340,8 @@ public enum ThinkingRuleResolver {
         if let manualRule, manualRule.isValid(for: key) {
             let effectiveStyle = manualRule.wireStyle ?? style ?? ThinkingStyle.guess(baseURL: key.origin)
             let wireDisabled = (key.protocolKind != "anthropic") && (effectiveStyle == ThinkingStyle.none)
-            let effectiveCanDisable = !wireDisabled && manualRule.canDisable && (key.protocolKind == "anthropic" || effectiveStyle.canStop)
+            let catalogAllowsOff = match.confidence == .authoritative && (match.entry?.canToggleOff == true)
+            let effectiveCanDisable = !wireDisabled && manualRule.canDisable && (key.protocolKind == "anthropic" || effectiveStyle.canStop || catalogAllowsOff)
             let isDeepSeekWire = (effectiveStyle == .deepseek) || (officialKey == "deepseek")
             let effectiveEfforts: [String]
             if wireDisabled {
@@ -1422,8 +1423,10 @@ public enum ThinkingRuleResolver {
                     if canDisable { offered.append(.explicitOff) }
                     if let entry, !entry.supportedEfforts.isEmpty {
                         offered += canonicalSortEfforts(entry.supportedEfforts).map { .effort($0) }
-                    } else {
+                    } else if let entry, entry.budgetMin != nil || entry.budgetMax != nil {
                         offered += [.effort("low"), .effort("medium"), .effort("high")]
+                    } else if entry?.reasoningMode == .toggleOnly {
+                        offered.append(.explicitOn())
                     }
                 }
                 return ConfirmedContract(
@@ -1520,8 +1523,11 @@ public enum ThinkingRuleResolver {
                 } else if entry.canToggleOff {
                     canDisable = true
                 } else if !entry.supportedEfforts.isEmpty {
-                    // Explicit effort list without `toggle` and without `"none"` (e.g. `gpt-5` minimal..high, `gpt-5-pro` high).
+                    // Explicit effort list without `toggle` and without `"none"` (e.g. `gpt-5` minimal..high, `gpt-5-pro` high, `gemini-3-flash` minimal..high).
                     canDisable = false
+                } else if entry.reasoningMode == .budgetOnly {
+                    // Budget-only model without `toggle`: only disableable if `budgetMin == 0` (e.g. `gemini-2.5-pro` & `DeepSeek-R1` have `min: 128` -> CANNOT disable).
+                    canDisable = (entry.budgetMin == 0)
                 } else {
                     canDisable = styleGuess.canStop && entry.reasoningMode != .forced
                 }
@@ -1859,6 +1865,50 @@ public enum ThinkingRuleResolver {
             guard isOffered else { return fields }
         }
 
+        // Anthropic Messages API contract (`thinking` + `output_config.effort`, preserving `xhigh`).
+        if contract.contractKey.protocolKind == "anthropic" {
+            let capabilities = AnthropicModelCapabilities.resolve(for: contract.contractKey.modelID)
+            switch selection {
+            case .explicitOff:
+                fields["thinking"] = .object(["type": .string("disabled")])
+            case .explicitOn(let budget):
+                if capabilities.thinkingMode == .adaptive {
+                    fields["thinking"] = .object(["type": .string("adaptive")])
+                } else if capabilities.thinkingMode == .budgeted {
+                    fields["thinking"] = .object([
+                        "type": .string("enabled"),
+                        "budget_tokens": .int(budget ?? 6000),
+                    ])
+                }
+            case .effort(let value, let budget):
+                let normalized = value.lowercased()
+                if capabilities.thinkingMode == .adaptive {
+                    fields["thinking"] = .object(["type": .string("adaptive")])
+                    let effectiveEffort = capabilities.supportedEfforts.contains(normalized)
+                        ? normalized
+                        : (capabilities.supportedEfforts.last ?? "high")
+                    fields["output_config"] = .object(["effort": .string(effectiveEffort)])
+                } else if capabilities.thinkingMode == .budgeted {
+                    let mappedBudget: Int = budget ?? {
+                        switch normalized {
+                        case "minimal", "low": return 2048
+                        case "medium": return 6000
+                        case "high": return 12_000
+                        case "xhigh", "max": return 20_000
+                        default: return 6000
+                        }
+                    }()
+                    fields["thinking"] = .object([
+                        "type": .string("enabled"),
+                        "budget_tokens": .int(mappedBudget),
+                    ])
+                }
+            default:
+                break
+            }
+            return fields
+        }
+
         // DeepSeek official contract.
         if contract.catalogProviderKey == "deepseek" || effectiveStyle == .deepseek {
             switch selection {
@@ -1871,6 +1921,47 @@ public enum ThinkingRuleResolver {
                 let wireEffort = (lower == "medium" || lower == "xhigh") ? "high" : lower
                 fields["thinking"] = .object(["type": .string("enabled")])
                 fields["reasoning_effort"] = .string(wireEffort)
+            default:
+                break
+            }
+            return fields
+        }
+
+        // Moonshot / Kimi contract: K2.6 toggle uses `thinking: {type}` (rejects `reasoning_effort`);
+        // K3 / K3.1 Pro uses top-level `reasoning_effort` ONLY (rejects `thinking`).
+        if contract.catalogProviderKey == "moonshotai" || contract.catalogProviderKey == "moonshotai-cn" || effectiveStyle == .kimi {
+            switch selection {
+            case .explicitOff:
+                if let offToken = contract.matchResult.entry?.explicitOffEffortToken {
+                    fields["reasoning_effort"] = .string(offToken)
+                } else {
+                    fields["thinking"] = .object(["type": .string("disabled")])
+                }
+            case .explicitOn:
+                fields["thinking"] = .object(["type": .string("enabled")])
+            case .effort(let value, _):
+                fields["reasoning_effort"] = .string(value)
+            default:
+                break
+            }
+            return fields
+        }
+
+        // MiniMax contract: M2.x forced (`reasoning_split: true`), M3 toggle (`thinking: {type}`),
+        // M3.1-Flash effort (`reasoning_effort: low..max`).
+        if contract.catalogProviderKey == "minimax" || contract.catalogProviderKey == "minimax-cn" || effectiveStyle == .minimax {
+            switch selection {
+            case .explicitOff:
+                fields.removeValue(forKey: "reasoning_split")
+                if let offToken = contract.matchResult.entry?.explicitOffEffortToken {
+                    fields["reasoning_effort"] = .string(offToken)
+                } else {
+                    fields["thinking"] = .object(["type": .string("disabled")])
+                }
+            case .explicitOn:
+                fields["thinking"] = .object(["type": .string("enabled")])
+            case .effort(let value, _):
+                fields["reasoning_effort"] = .string(value)
             default:
                 break
             }
@@ -1922,12 +2013,16 @@ public enum ThinkingRuleResolver {
             return fields
         }
 
-        // OpenAI / standard effort contract.
-        if contract.catalogProviderKey == "openai" || effectiveStyle == .effort || effectiveStyle == .gemini || effectiveStyle == .kimi || effectiveStyle == .grok {
+        // OpenAI / Gemini / Grok / standard effort contract.
+        if contract.catalogProviderKey == "openai" || effectiveStyle == .effort || effectiveStyle == .gemini || effectiveStyle == .grok {
             switch selection {
             case .explicitOff:
                 let offToken = contract.matchResult.entry?.explicitOffEffortToken ?? "none"
                 fields["reasoning_effort"] = .string(offToken)
+            case .explicitOn:
+                if effectiveStyle == .gemini {
+                    fields["reasoning_effort"] = .string("medium")
+                }
             case .effort(let value, _):
                 fields["reasoning_effort"] = .string(value)
             default:
@@ -1936,7 +2031,7 @@ public enum ThinkingRuleResolver {
             return fields
         }
 
-        // GLM / Doubao / Qwen fallback styles.
+        // GLM / Doubao / Qwen (including SiliconFlow / ModelScope) fallback styles.
         switch effectiveStyle {
         case .glm, .doubao:
             switch selection {
@@ -1958,10 +2053,16 @@ public enum ThinkingRuleResolver {
                 fields["enable_thinking"] = .bool(true)
                 if let budget { fields["thinking_budget"] = .int(budget) }
             case .effort(let value, let budget):
-                fields["enable_thinking"] = .bool(true)
                 if let budget {
+                    fields["enable_thinking"] = .bool(true)
                     fields["thinking_budget"] = .int(budget)
+                } else if let entry = contract.matchResult.entry, !entry.supportedEfforts.isEmpty {
+                    if entry.canToggleOff {
+                        fields["enable_thinking"] = .bool(true)
+                    }
+                    fields["reasoning_effort"] = .string(value)
                 } else {
+                    fields["enable_thinking"] = .bool(true)
                     let mappedBudget: Int? = switch value {
                     case "minimal", "low": 1024
                     case "medium": 4096

@@ -339,6 +339,7 @@ final class TeamModel: ObservableObject {
         let canDisable = resolved.contract.isKnownContract && resolved.contract.canExplicitlyDisable
         // Small jobs (titles, summaries) use `preferLowLatency`: disable thinking when confirmed, else omit and keep budget roomy.
         agent.thinking = canDisable ? .off : .auto
+        agent.thinkingBodyFields = resolved.bodyFields
         agent.outputLimit = canDisable ? 60 : 400
         return agent
     }
@@ -354,6 +355,7 @@ final class TeamModel: ObservableObject {
         let resolved = resolvedThinking(for: key, endpoint: found.endpoint, model: found.model, intent: .preferLowLatency)
         let canDisable = resolved.contract.isKnownContract && resolved.contract.canExplicitlyDisable
         agent.thinking = canDisable ? .off : .auto
+        agent.thinkingBodyFields = resolved.bodyFields
         agent.outputLimit = canDisable ? 60 : 400
         return agent
     }
@@ -1302,18 +1304,14 @@ final class TeamModel: ObservableObject {
         switch thinkingResolution.fulfillment {
         case .fulfilled(let effective, _, _):
             agent.thinking = effective.approximateLegacyThinking
-            if endpoint.kind.isOpenAIFamily {
-                agent.thinkingBodyFields = thinkingResolution.bodyFields
-            }
+            agent.thinkingBodyFields = thinkingResolution.bodyFields
         case .unfulfilledExplicitOff(let reason):
             sharedRetries?.recordExplicitOffRejected()
             fail(key, reason)
             return false
         case .unfulfilledSelection:
             agent.thinking = .auto
-            if endpoint.kind.isOpenAIFamily {
-                agent.thinkingBodyFields = thinkingResolution.bodyFields
-            }
+            agent.thinkingBodyFields = thinkingResolution.bodyFields
         }
         agent.inbox = { [weak self] in
             guard !passState.passed else { return [] }
