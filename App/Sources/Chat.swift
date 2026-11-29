@@ -856,6 +856,13 @@ final class ChatModel {
 
     private static func demoLines(for bot: BotInfo) -> [ChatLine] {
         #if DEBUG
+        if Shots.name == "model-error" {
+            let advice = Explain.model(ProviderError(status: 429, "slow down"), service: "演示服务")
+            return [
+                ChatLine(id: "err-u1", kind: .user, text: "帮我看看周末的天气。"),
+                ChatLine(id: "err-b1", kind: .note, text: advice.title + "\n" + advice.detail, next: advice.next),
+            ]
+        }
         if Shots.name == "chat-visuals" {
             return [
                 ChatLine(id: "vis-u1", kind: .user, text: "帮我梳理半导体洁净室与存储扩产板块的核心逻辑、订单趋势和产业链传导"),

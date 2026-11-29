@@ -1403,7 +1403,7 @@
     "tabChats": "絮语",
     "tabMemory": "拾遗",
     "tabFiles": "书案",
-    "emptyHint": "输入关键词，一次翻找絮语、拾遗与书案里的文档（含 PDF）。",
+    "emptyHint": "输入关键词，一次翻找絮语、拾遗与书案里的文档（含 PDF / Office）。",
     "noResults": "没有找到和「%@」相关的内容。",
     "seeAll": "看全部 %lld 条",
     "sectionChats": "絮语录",

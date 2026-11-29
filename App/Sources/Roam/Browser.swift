@@ -1317,7 +1317,8 @@ struct RoamPage: View {
                 Button(L.t("actions.done")) {
                     dismiss()
                 }
-                .buttonStyle(PressStyle())
+                .buttonStyle(.glass)
+                .buttonBorderShape(.capsule)
             }
             .padding(.horizontal, Ink.Space.m)
             .padding(.vertical, Ink.Space.s)
