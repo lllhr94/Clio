@@ -237,7 +237,13 @@ final class ConnectorWork: ObservableObject {
         let existing = server(of: connector)
         var entry = existing ?? Hills.Server(name: connector.name, url: connector.url)
         if let options { options.save(server: entry.id, url: entry.url) }
-        if connector.serverId == nil { entry.connector = connector.id }
+        if connector.serverId == nil {
+            entry.connector = connector.id
+            if entry.url == "https://rube.app/mcp" {
+                entry.url = connector.url
+                entry.name = connector.name
+            }
+        }
         entry.enabled = true
         var token: String?
         var shouldForgetOAuth = false
@@ -415,7 +421,11 @@ private struct ConnectorDetail: View {
     @ViewBuilder
     private var connectionProblem: some View {
         if let problem = problem ?? server.flatMap({ hills.lastError[$0.id] }) {
-            Text(problem).font(Ink.footnote).foregroundStyle(Ink.stop).multilineTextAlignment(.center)
+            Text(problem)
+                .font(Ink.footnote)
+                .foregroundStyle(Ink.stop)
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
         }
     }
 
@@ -426,7 +436,10 @@ private struct ConnectorDetail: View {
             VStack(spacing: Ink.Space.s) {
                 bigButton(L.format("actions.signInWithProvider", connector.name)) { go(token: nil) }
                 connectionProblem
-                Text(L.format("connectors.signInNote", connector.name)).font(Ink.footnote).foregroundStyle(Ink.inkSoft)
+                Text(connector.oauthNote ?? L.format("connectors.signInNote", connector.name))
+                    .font(Ink.footnote)
+                    .foregroundStyle(Ink.inkSoft)
+                    .multilineTextAlignment(.center)
             }
             MCPLoginOptionsFields(options: $options)
             tokenBox(title: "或者粘贴令牌", placeholder: "访问令牌（Access Token）", page: connector.tokenPage)
@@ -614,6 +627,8 @@ struct Connector: Identifiable, Hashable {
     var serverId: String? = nil
     /// Where to make a token, for connecting without signing in.
     var tokenPage: String? = nil
+    /// Optional provider-specific note shown under the sign-in button (e.g. providers without open DCR).
+    var oauthNote: String? = nil
     /// Where its icon is fetched from (see `BrandIcon`).
     let domain: String?
     /// The letter on its tile until (or unless) its icon arrives: 「N」, 「高」.
@@ -621,7 +636,7 @@ struct Connector: Identifiable, Hashable {
     private let searchKey: String
 
     private static let knownDomains: [String: String] = [
-        "amap": "amap.com", "rube": "rube.app", "zapier": "zapier.com", "notion": "notion.so", "linear": "linear.app",
+        "amap": "amap.com", "rube": "composio.dev", "zapier": "zapier.com", "notion": "notion.so", "linear": "linear.app",
         "atlassian": "atlassian.com", "asana": "asana.com", "monday": "monday.com", "airtable": "airtable.com", "box": "box.com",
         "canva": "canva.com", "figma": "figma.com", "github": "github.com", "sentry": "sentry.io", "vercel": "vercel.com",
         "supabase": "supabase.com", "stripe": "stripe.com", "cloudflare": "cloudflare.com", "netlify": "netlify.com",
@@ -636,9 +651,9 @@ struct Connector: Identifiable, Hashable {
     ]
     private static let tileColors: [Color] = [Ink.Tile.dai, Ink.Tile.xiang, Ink.Tile.zhu, Ink.Tile.teng, Ink.Tile.yan, Ink.Tile.mo]
 
-    init(id: String, name: String, icon: String, line: String, url: String, auth: Auth, group: String, serverId: String? = nil, tokenPage: String? = nil) {
+    init(id: String, name: String, icon: String, line: String, url: String, auth: Auth, group: String, serverId: String? = nil, tokenPage: String? = nil, oauthNote: String? = nil) {
         self.id = id; self.name = name; self.icon = icon; self.line = line; self.url = url
-        self.auth = auth; self.group = group; self.serverId = serverId; self.tokenPage = tokenPage
+        self.auth = auth; self.group = group; self.serverId = serverId; self.tokenPage = tokenPage; self.oauthNote = oauthNote
         self.domain = Self.knownDomains[id] ?? URL(string: url)?.host
         self.mark = (name.first.map(String.init) ?? "?").uppercased()
         self.searchKey = "\(name)\n\(line)\n\(group)".lowercased()
@@ -658,6 +673,7 @@ struct Connector: Identifiable, Hashable {
             && lhs.group == rhs.group
             && lhs.serverId == rhs.serverId
             && lhs.tokenPage == rhs.tokenPage
+            && lhs.oauthNote == rhs.oauthNote
     }
 
     func hash(into hasher: inout Hasher) {
@@ -670,6 +686,7 @@ struct Connector: Identifiable, Hashable {
         hasher.combine(group)
         hasher.combine(serverId)
         hasher.combine(tokenPage)
+        hasher.combine(oauthNote)
     }
 
     /// A colour of its own, the same every time.
@@ -693,7 +710,7 @@ struct Connector: Identifiable, Hashable {
                                      "在这个应用里点「添加 Key」，服务平台选「Web 服务」。",
                                      "把这个 Key 粘到下面。个人开发者每天有免费额度。"]), group: "地图与出行"),
 
-        Connector(id: "rube", name: "Rube（Composio）", icon: "square.grid.3x3", line: "登录一次，再在它那里连 Gmail、谷歌日历和云盘、Slack 等几百个 App。数据会经过 Composio", url: "https://rube.app/mcp",
+        Connector(id: "rube", name: "Composio（原 Rube）", icon: "square.grid.3x3", line: "登录一次，再在它那里连 Gmail、谷歌日历和云盘、Slack 等几百个 App。数据会经过 Composio", url: "https://connect.composio.dev/mcp",
                   auth: .oauth, group: "一个账号连一堆"),
         Connector(id: "zapier", name: "Zapier", icon: "bolt.horizontal", line: "在 Zapier 里挑好要给的动作（发邮件、记表格…），每次调用扣 Zapier 的额度", url: "https://mcp.zapier.com/api/v1/connect",
                   auth: .key(title: "连接令牌", page: "https://mcp.zapier.com", query: nil,
@@ -704,16 +721,23 @@ struct Connector: Identifiable, Hashable {
         Connector(id: "notion", name: "Notion", icon: "doc.text", line: "搜索、读写你的页面和数据库", url: "https://mcp.notion.com/mcp", auth: .oauth, group: "文档与资料"),
         Connector(id: "linear", name: "Linear", icon: "checklist", line: "查、建、改议题和项目", url: "https://mcp.linear.app/mcp", auth: .oauth, group: "协作办公"),
         Connector(id: "atlassian", name: "Jira 与 Confluence", icon: "rectangle.3.group", line: "Atlassian：查改 Jira 议题，读写 Confluence 页面", url: "https://mcp.atlassian.com/v1/mcp", auth: .oauth, group: "协作办公"),
-        Connector(id: "asana", name: "Asana", icon: "circle.grid.cross", line: "任务、项目、负责人", url: "https://mcp.asana.com/v2/mcp", auth: .oauth, group: "协作办公"),
+        Connector(id: "asana", name: "Asana", icon: "circle.grid.cross", line: "任务、项目、负责人", url: "https://mcp.asana.com/v2/mcp", auth: .oauth, group: "协作办公",
+                  tokenPage: "https://app.asana.com/0/my-apps",
+                  oauthNote: "Asana 暂未开放自动注册：推荐点下方「生成」获取个人访问令牌直连，或在「登录选项」填写自建 MCP 应用的客户端 ID 与回调地址后再点登录。"),
         Connector(id: "monday", name: "monday.com", icon: "tablecells", line: "看板、条目和更新", url: "https://mcp.monday.com/mcp", auth: .oauth, group: "协作办公"),
         Connector(id: "airtable", name: "Airtable", icon: "square.stack.3d.up", line: "读写你的表格和记录", url: "https://mcp.airtable.com/mcp", auth: .oauth, group: "文档与资料"),
-        Connector(id: "box", name: "Box", icon: "shippingbox", line: "找、读 Box 云盘里的文件", url: "https://mcp.box.com", auth: .oauth, group: "文档与资料"),
+        Connector(id: "box", name: "Box", icon: "shippingbox", line: "找、读 Box 云盘里的文件", url: "https://mcp.box.com", auth: .oauth, group: "文档与资料",
+                  tokenPage: "https://app.box.com/developers/console",
+                  oauthNote: "Box 暂未开放自动注册：请在 Box 开发者控制台登记应用并填入「登录选项」客户端 ID，或直接在下方粘贴访问令牌连接。"),
 
         Connector(id: "canva", name: "Canva", icon: "paintpalette", line: "找设计、按模板生成设计、导出", url: "https://mcp.canva.com/mcp", auth: .oauth, group: "设计"),
-        Connector(id: "figma", name: "Figma", icon: "pencil.and.ruler", line: "读设计稿的结构、样式和变量", url: "https://mcp.figma.com/mcp", auth: .oauth, group: "设计"),
+        Connector(id: "figma", name: "Figma", icon: "pencil.and.ruler", line: "读设计稿的结构、样式和变量", url: "https://mcp.figma.com/mcp", auth: .oauth, group: "设计",
+                  tokenPage: "https://www.figma.com/settings",
+                  oauthNote: "Figma 远程 MCP 的自动客户端注册目前仅向白名单客户端开放；若点登录返回 403，可在下方粘贴个人访问令牌（Personal Access Token）或在「登录选项」填写客户端 ID。"),
 
         Connector(id: "github", name: "GitHub", icon: "chevron.left.forwardslash.chevron.right", line: "仓库、代码、Issue 和拉取请求", url: "https://api.githubcopilot.com/mcp/",
-                  auth: .oauth, group: "开发", tokenPage: "https://github.com/settings/personal-access-tokens/new"),
+                  auth: .oauth, group: "开发", tokenPage: "https://github.com/settings/personal-access-tokens/new",
+                  oauthNote: "GitHub 暂未开放免登记自动登录：推荐点下方「生成」创建个人访问令牌（PAT）直连，或在「登录选项」填入自建 OAuth 应用的客户端 ID 与回调地址后再点登录。"),
         Connector(id: "sentry", name: "Sentry", icon: "ant", line: "查报错、问题和发布", url: "https://mcp.sentry.dev/mcp", auth: .oauth, group: "开发"),
         Connector(id: "vercel", name: "Vercel", icon: "triangle", line: "项目、部署和日志", url: "https://mcp.vercel.com", auth: .oauth, group: "开发"),
         Connector(id: "supabase", name: "Supabase", icon: "cylinder.split.1x2", line: "数据库表、查询和项目设置", url: "https://mcp.supabase.com/mcp", auth: .oauth, group: "开发"),

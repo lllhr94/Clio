@@ -14,11 +14,23 @@ public enum URLAccessPurpose: Equatable, Sendable {
         }
     }
 
-    public func allows(_ url: URL, policy: PrivateNetworkPolicy = .shared) async -> Bool {
-        guard acceptsURL(url) else { return false }
+    public func evaluate(_ url: URL, policy: PrivateNetworkPolicy = .shared) async -> PrivateNetworkPolicy.Evaluation {
+        guard acceptsURL(url) else {
+            return PrivateNetworkPolicy.Evaluation(
+                allowed: false,
+                domain: .authorizedPrivate,
+                diagnostic: .unauthorizedPrivate,
+                matchedGrant: nil,
+                reason: nil
+            )
+        }
         return await policy.evaluateAsync(
             url: url, action: .read, allowAuthorizedPrivate: false, hasCredentials: self == .oauthEndpoint
-        ).allowed
+        )
+    }
+
+    public func allows(_ url: URL, policy: PrivateNetworkPolicy = .shared) async -> Bool {
+        await evaluate(url, policy: policy).allowed
     }
 }
 
@@ -154,6 +166,37 @@ public enum MCPDiscoveryPolicy {
         return canonical.replacingOccurrences(of: "/+$", with: "", options: .regularExpression)
     }
 
+    /// Strict RFC 9728 resource match:
+    /// - Exact match modulo trailing slash (`https://mcp.vercel.com/` == `https://mcp.vercel.com`)
+    /// - Or parent-origin / path-segment prefix match on the EXACT same scheme+host+port
+    ///   (`https://mcp.airtable.com` covers `https://mcp.airtable.com/mcp`, never `/mcp2` or another host).
+    public static func resourceMatches(declared: URL, target: URL) -> Bool {
+        guard declared.query == nil, declared.fragment == nil,
+              let dCanon = canonicalResource(declared),
+              let tCanon = canonicalResource(target),
+              let dParts = URLComponents(string: dCanon),
+              let tParts = URLComponents(string: tCanon),
+              dParts.scheme == tParts.scheme,
+              dParts.host == tParts.host,
+              dParts.port == tParts.port else { return false }
+        let dPath = dParts.percentEncodedPath.replacingOccurrences(of: "/+$", with: "", options: .regularExpression)
+        let tPath = tParts.percentEncodedPath.replacingOccurrences(of: "/+$", with: "", options: .regularExpression)
+        if dPath == tPath { return true }
+        if dPath.isEmpty { return true }
+        return tPath.hasPrefix(dPath + "/")
+    }
+
+    /// Safe same-origin issuer URL for MCP 2025-03-26 servers (e.g. Atlassian) that expose
+    /// `/.well-known/oauth-authorization-server` directly on their origin without RFC 9728 protected-resource metadata.
+    public static func legacySameOriginIssuer(for resource: URL) -> URL? {
+        guard let canonical = canonicalResource(resource),
+              var parts = URLComponents(string: canonical) else { return nil }
+        parts.percentEncodedPath = ""
+        parts.query = nil
+        parts.fragment = nil
+        return parts.url
+    }
+
     private static func wellKnown(_ url: URL, _ name: String) -> (path: URL, root: URL)? {
         guard let canonical = canonicalResource(url), var parts = URLComponents(string: canonical) else { return nil }
         let path = parts.percentEncodedPath == "/" ? "" : parts.percentEncodedPath
@@ -188,6 +231,7 @@ public enum MCPDiscoveryPolicy {
         public let tokenEndpoint: URL
         public let registrationEndpoint: URL?
         public let codeChallengeMethodsSupported: [String]?
+        public let tokenEndpointAuthMethodsSupported: [String]?
 
         private enum CodingKeys: String, CodingKey {
             case issuer
@@ -195,6 +239,7 @@ public enum MCPDiscoveryPolicy {
             case tokenEndpoint = "token_endpoint"
             case registrationEndpoint = "registration_endpoint"
             case codeChallengeMethodsSupported = "code_challenge_methods_supported"
+            case tokenEndpointAuthMethodsSupported = "token_endpoint_auth_methods_supported"
         }
     }
 

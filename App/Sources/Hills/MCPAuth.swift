@@ -248,13 +248,13 @@ final class MCPAuth {
             if let cached = Self.registrationCacheLock.withLock({ Vault.load(Client.self, key: slot) }) {
                 client = cached
             } else {
-                client = try await Self.register(at: registration, redirect: redirect)
+                client = try await Self.register(at: registration, redirect: redirect, authMethods: metadata.tokenEndpointAuthMethodsSupported)
                 try gate.withCurrentEpoch(attempt.baseEpoch) { _ in
                     try Self.registrationCacheLock.withLock { try Vault.saveResult(client, as: slot).get() }
                 }
             }
         } else {
-            throw ProviderError("此服务需要预先登记客户端，请填写客户端 ID。")
+            throw ProviderError("该服务暂未开放自动注册，请展开「登录选项」填写自建客户端 ID，或改用下方访问令牌连接。")
         }
 
         let page = try Self.authorizationURL(
@@ -484,16 +484,25 @@ final class MCPAuth {
             throw ProviderError("服务地址无效。")
         }
         let pointer = challenge.parameters["resource_metadata"].flatMap { URL(string: $0) }
-        let resource: ResourceMetadata = try await metadata(
-            from: MCPDiscoveryPolicy.resourceMetadataCandidates(resource: target, pointer: pointer)
-        )
-        guard MCPDiscoveryPolicy.canonicalResource(resource.resource) == canonical,
-              resource.resource.query == nil, resource.resource.fragment == nil,
-              let issuer = resource.authorization_servers.first else {
-            throw ProviderError("登录发现信息与此服务不匹配。")
+        do {
+            let resource: ResourceMetadata = try await metadata(
+                from: MCPDiscoveryPolicy.resourceMetadataCandidates(resource: target, pointer: pointer)
+            )
+            guard MCPDiscoveryPolicy.resourceMatches(declared: resource.resource, target: target),
+                  let issuer = resource.authorization_servers.first else {
+                throw ProviderError("登录发现信息与此服务不匹配。")
+            }
+            try await requirePublicHTTPS(issuer)
+            let effectiveResource = MCPDiscoveryPolicy.canonicalResource(resource.resource) ?? canonical
+            return try await discoverIssuer(issuer, resource: effectiveResource, challenge: challenge, minimumScope: minimumScope)
+        } catch let http as OAuthHTTPError where [404, 405, 410].contains(http.status) {
+            // Safe MCP 2025-03-26 fallback: same-origin authorization server discovery (e.g. Atlassian).
+            guard let sameOrigin = MCPDiscoveryPolicy.legacySameOriginIssuer(for: target) else {
+                throw http
+            }
+            try await requirePublicHTTPS(sameOrigin)
+            return try await discoverIssuer(sameOrigin, resource: canonical, challenge: challenge, minimumScope: minimumScope)
         }
-        try await requirePublicHTTPS(issuer)
-        return try await discoverIssuer(issuer, resource: canonical, challenge: challenge, minimumScope: minimumScope)
     }
 
     private nonisolated static func discoverIssuer(
@@ -535,24 +544,64 @@ final class MCPAuth {
         throw unavailable
     }
 
-    private nonisolated static func register(at endpoint: URL, redirect: URL) async throws -> Client {
+    private nonisolated static func register(at endpoint: URL, redirect: URL, authMethods: [String]? = nil) async throws -> Client {
         try await requirePublicHTTPS(endpoint)
         var registration = URLRequest(url: endpoint, timeoutInterval: 30)
         registration.httpMethod = "POST"
         registration.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        let preferredMethod: String = {
+            guard let methods = authMethods, !methods.isEmpty else { return "none" }
+            if methods.contains("none") { return "none" }
+            if methods.contains("client_secret_post") { return "client_secret_post" }
+            return "none"
+        }()
         let body: JSONValue = [
             "client_name": "Clio", "redirect_uris": [.string(redirect.absoluteString)],
             "grant_types": ["authorization_code", "refresh_token"], "response_types": ["code"],
-            "token_endpoint_auth_method": "none",
+            "token_endpoint_auth_method": .string(preferredMethod),
         ]
         registration.httpBody = Data(body.compact.utf8)
-        let data = try await request(registration)
+        let data: Data
+        do {
+            data = try await request(registration)
+        } catch let http as OAuthHTTPError where http.status == 403 {
+            throw ProviderError("该服务的自动客户端注册受限（HTTP 403），可能仅对白名单客户端开放。可展开「登录选项」填写自建客户端 ID，或改用下方访问令牌连接。")
+        }
         let reply = JSONValue.parse(String(decoding: data, as: UTF8.self))
         guard let id = reply?["client_id"]?.string, !id.isEmpty else {
             throw ProviderError("登记响应未返回客户端 ID。")
         }
         return Client(id: id, clientSecret: reply?["client_secret"]?.string)
     }
+
+    #if DEBUG
+    /// Non-interactive on-device probe verifying discovery, DCR, and authorization URL readiness for a connector.
+    nonisolated static func probeLoginReadiness(url raw: String) async -> (ok: Bool, detail: String) {
+        do {
+            guard let ch = try await challenge(at: raw) else {
+                return (true, "免登录直连(200)")
+            }
+            let disc = try await discover(raw, challenge: ch, minimumScope: nil)
+            guard let reg = disc.server.registrationEndpoint else {
+                return (false, "无DCR(需PAT/ClientID)")
+            }
+            let redirect = URL(string: "http://127.0.0.1:54321/callback")!
+            let client = try await register(at: reg, redirect: redirect, authMethods: disc.server.tokenEndpointAuthMethodsSupported)
+            let page = try authorizationURL(
+                endpoint: disc.server.authorizationEndpoint,
+                client: client.id,
+                redirect: redirect,
+                resource: disc.resource,
+                scope: disc.scope,
+                state: "probe",
+                verifier: "clio_probe_verifier_1234567890123456789012345"
+            )
+            return (true, "可开登录页 \(page.host ?? "")")
+        } catch {
+            return (false, error.localizedDescription)
+        }
+    }
+    #endif
 
     private nonisolated static func post(
         _ endpoint: URL, form: [String: String], resource: String, prevalidated: Bool = false
@@ -591,7 +640,15 @@ final class MCPAuth {
     }
 
     private nonisolated static func requirePublicHTTPS(_ url: URL) async throws {
-        guard url.fragment == nil, await URLAccessPurpose.oauthEndpoint.allows(url) else {
+        guard url.fragment == nil else {
+            throw ProviderError("登录端点必须使用 HTTPS 公网地址。")
+        }
+        let eval = await URLAccessPurpose.oauthEndpoint.evaluate(url)
+        guard eval.allowed else {
+            if let reason = eval.reason,
+               eval.diagnostic == .fakeIPPlaceholder || eval.diagnostic == .mixedDNSAnomaly {
+                throw ProviderError(reason)
+            }
             throw ProviderError("登录端点必须使用 HTTPS 公网地址。")
         }
     }

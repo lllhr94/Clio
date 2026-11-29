@@ -1,3 +1,4 @@
+import AgentKit
 import Craft
 import CryptoKit
 import Foundation
@@ -85,7 +86,14 @@ enum OpenRouterKeyOAuth {
         let code = try await OpenRouterLoopback(attempt: attempt).open()
         try Task.checkCancellation()
         let endpoint = URL(string: "https://openrouter.ai/api/v1/auth/keys")!
-        guard await URLAccessPurpose.oauthEndpoint.allows(endpoint) else { throw Failure.unreachable }
+        let eval = await URLAccessPurpose.oauthEndpoint.evaluate(endpoint)
+        guard eval.allowed else {
+            if let reason = eval.reason,
+               eval.diagnostic == .fakeIPPlaceholder || eval.diagnostic == .mixedDNSAnomaly {
+                throw ProviderError(reason)
+            }
+            throw Failure.unreachable
+        }
         var request = URLRequest(url: endpoint, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 20)
         request.httpMethod = "POST"
         request.httpShouldHandleCookies = false

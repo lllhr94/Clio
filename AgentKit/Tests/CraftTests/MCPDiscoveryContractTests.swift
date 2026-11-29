@@ -36,6 +36,44 @@ final class MCPDiscoveryContractTests: XCTestCase {
         XCTAssertEqual(MCPDiscoveryPolicy.resourceMetadataCandidates(resource: root, pointer: nil).count, 1)
     }
 
+    func testResourceMatchesHandlesTrailingSlashAndOriginPrefixSafely() {
+        // Trailing slash equivalence (e.g. Vercel / Box)
+        XCTAssertTrue(MCPDiscoveryPolicy.resourceMatches(
+            declared: URL(string: "https://mcp.vercel.com/")!,
+            target: URL(string: "https://mcp.vercel.com")!
+        ))
+        // Parent origin prefix (e.g. Airtable)
+        XCTAssertTrue(MCPDiscoveryPolicy.resourceMatches(
+            declared: URL(string: "https://mcp.airtable.com")!,
+            target: URL(string: "https://mcp.airtable.com/mcp")!
+        ))
+        XCTAssertTrue(MCPDiscoveryPolicy.resourceMatches(
+            declared: URL(string: "https://mcp.example.com/v1/")!,
+            target: URL(string: "https://mcp.example.com/v1/mcp")!
+        ))
+        // Strict rejections: sibling path, child claiming parent, different host/port/scheme, query
+        XCTAssertFalse(MCPDiscoveryPolicy.resourceMatches(
+            declared: URL(string: "https://mcp.example.com/v1")!,
+            target: URL(string: "https://mcp.example.com/v10/mcp")!
+        ))
+        XCTAssertFalse(MCPDiscoveryPolicy.resourceMatches(
+            declared: URL(string: "https://mcp.example.com/v1/mcp")!,
+            target: URL(string: "https://mcp.example.com/v1")!
+        ))
+        XCTAssertFalse(MCPDiscoveryPolicy.resourceMatches(
+            declared: URL(string: "https://evil.example.com")!,
+            target: URL(string: "https://mcp.example.com/mcp")!
+        ))
+        XCTAssertFalse(MCPDiscoveryPolicy.resourceMatches(
+            declared: URL(string: "https://mcp.example.com?a=1")!,
+            target: URL(string: "https://mcp.example.com/mcp")!
+        ))
+        XCTAssertEqual(
+            MCPDiscoveryPolicy.legacySameOriginIssuer(for: URL(string: "https://mcp.atlassian.com/v1/mcp")!)?.absoluteString,
+            "https://mcp.atlassian.com"
+        )
+    }
+
     func testMetadataRequiresMatchingIssuerS256AndPublicHTTPS() throws {
         let issuer = URL(string: "https://accounts.example.com/tenant/")!
         func metadata(issuer: String = "https://accounts.example.com/tenant", methods: [String]? = ["S256"],
@@ -99,13 +137,17 @@ final class MCPDiscoveryContractTests: XCTestCase {
     func testPurposesNeverGrantLANOrLiteralFakeIP() async {
         for purpose in [URLAccessPurpose.oauthEndpoint, .skillDownload, .remoteImage] {
             for host in ["127.0.0.1", "10.0.0.1", "service.local", "198.18.2.3", "100.64.1.1"] {
-                let allowed = await purpose.allows(URL(string: "https://\(host)")!)
-                XCTAssertFalse(allowed)
+                let eval = await purpose.evaluate(URL(string: "https://\(host)")!)
+                XCTAssertFalse(eval.allowed)
+                XCTAssertNil(eval.reason, "Literal non-public hosts should not emit Fake-IP toggle guidance")
             }
         }
         let clear = URL(string: "http://images.example.com")!
         XCTAssertTrue(URLAccessPurpose.remoteImage.acceptsURL(clear))
         XCTAssertFalse(URLAccessPurpose.oauthEndpoint.acceptsURL(clear))
         XCTAssertFalse(URLAccessPurpose.skillDownload.acceptsURL(clear))
+        let clearEval = await URLAccessPurpose.oauthEndpoint.evaluate(clear)
+        XCTAssertFalse(clearEval.allowed)
+        XCTAssertNil(clearEval.reason)
     }
 }

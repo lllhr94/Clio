@@ -117,7 +117,12 @@ enum SkillInstaller {
         guard let url = URL(string: trimmed), url.scheme?.lowercased() == "https", url.host != nil else {
             throw Problem.message("请输入完整的 https:// 链接（支持 GitHub 目录链接、zip 链接或 SKILL.md 链接）。")
         }
-        guard await URLAccessPurpose.skillDownload.allows(url) else {
+        let eval = await URLAccessPurpose.skillDownload.evaluate(url)
+        guard eval.allowed else {
+            if let reason = eval.reason,
+               eval.diagnostic == .fakeIPPlaceholder || eval.diagnostic == .mixedDNSAnomaly {
+                throw Problem.message(reason)
+            }
             throw Problem.message("不能从本机或局域网地址安装技能，请使用公网 https 链接。")
         }
 
@@ -626,7 +631,12 @@ enum SkillInstaller {
     }
 
     private static func downloadBytes(from url: URL, limit: Int, accept: String? = nil) async throws -> Data {
-        guard await URLAccessPurpose.skillDownload.allows(url) else {
+        let eval = await URLAccessPurpose.skillDownload.evaluate(url)
+        guard eval.allowed else {
+            if let reason = eval.reason,
+               eval.diagnostic == .fakeIPPlaceholder || eval.diagnostic == .mixedDNSAnomaly {
+                throw Problem.message(reason)
+            }
             throw Problem.message("只允许从公网 https 链接下载。")
         }
         let session = makeSession()
@@ -656,7 +666,12 @@ enum SkillInstaller {
     }
 
     private static func downloadToFile(from url: URL, to destination: URL, limit: Int) async throws {
-        guard await URLAccessPurpose.skillDownload.allows(url) else {
+        let eval = await URLAccessPurpose.skillDownload.evaluate(url)
+        guard eval.allowed else {
+            if let reason = eval.reason,
+               eval.diagnostic == .fakeIPPlaceholder || eval.diagnostic == .mixedDNSAnomaly {
+                throw Problem.message(reason)
+            }
             throw Problem.message("只允许从公网 https 链接下载。")
         }
         let session = makeSession()

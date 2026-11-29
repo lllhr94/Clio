@@ -15,6 +15,9 @@
 - **Batch 4（P2 双轨系统分享扩展 + 剩余 Craft SQLite 统一迁移）**：
   - 新增 `ClioShare` Extension（通配符自签兼容：文本/链接走 `Shelf` 共享钥匙串 + `clio://share` 与 URL 参数兜底；文件在有 App Group 时自动落盘导入，无共享容器时明确引导使用「用 Clio 打开」）。
   - 将 Craft 中剩余 6 个裸 `sqlite3_open_v2` 模块（`CasualTrack`、`TaskStore`、`DocSearchIndex`、`MemoryStore`、`MemoryRecall`、`MemoryIndex`）全部统一迁入 `SQLiteConnection`，消除全部散落 SQLite 打开/关闭逻辑。
+- **真机全界面（40+ 页）与全部 33 个内置连接器实测收口（11-29）**：
+  - **界面与报错卡片巡检**：在实机 iPhone 17 Pro 逐页验收 40+ 界面（聊天、侧边栏、设置各子页、外观/字号/称谓、权限、网络代理、书案、斗室、内置浏览器、全局搜索、报错/诊断页等），补齐内置浏览器顶栏「完成」玻璃胶囊样式、清除日常称谓全局搜索占位符里残留的「书案」并补充 `Office` 提示、接入 `model-error` 真实 429 报错建议卡。
+  - **33 个内置连接器实测与修复**：修复 4 个 OAuth 连接器阻塞问题（关停的 `rube.app` 迁至 `https://connect.composio.dev/mcp` 并支持老用户重连自动迁移；`MCPDiscoveryPolicy.resourceMatches` 修复 Vercel 尾斜杠与 Airtable 同源前缀匹配；`MCPAuth.discover` 新增安全同源兜底修复 Atlassian）；为未开放免登记 DCR 的 4 家服务（GitHub、Asana、Box、Figma）补齐 `oauthNote`、官方令牌生成直达与 HTTP 403 中文引导；新增 `URLAccessPurpose.evaluate` 透传 `PrivateNetworkPolicy` 真实诊断原因，修复手机开启 Fake-IP 代理（`198.18.0.0/15`）时 OAuth/技能下载/OpenRouter 误报「必须使用 HTTPS 公网地址」的问题并修正指引路径为「设置 › 权限与工具 › 权限与批准」。真机实测 14 个支持自动 OAuth 登录的连接器 + 2 个免登录连接器达到 **16/16 全部通过**。
 
 ## 0.37 发版定稿（11-29，PR #103–#125 → `batch-0.37` → `main`）
 

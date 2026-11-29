@@ -1,3 +1,4 @@
+import AgentKit
 import SwiftUI
 
 struct AddServiceSheet: View {
@@ -104,6 +105,8 @@ struct AddServiceSheet: View {
                 if !Task.isCancelled { onDone() }
             } catch is CancellationError {
                 return
+            } catch let err as ProviderError {
+                if !Task.isCancelled { signInNote = err.localizedDescription }
             } catch {
                 if !Task.isCancelled { signInNote = L.t("services.oauthFailed") }
             }

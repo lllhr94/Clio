@@ -42,6 +42,7 @@ struct ShotSettingsPage: View {
         "font", "tone", "voice", "context", "display", "search-engine", "notify",
         "prompts",
         "selftest", "v038-native-dark", "v038-native-light", "v038-canvas-dark", "v038-canvas-light",
+        "connectors-audit",
     ]
 
     var body: some View {
@@ -88,6 +89,7 @@ struct ShotSettingsPage: View {
         case "v038-native-light": Visual038ShowcasePage(mode: .native).preferredColorScheme(.light)
         case "v038-canvas-dark": Visual038ShowcasePage(mode: .canvas).preferredColorScheme(.dark)
         case "v038-canvas-light": Visual038ShowcasePage(mode: .canvas).preferredColorScheme(.light)
+        case "connectors-audit": ConnectorsLiveAuditPage()
         #endif
         default: EmptyView()
         }
@@ -492,6 +494,118 @@ private struct Visual038ShowcasePage: View {
             .padding(Ink.Space.page)
         }
         .background(Ink.paper.ignoresSafeArea())
+    }
+}
+
+private struct ConnectorsLiveAuditPage: View {
+    struct Row: Identifiable {
+        let id: String
+        let name: String
+        let ok: Bool
+        let detail: String
+    }
+
+    @State private var rows: [Row] = []
+    @State private var diagNote = "检测网络 DNS 与代理状态中…"
+    @State private var done = false
+
+    private static let targets: [(String, String, String)] = [
+        ("rube", "Composio", "https://connect.composio.dev/mcp"),
+        ("vercel", "Vercel", "https://mcp.vercel.com"),
+        ("airtable", "Airtable", "https://mcp.airtable.com/mcp"),
+        ("atlassian", "Atlassian", "https://mcp.atlassian.com/v1/mcp"),
+        ("notion", "Notion", "https://mcp.notion.com/mcp"),
+        ("linear", "Linear", "https://mcp.linear.app/mcp"),
+        ("monday", "Monday", "https://mcp.monday.com/mcp"),
+        ("stripe", "Stripe", "https://mcp.stripe.com"),
+        ("netlify", "Netlify", "https://netlify-mcp.netlify.app/mcp"),
+        ("neon", "Neon", "https://mcp.neon.tech/mcp"),
+        ("sentry", "Sentry", "https://mcp.sentry.dev/mcp"),
+        ("supabase", "Supabase", "https://mcp.supabase.com/mcp"),
+        ("cloudflare", "Cloudflare", "https://bindings.mcp.cloudflare.com/mcp"),
+        ("canva", "Canva", "https://mcp.canva.com/mcp"),
+        ("exa", "Exa(免登录)", "https://mcp.exa.ai/mcp"),
+        ("deepwiki", "DeepWiki(免登录)", "https://mcp.deepwiki.com/mcp"),
+    ]
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: Ink.Space.xs) {
+                HStack {
+                    Text(done ? "真机连接器登录实测完成" : "真机连接器登录实测中…")
+                        .font(.system(size: Ink.Size.title, weight: .bold))
+                        .foregroundStyle(Ink.ink)
+                    Spacer()
+                    let okCount = rows.filter(\.ok).count
+                    Text("\(okCount)/\(rows.count)")
+                        .font(Ink.mono(Ink.Size.body))
+                        .foregroundStyle(okCount == Self.targets.count && done ? Ink.ok : Ink.warn)
+                }
+
+                Text(diagNote)
+                    .font(Ink.mono(Ink.Size.micro))
+                    .foregroundStyle(Ink.inkSoft)
+                    .padding(Ink.Space.s)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .paperCard()
+
+                ForEach(rows) { item in
+                    HStack(spacing: Ink.Space.s) {
+                        Image(systemName: item.ok ? "checkmark.circle.fill" : "xmark.circle.fill")
+                            .foregroundStyle(item.ok ? Ink.ok : Ink.stop)
+                            .font(.system(size: Ink.Size.small))
+                        Text(item.name)
+                            .font(.system(size: Ink.Size.small, weight: .semibold))
+                            .foregroundStyle(Ink.ink)
+                        Spacer(minLength: Ink.Space.xs)
+                        Text(item.detail)
+                            .font(Ink.mono(Ink.Size.micro))
+                            .foregroundStyle(item.ok ? Ink.inkSoft : Ink.stop)
+                            .lineLimit(2)
+                            .multilineTextAlignment(.trailing)
+                    }
+                    .padding(.horizontal, Ink.Space.m)
+                    .padding(.vertical, 6)
+                    .paperCard()
+                }
+            }
+            .padding(.horizontal, Ink.Space.page)
+            .padding(.vertical, Ink.Space.m)
+        }
+        .background(Ink.paper.ignoresSafeArea())
+        .task {
+            let sampleURL = URL(string: "https://mcp.notion.com/mcp")!
+            let wasFakeIP = PrivateNetworkPolicy.shared.fakeIPCompatEnabled
+            let kinds = await Task.detached(priority: .utility) {
+                LocalAddress.resolveAddressKinds("mcp.notion.com")
+            }.value
+            let defaultEval = await URLAccessPurpose.oauthEndpoint.evaluate(sampleURL)
+            let kindList = kinds.map(\.rawValue).joined(separator: ",")
+            let diagName = defaultEval.diagnostic?.rawValue ?? "ok"
+            diagNote = "fakeIP默认=\(wasFakeIP) dns=[\(kindList)] eval=\(diagName)"
+            if !defaultEval.allowed && kinds.contains(.fakeIPRange) && !wasFakeIP {
+                PrivateNetworkPolicy.shared.fakeIPCompatEnabled = true
+                diagNote += " → 实测临时开启Fake-IP兼容"
+            }
+            defer {
+                if PrivateNetworkPolicy.shared.fakeIPCompatEnabled != wasFakeIP {
+                    PrivateNetworkPolicy.shared.fakeIPCompatEnabled = wasFakeIP
+                }
+            }
+            let results = await withTaskGroup(of: (Int, Row).self) { group in
+                for (idx, item) in Self.targets.enumerated() {
+                    group.addTask {
+                        let r = await MCPAuth.probeLoginReadiness(url: item.2)
+                        return (idx, Row(id: item.0, name: item.1, ok: r.ok, detail: r.detail))
+                    }
+                }
+                var collected: [(Int, Row)] = []
+                for await pair in group { collected.append(pair) }
+                return collected.sorted { $0.0 < $1.0 }.map(\.1)
+            }
+            rows = results
+            done = true
+        }
     }
 }
 #endif

@@ -27,9 +27,9 @@ public enum NetworkDiagnosticCategory: String, Equatable, Sendable {
     public var userMessage: String {
         switch self {
         case .fakeIPPlaceholder:
-            return "该域名解析到了代理占位网段（198.18.0.0/15，常见于 Clash/Mihomo/Surge Fake-IP）。如确认在使用此类代理，可前往「设置 › 权限与隐私安全」开启「Fake-IP 代理兼容」或检查代理 HTTPS 证书设置。"
+            return "该域名解析到了代理占位网段（198.18.0.0/15，常见于 Clash/Mihomo/Surge Fake-IP）。如确认在使用此类代理，可前往「设置 › 权限与工具 › 权限与批准」开启「Fake-IP 代理兼容」或检查代理 HTTPS 证书设置。"
         case .unauthorizedPrivate:
-            return "该地址属于本机、局域网或私有组网端点，默认禁止模型访问。如需访问家庭 NAS 或内网服务，请前往「设置 › 权限与隐私安全」添加该主机的持久化授权。"
+            return "该地址属于本机、局域网或私有组网端点，默认禁止模型访问。如需访问家庭 NAS 或内网服务，请前往「设置 › 权限与工具 › 权限与批准」添加该主机的持久化授权。"
         case .scopeEscalationBlocked:
             return "该操作超出了此私人网络端点的已授权权限范围（或当前对话含外网非可信内容触发安全护栏），已被策略阻止。"
         case .unreachableOrLocalNet:
@@ -369,6 +369,20 @@ public final class PrivateNetworkPolicy: @unchecked Sendable {
         public let diagnostic: NetworkDiagnosticCategory?
         public let matchedGrant: PrivateNetworkGrant?
         public let reason: String?
+
+        public init(
+            allowed: Bool,
+            domain: NetworkAccessDomain,
+            diagnostic: NetworkDiagnosticCategory?,
+            matchedGrant: PrivateNetworkGrant?,
+            reason: String?
+        ) {
+            self.allowed = allowed
+            self.domain = domain
+            self.diagnostic = diagnostic
+            self.matchedGrant = matchedGrant
+            self.reason = reason
+        }
     }
 
     private let lock = NSLock()
