@@ -1,0 +1,667 @@
+import AgentKit
+import Craft
+import CoreText
+import UIKit
+import XCTest
+import ZIPFoundation
+@testable import Clio
+
+@MainActor
+final class FileImportPipelineTests: XCTestCase {
+    private var tempRoot: URL!
+    private var importedCleanups: [URL] = []
+
+    override func setUp() async throws {
+        try await super.setUp()
+        tempRoot = FileManager.default.temporaryDirectory
+            .appendingPathComponent("clio-file-import-tests-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempRoot, withIntermediateDirectories: true)
+        importedCleanups = []
+    }
+
+    override func tearDown() async throws {
+        for url in importedCleanups {
+            try? FileManager.default.removeItem(at: url)
+            try? FileManager.default.removeItem(at: url.appendingPathExtension("txt"))
+        }
+        if let tempRoot {
+            try? FileManager.default.removeItem(at: tempRoot)
+        }
+        try await super.tearDown()
+    }
+
+    // MARK: - Helpers to build real valid TXT / PDF / DOCX / XLSX / PPTX / ZIP fixtures
+
+    private func makeZIP(at url: URL, entries: [String: String]) throws {
+        let archive = try Archive(url: url, accessMode: .create)
+        for (path, body) in entries {
+            let data = Data(body.utf8)
+            try archive.addEntry(
+                with: path,
+                type: .file,
+                uncompressedSize: Int64(data.count),
+                compressionMethod: .deflate
+            ) { position, size in
+                let start = Int(position)
+                let end = min(data.count, start + size)
+                return data.subdata(in: start..<end)
+            }
+        }
+    }
+
+    private func makePDF(at url: URL, text: String) throws {
+        let bounds = CGRect(x: 0, y: 0, width: 320, height: 240)
+        let renderer = UIGraphicsPDFRenderer(bounds: bounds)
+        let data = renderer.pdfData { ctx in
+            ctx.beginPage()
+            let attrs: [NSAttributedString.Key: Any] = [
+                .font: UIFont.systemFont(ofSize: 16),
+                .foregroundColor: UIColor.black,
+            ]
+            (text as NSString).draw(in: CGRect(x: 20, y: 20, width: 280, height: 180), withAttributes: attrs)
+        }
+        try data.write(to: url, options: .atomic)
+    }
+
+    private func makeDOCX(at url: URL, paragraph: String) throws {
+        let xml = """
+        <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+        <w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+          <w:body><w:p><w:r><w:t>\(paragraph)</w:t></w:r></w:p></w:body>
+        </w:document>
+        """
+        try makeZIP(at: url, entries: ["word/document.xml": xml])
+    }
+
+    private func makeXLSX(at url: URL, cellText: String) throws {
+        let sharedStrings = """
+        <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+        <sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" count="1" uniqueCount="1">
+          <si><t>\(cellText)</t></si>
+        </sst>
+        """
+        let workbook = """
+        <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+        <workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+          <sheets><sheet name="Summary" sheetId="1" r:id="rId1"/></sheets>
+        </workbook>
+        """
+        let rels = """
+        <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+        <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+          <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>
+        </Relationships>
+        """
+        let sheet = """
+        <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+        <worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+          <sheetData><row r="1"><c r="A1" t="s"><v>0</v></c></row></sheetData>
+        </worksheet>
+        """
+        try makeZIP(at: url, entries: [
+            "xl/sharedStrings.xml": sharedStrings,
+            "xl/workbook.xml": workbook,
+            "xl/_rels/workbook.xml.rels": rels,
+            "xl/worksheets/sheet1.xml": sheet,
+        ])
+    }
+
+    private func makePPTX(at url: URL, slideText: String) throws {
+        let slide = """
+        <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+        <p:sld xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main">
+          <p:cSld><p:spTree><p:sp><p:txBody><a:p><a:r><a:t>\(slideText)</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld>
+        </p:sld>
+        """
+        try makeZIP(at: url, entries: ["ppt/slides/slide1.xml": slide])
+    }
+
+    // MARK: - 1. Full 6-Format End-to-End Closed Loop (Import -> Disk -> AI Read)
+
+    func testAllSixDocumentFormatsImportPersistAndAreReadableByAITools() throws {
+        let tag = String(UUID().uuidString.prefix(8))
+        let txtURL = tempRoot.appendingPathComponent("note-\(tag).txt")
+        let pdfURL = tempRoot.appendingPathComponent("report-\(tag).pdf")
+        let docxURL = tempRoot.appendingPathComponent("spec-\(tag).docx")
+        let xlsxURL = tempRoot.appendingPathComponent("budget-\(tag).xlsx")
+        let pptxURL = tempRoot.appendingPathComponent("deck-\(tag).pptx")
+        let zipURL = tempRoot.appendingPathComponent("bundle-\(tag).zip")
+
+        try Data("TXT_MARKER_\(tag) 你好世界".utf8).write(to: txtURL)
+        try makePDF(at: pdfURL, text: "PDF_MARKER_\(tag)")
+        try makeDOCX(at: docxURL, paragraph: "DOCX_MARKER_\(tag)")
+        try makeXLSX(at: xlsxURL, cellText: "XLSX_MARKER_\(tag)")
+        try makePPTX(at: pptxURL, slideText: "PPTX_MARKER_\(tag)")
+        try makeZIP(at: zipURL, entries: ["inside/hello.txt": "ZIP_MARKER_\(tag)"])
+
+        let leases = [txtURL, pdfURL, docxURL, xlsxURL, pptxURL, zipURL].map(InboxImport.ScopedLease.init)
+        let outcome = InboxImport.importBatch(
+            leases: leases,
+            opID: FileImportDiag.newOpID(),
+            source: .formal
+        )
+
+        XCTAssertEqual(outcome.imported.count, 6)
+        XCTAssertTrue(outcome.failed.isEmpty)
+        for lease in leases {
+            XCTAssertFalse(lease.isActive, "ScopedLease must be released after import")
+        }
+
+        for item in outcome.imported {
+            guard let resolved = Workspace.resolve(item.relativePath) else {
+                XCTFail("Imported path did not resolve inside Workspace: \(item.relativePath)")
+                continue
+            }
+            importedCleanups.append(resolved)
+            XCTAssertTrue(FileManager.default.fileExists(atPath: resolved.path))
+            XCTAssertTrue(item.relativePath.hasPrefix("收件/"))
+        }
+
+        // Verify AI-layer extraction/reading succeeds for every single format.
+        let txtData = try Workspace.readBytes(outcome.imported[0].relativePath).data
+        XCTAssertTrue(DocumentExtractor.extract(data: txtData, fileName: "note.txt")?.text.contains("TXT_MARKER_\(tag)") == true)
+
+        let pdfResolved = try XCTUnwrap(Workspace.resolve(outcome.imported[1].relativePath))
+        XCTAssertTrue(PDFText.extract(pdfResolved)?.contains("PDF_MARKER_\(tag)") == true)
+        let sidecarURL = pdfResolved.appendingPathExtension("txt")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: sidecarURL.path))
+        let sidecarText = try String(contentsOf: sidecarURL, encoding: .utf8)
+        XCTAssertTrue(sidecarText.contains("PDF_MARKER_\(tag)"))
+
+        let docxData = try Workspace.readBytes(outcome.imported[2].relativePath).data
+        XCTAssertTrue(DocumentExtractor.extract(data: docxData, fileName: "spec.docx")?.text.contains("DOCX_MARKER_\(tag)") == true)
+
+        let xlsxData = try Workspace.readBytes(outcome.imported[3].relativePath).data
+        XCTAssertTrue(DocumentExtractor.extract(data: xlsxData, fileName: "budget.xlsx")?.text.contains("XLSX_MARKER_\(tag)") == true)
+
+        let pptxData = try Workspace.readBytes(outcome.imported[4].relativePath).data
+        XCTAssertTrue(DocumentExtractor.extract(data: pptxData, fileName: "deck.pptx")?.text.contains("PPTX_MARKER_\(tag)") == true)
+
+        let zipData = try Workspace.readBytes(outcome.imported[5].relativePath).data
+        let listed = try ArchiveReader.list(data: zipData, fileName: "bundle.zip")
+        XCTAssertEqual(listed.entries.map(\.path), ["inside/hello.txt"])
+        let zipEntry = try ArchiveReader.readEntry("inside/hello.txt", in: zipData, fileName: "bundle.zip")
+        XCTAssertEqual(String(data: zipEntry, encoding: .utf8), "ZIP_MARKER_\(tag)")
+    }
+
+    // MARK: - 2. Duplicate Names, Partial Success, Empty File, Long Name, Symlink Rejection
+
+    func testDuplicateNamesZeroByteLongExtensionAndPartialFailure() throws {
+        let targetDir = tempRoot.appendingPathComponent("inbox", isDirectory: true)
+        let tag = String(UUID().uuidString.prefix(6))
+
+        let first = tempRoot.appendingPathComponent("dup-\(tag).txt")
+        try Data("v1".utf8).write(to: first)
+
+        // Import the same filename three times (sequential + multi-file batch).
+        let r1 = InboxImport.importBatch(
+            leases: [InboxImport.ScopedLease(first)],
+            into: targetDir,
+            boundaryRoot: tempRoot,
+            relativeBase: tempRoot,
+            opID: "opdup1",
+            source: .formal
+        )
+        XCTAssertEqual(r1.imported.count, 1)
+        XCTAssertFalse(r1.imported[0].renamedOnCollision)
+
+        try Data("v2".utf8).write(to: first)
+        let missing = tempRoot.appendingPathComponent("does-not-exist-\(tag).pdf")
+        let r2 = InboxImport.importBatch(
+            leases: [InboxImport.ScopedLease(first), InboxImport.ScopedLease(first), InboxImport.ScopedLease(missing)],
+            into: targetDir,
+            boundaryRoot: tempRoot,
+            relativeBase: tempRoot,
+            opID: "opdup2",
+            source: .formal
+        )
+        XCTAssertEqual(r2.imported.count, 2)
+        XCTAssertEqual(r2.failed.count, 1)
+        XCTAssertTrue(r2.imported[0].renamedOnCollision)
+        XCTAssertTrue(r2.imported[1].renamedOnCollision)
+        XCTAssertEqual(Set(r2.imported.map(\.displayName)), Set(["dup-\(tag) 2.txt", "dup-\(tag) 3.txt"]))
+
+        let partialFeedback = InboxImport.formatBatchFeedback(addedCount: 2, failed: r2.failed)
+        XCTAssertEqual(partialFeedback?.isWarning, true)
+        XCTAssertEqual(partialFeedback?.isError, false)
+
+        // Zero-byte valid text file succeeds.
+        let empty = tempRoot.appendingPathComponent("empty-\(tag).txt")
+        try Data().write(to: empty)
+        let rEmpty = InboxImport.importBatch(
+            leases: [InboxImport.ScopedLease(empty)],
+            into: targetDir,
+            boundaryRoot: tempRoot,
+            relativeBase: tempRoot,
+            opID: "opemp1",
+            source: .study
+        )
+        XCTAssertEqual(rEmpty.imported.count, 1)
+        XCTAssertEqual(rEmpty.imported[0].byteCount, 0)
+
+        // Long filename (>120 chars) preserves extension.
+        let longName = String(repeating: "甲", count: 135) + ".docx"
+        let sanitized = InboxImport.sanitizeFilename(longName)
+        XCTAssertLessThanOrEqual(sanitized.count, 120)
+        XCTAssertTrue(sanitized.hasSuffix(".docx"))
+
+        // Traversal and hidden names stay safe.
+        XCTAssertEqual(InboxImport.sanitizeFilename("../evil:path/a.txt"), "-evil-path-a.txt")
+        XCTAssertEqual(InboxImport.sanitizeFilename("..."), "收件文件")
+
+        // Symlink source is rejected and never planted in targetDir.
+        let outsideTarget = tempRoot.appendingPathComponent("outside-\(tag).txt")
+        try Data("secret".utf8).write(to: outsideTarget)
+        let linkURL = tempRoot.appendingPathComponent("evil-link-\(tag).txt")
+        try FileManager.default.createSymbolicLink(at: linkURL, withDestinationURL: outsideTarget)
+        let rLink = InboxImport.importBatch(
+            leases: [InboxImport.ScopedLease(linkURL)],
+            into: targetDir,
+            boundaryRoot: tempRoot,
+            relativeBase: tempRoot,
+            opID: "oplnk1",
+            source: .formal
+        )
+        XCTAssertTrue(rLink.imported.isEmpty)
+        XCTAssertEqual(rLink.failed.count, 1)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: targetDir.appendingPathComponent("evil-link-\(tag).txt").path))
+    }
+
+    func testPDFSidecarNeverOverwritesExistingUserTxtFileAndRespectsStudyFlag() throws {
+        let targetDir = tempRoot.appendingPathComponent("sidecar-inbox", isDirectory: true)
+        try FileManager.default.createDirectory(at: targetDir, withIntermediateDirectories: true)
+
+        // Pre-populate a user file whose name collides with `<pdf>.txt`
+        let existingNotesURL = targetDir.appendingPathComponent("contract.pdf.txt")
+        try Data("USER_NOTES_MUST_SURVIVE".utf8).write(to: existingNotesURL)
+
+        let pdfURL = tempRoot.appendingPathComponent("contract.pdf")
+        try makePDF(at: pdfURL, text: "PDF_CONTENT_SHOULD_NOT_OVERWRITE_USER_TXT")
+
+        let r1 = InboxImport.importBatch(
+            leases: [InboxImport.ScopedLease(pdfURL)],
+            into: targetDir,
+            boundaryRoot: tempRoot,
+            relativeBase: tempRoot,
+            extractPDFSidecar: true,
+            opID: "opside1",
+            source: .formal
+        )
+        XCTAssertEqual(r1.imported.count, 1)
+        XCTAssertTrue(r1.failed.isEmpty)
+        XCTAssertEqual(
+            try String(contentsOf: existingNotesURL, encoding: .utf8),
+            "USER_NOTES_MUST_SURVIVE",
+            "PDF sidecar extraction must never overwrite an existing .pdf.txt file"
+        )
+
+        // StudyPage imports disable sidecar extraction so no surprise sibling .txt appears.
+        let studyPDF = tempRoot.appendingPathComponent("study-doc.pdf")
+        try makePDF(at: studyPDF, text: "STUDY_PDF_TEXT")
+        let r2 = InboxImport.importBatch(
+            leases: [InboxImport.ScopedLease(studyPDF)],
+            into: targetDir,
+            boundaryRoot: tempRoot,
+            relativeBase: tempRoot,
+            extractPDFSidecar: false,
+            opID: "opside2",
+            source: .study
+        )
+        XCTAssertEqual(r2.imported.count, 1)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: targetDir.appendingPathComponent("study-doc.pdf.txt").path))
+    }
+
+    // MARK: - 3. Privacy-Safe Diagnostics Never Leak Raw Paths, Filenames, or Content
+
+    func testFileImportDiagNeverRecordsSensitiveFilenamePathOrContent() async throws {
+        let targetDir = tempRoot.appendingPathComponent("priv-inbox", isDirectory: true)
+        let secretFilename = "绝密财务报表_TopSecretName_778899.txt"
+        let secretBody = "CONFIDENTIAL_SALARY_BODY_991122"
+        let fileURL = tempRoot.appendingPathComponent(secretFilename)
+        try Data(secretBody.utf8).write(to: fileURL)
+
+        let opID = FileImportDiag.newOpID()
+        let chatKey = "bot-secret-chat-uuid-445566"
+        FileImportDiag.logRequested(opID: opID, source: .formal, chatKey: chatKey)
+        _ = InboxImport.importBatch(
+            leases: [InboxImport.ScopedLease(fileURL)],
+            into: targetDir,
+            boundaryRoot: tempRoot,
+            relativeBase: tempRoot,
+            opID: opID,
+            source: .formal
+        )
+        FileImportDiag.logCommit(
+            opID: opID,
+            source: .formal,
+            chatKey: chatKey,
+            revMatch: true,
+            chatMatch: true,
+            added: 1,
+            failed: 0,
+            totalFiles: 1
+        )
+
+        let untrustedErr = NSError(
+            domain: "com.evil.PrivateAccount_8899/secret/path",
+            code: 403,
+            userInfo: [NSLocalizedDescriptionKey: "Leaked /Users/alice/secret.pdf"]
+        )
+        FileImportDiag.logCallbackFailed(opID: opID, source: .formal, error: untrustedErr)
+        FileImportDiag.logCopyFailed(opID: opID, source: .formal, extCategory: "pdf", error: untrustedErr)
+        XCTAssertEqual(FileImportDiag.safeErrorDomain(NSCocoaErrorDomain), "cocoa")
+        XCTAssertEqual(FileImportDiag.safeErrorDomain("NSFileProviderErrorDomain"), "fileprovider")
+        XCTAssertEqual(FileImportDiag.safeErrorDomain("com.apple.CloudDocs"), "apple")
+        XCTAssertEqual(FileImportDiag.safeErrorDomain(untrustedErr.domain), "external")
+
+        let lines = await Diag.snapshot(suffix: 30)
+        let opLines = lines.filter { $0.contains("op=\(opID)") }
+        XCTAssertGreaterThanOrEqual(opLines.count, 6)
+        let joined = opLines.joined(separator: "\n")
+        XCTAssertTrue(joined.contains("stage=request"))
+        XCTAssertTrue(joined.contains("stage=scope"))
+        XCTAssertTrue(joined.contains("stage=copy"))
+        XCTAssertTrue(joined.contains("stage=commit"))
+        XCTAssertTrue(joined.contains("domain=external code=403"))
+        XCTAssertFalse(joined.contains(secretFilename), "Diagnostics must never leak filenames")
+        XCTAssertFalse(joined.contains(secretBody), "Diagnostics must never leak file body")
+        XCTAssertFalse(joined.contains(tempRoot.path), "Diagnostics must never leak filesystem paths")
+        XCTAssertFalse(joined.contains(chatKey), "Diagnostics must anonymize chat keys")
+        XCTAssertFalse(joined.contains("PrivateAccount_8899"), "Diagnostics must sanitize untrusted error domains")
+        XCTAssertFalse(joined.contains("alice"), "Diagnostics must never log error descriptions")
+    }
+
+    // MARK: - 4. Cold-Start Draft Attachment Persistence & Recovery
+
+    func testDraftAttachmentsPersistAndRecoverAcrossColdStart() async {
+        let chatKey = "bot-draft-import-test-\(UUID().uuidString)"
+        let files = ["收件/demo-a.txt", "收件/demo-b.pdf"]
+        let saved = await DraftAttachments.saveResult(photos: [], files: files, chat: chatKey)
+        XCTAssertTrue(saved)
+
+        let loaded = await DraftAttachments.loadAsync(chatKey)
+        XCTAssertEqual(loaded.files, files)
+        XCTAssertTrue(loaded.photos.isEmpty)
+
+        DraftAttachments.clear(chatKey)
+        let cleared = await DraftAttachments.loadAsync(chatKey)
+        XCTAssertTrue(cleared.files.isEmpty)
+    }
+
+    func testDraftAttachmentsMergeRecoveredPreservesDiskDraftWhenEarlyShareArrives() {
+        let photoA = Data([0x01, 0x02, 0x03])
+        let photoB = Data([0x04, 0x05])
+        let q1 = UUID()
+        let q2 = UUID()
+
+        let merged = DraftAttachments.mergeRecovered(
+            kept: (photos: [photoA], files: ["收件/disk-old.pdf"], queuedIds: [q1]),
+            currentPhotos: [photoB],
+            currentFiles: ["收件/share-new.txt"],
+            currentQueuedIds: [q2]
+        )
+        XCTAssertTrue(merged.changed)
+        XCTAssertEqual(merged.photos, [photoA, photoB])
+        XCTAssertEqual(merged.files, ["收件/disk-old.pdf", "收件/share-new.txt"])
+        XCTAssertEqual(merged.queuedIds, [q1, q2])
+
+        // Second merge with identical state stays idempotent and deduplicated.
+        let steady = DraftAttachments.mergeRecovered(
+            kept: (photos: [photoA], files: ["收件/disk-old.pdf"], queuedIds: [q1]),
+            currentPhotos: merged.photos,
+            currentFiles: merged.files,
+            currentQueuedIds: merged.queuedIds
+        )
+        XCTAssertFalse(steady.changed)
+        XCTAssertEqual(steady.files.count, 2)
+    }
+
+    func testDraftAttachmentsMergeAndSavePreservesDiskItemsOnEarlyTeardown() async {
+        let chatKey = "bot-draft-early-teardown-\(UUID().uuidString)"
+        defer { DraftAttachments.clear(chatKey) }
+        let diskPhoto = Data([0xAA, 0xBB, 0xCC])
+        let q1 = UUID()
+        let saved = await DraftAttachments.saveResult(
+            photos: [diskPhoto],
+            files: ["收件/persisted-before.pdf"],
+            chat: chatKey,
+            queuedIds: [q1]
+        )
+        XCTAssertTrue(saved)
+
+        // Simulate cold-start background/disappear with only a newly shared file in memory before loadAsync completes.
+        let mergedSaved = await withCheckedContinuation { continuation in
+            DraftAttachments.mergeAndSave(
+                photos: [],
+                files: ["收件/early-share.txt"],
+                chat: chatKey
+            ) { ok in
+                continuation.resume(returning: ok)
+            }
+        }
+        XCTAssertTrue(mergedSaved)
+
+        let loaded = await DraftAttachments.loadAsync(chatKey)
+        XCTAssertEqual(loaded.photos, [diskPhoto])
+        XCTAssertEqual(loaded.files, ["收件/persisted-before.pdf", "收件/early-share.txt"])
+        XCTAssertEqual(loaded.queuedIds, [q1])
+    }
+
+    // MARK: - 5. Live System UIDocumentPickerViewController Coordinator Presentation & Callbacks
+
+    func testDocumentPickerCoordinatorPresentsNativePickerDeliversPickAndCancelAndReopens() throws {
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        let rootVC = UIViewController()
+        window.rootViewController = rootVC
+        window.makeKeyAndVisible()
+        defer {
+            rootVC.dismiss(animated: false)
+            window.isHidden = true
+        }
+
+        let coordinator = ChatDocumentPickerCoordinator()
+        coordinator.allowsAnimatedPresentation = false
+
+        let sampleURL = tempRoot.appendingPathComponent("picked-live.txt")
+        try Data("live picker payload".utf8).write(to: sampleURL)
+
+        var pickedLeases: [InboxImport.ScopedLease] = []
+        var cancelledCount = 0
+        var clearedIDs: [UUID] = []
+
+        coordinator.onPicked = { _, leases in pickedLeases = leases }
+        coordinator.onCancelled = { _ in cancelledCount += 1 }
+        coordinator.onClearRequest = { clearedIDs.append($0) }
+
+        // 1) Present real UIDocumentPickerViewController and deliver picked file URL.
+        let req1 = ChatFileImportRequest(
+            id: UUID(),
+            opID: "live01",
+            origin: .formal,
+            targetChatKey: "bot-test"
+        )
+        coordinator.presentIfNeeded(req1, from: rootVC)
+
+        let picker1 = try XCTUnwrap(rootVC.presentedViewController as? UIDocumentPickerViewController)
+        XCTAssertTrue(picker1.allowsMultipleSelection)
+        XCTAssertTrue(picker1.shouldShowFileExtensions)
+
+        // Unrelated stale picker delegate events must be ignored while picker1 is active.
+        let stalePicker = UIDocumentPickerViewController(forOpeningContentTypes: [.item], asCopy: false)
+        coordinator.documentPickerWasCancelled(stalePicker)
+        XCTAssertEqual(cancelledCount, 0)
+        XCTAssertNotNil(coordinator.activeRequest)
+
+        coordinator.documentPicker(picker1, didPickDocumentsAt: [sampleURL])
+        XCTAssertEqual(pickedLeases.count, 1)
+        XCTAssertEqual(pickedLeases[0].url, sampleURL)
+        XCTAssertEqual(clearedIDs, [req1.id])
+        pickedLeases.forEach { $0.release() }
+        rootVC.dismiss(animated: false)
+
+        // 2) Reopen for a second request and exercise explicit cancel callback.
+        let req2 = ChatFileImportRequest(
+            id: UUID(),
+            opID: "live02",
+            origin: .casual,
+            targetChatKey: "bot-test"
+        )
+        coordinator.presentIfNeeded(req2, from: rootVC)
+        let picker2 = try XCTUnwrap(rootVC.presentedViewController as? UIDocumentPickerViewController)
+        coordinator.documentPickerWasCancelled(picker2)
+        XCTAssertEqual(cancelledCount, 1)
+        XCTAssertEqual(clearedIDs, [req1.id, req2.id])
+    }
+
+    func testDocumentPickerCoordinatorFailsCleanlyWhenAnchorDetachedFromWindow() {
+        let detachedAnchor = ChatDocumentPickerAnchorController()
+        let coordinator = ChatDocumentPickerCoordinator()
+        coordinator.allowsAnimatedPresentation = false
+
+        var failedError: Error?
+        var clearedIDs: [UUID] = []
+        coordinator.onFailed = { _, err in failedError = err }
+        coordinator.onClearRequest = { clearedIDs.append($0) }
+
+        let req = ChatFileImportRequest(
+            id: UUID(),
+            opID: "det01",
+            origin: .formal,
+            targetChatKey: "bot-detached"
+        )
+        coordinator.presentIfNeeded(req, from: detachedAnchor)
+
+        XCTAssertEqual(clearedIDs, [req.id])
+        guard case .noWindowPresenter? = failedError as? ChatDocumentPickerCoordinator.PickerError else {
+            return XCTFail("Expected PickerError.noWindowPresenter, got \(String(describing: failedError))")
+        }
+    }
+
+    // MARK: - 6. Thinking Depth Compact Indicator & Vertical StopRuler Ordering
+
+    func testThinkingDepthIndicatorGlyphAndVerticalStopRulerOrdering() {
+        let deepseekOffered: [ThinkingSelection] = [
+            .inheritDefault, .explicitOff, .effort("low"), .effort("high"), .effort("max")
+        ]
+        XCTAssertEqual(
+            ThinkingDepthIndicator.rulerStops(from: deepseekOffered).map(\.value),
+            [.explicitOff, .inheritDefault, .effort("low"), .effort("high"), .effort("max")]
+        )
+        XCTAssertEqual(
+            ThinkingDepthIndicator.glyphState(offeredSelections: deepseekOffered, savedSelection: .explicitOff),
+            .off
+        )
+        XCTAssertEqual(
+            ThinkingDepthIndicator.glyphState(offeredSelections: deepseekOffered, savedSelection: .inheritDefault),
+            .inheritDefault
+        )
+        XCTAssertEqual(
+            ThinkingDepthIndicator.glyphState(offeredSelections: deepseekOffered, savedSelection: .effort("low")),
+            .level(filledBars: 1, totalBars: 4)
+        )
+        XCTAssertEqual(
+            ThinkingDepthIndicator.glyphState(offeredSelections: deepseekOffered, savedSelection: .effort("high")),
+            .level(filledBars: 3, totalBars: 4)
+        )
+        XCTAssertEqual(
+            ThinkingDepthIndicator.glyphState(offeredSelections: deepseekOffered, savedSelection: .effort("max")),
+            .level(filledBars: 4, totalBars: 4)
+        )
+        XCTAssertEqual(
+            ThinkingDepthIndicator.glyphState(offeredSelections: deepseekOffered, savedSelection: .effort("medium")),
+            .unfulfilled
+        )
+    }
+
+    // MARK: - 7. Free-Copy CoreText ↔ TextKit 2 Baseline Alignment & Scroll Offset Freeze
+
+    func testFreeCopySelectionBaselineCompensationAndCollectionFreeze() throws {
+        let box = SafeLineBox.resolve(userSize: 17, contentMultiplier: 1.7, face: .sans)
+        let pStyle = box.makeParagraphStyle(spacing: 8)
+        let font = Ink.uiFace(box.effectivePointSize, weight: .regular, face: .sans)
+        let attr = NSAttributedString(
+            string: "第一行中文测试正文，用来验证自由复制时从 CoreText 瓦片切到 TextKit 2 选字视图的基线对齐。\n第二行内容紧随其后。",
+            attributes: [.font: font, .paragraphStyle: pStyle]
+        )
+        let width: CGFloat = 320
+        let rendered = ChatRenderedProse(
+            attributed: attr,
+            decorations: .empty,
+            topInset: 0,
+            bottomInset: 2,
+            renderToken: 42,
+            hasLinks: false,
+            liveTailIndex: nil,
+            spacingAfter: nil,
+            frozenPrefixLength: 0
+        )
+        let measuredSize = ChatLayoutCache.measureCoreTextSize(attr, maxWidth: width)
+        let height = ceil(measuredSize.height + rendered.topInset + rendered.bottomInset + 4)
+
+        let tv = ChatRichTextView.ChatSelectionTextView(usingTextLayoutManager: true)
+        tv.isEditable = false
+        tv.isSelectable = true
+        tv.isScrollEnabled = false
+        tv.textContainer.lineFragmentPadding = 0
+        tv.textContainerInset = UIEdgeInsets(top: rendered.topInset, left: 0, bottom: rendered.bottomInset, right: 0)
+        tv.frame = CGRect(x: 0, y: 0, width: width, height: height)
+        tv.attributedText = rendered.attributed
+        tv.layoutIfNeeded()
+
+        // Degenerate height where CoreText produces zero lines must return nil so zero is never cached.
+        XCTAssertNil(
+            ChatRichTextView.computeFirstBaselineDelta(
+                rendered: rendered,
+                width: width,
+                height: 2,
+                textView: tv
+            )
+        )
+
+        let delta = try XCTUnwrap(
+            ChatRichTextView.computeFirstBaselineDelta(
+                rendered: rendered,
+                width: width,
+                height: height,
+                textView: tv
+            )
+        )
+        // Compute CoreText baseline directly and verify shifted TextKit 2 baseline matches within 0.5pt.
+        let source = ChatLayoutCache.prepareCoreTextSource(rendered.attributed)
+        let textHeight = max(1, height - rendered.topInset - rendered.bottomInset)
+        let framesetter = CTFramesetterCreateWithAttributedString(source as CFAttributedString)
+        let ctFrame = CTFramesetterCreateFrame(
+            framesetter,
+            CFRange(location: 0, length: source.length),
+            CGPath(rect: CGRect(x: 0, y: 0, width: width, height: textHeight), transform: nil),
+            nil
+        )
+        var ctOrigin = CGPoint.zero
+        CTFrameGetLineOrigins(ctFrame, CFRange(location: 0, length: 1), &ctOrigin)
+        let ctBaselineY = rendered.topInset + (textHeight - ctOrigin.y)
+
+        var tk2BaselineY: CGFloat = 0
+        if let tlm = tv.textLayoutManager {
+            _ = tlm.enumerateTextLayoutFragments(from: tlm.documentRange.location, options: [.ensuresLayout]) { frag in
+                if let line = frag.textLineFragments.first {
+                    tk2BaselineY = tv.textContainerInset.top + frag.layoutFragmentFrame.minY + line.typographicBounds.minY + line.glyphOrigin.y
+                }
+                return false
+            }
+        }
+        let alignedBaselineY = tk2BaselineY - delta
+        XCTAssertLessThan(abs(alignedBaselineY - ctBaselineY), 0.5, "Aligned TextKit 2 baseline must match CoreText tile baseline")
+
+        // Verify ChatScrollLockingCollectionView suppresses implicit scroll offset mutations during selection freeze.
+        let layout = UICollectionViewFlowLayout()
+        let collection = ChatScrollLockingCollectionView(frame: CGRect(x: 0, y: 0, width: 390, height: 800), collectionViewLayout: layout)
+        collection.contentSize = CGSize(width: 390, height: 2400)
+        collection.contentOffset = CGPoint(x: 0, y: 500)
+        collection.performWithSelectionOffsetFreeze {
+            collection.setContentOffset(CGPoint(x: 0, y: 680), animated: false)
+            collection.contentOffset = CGPoint(x: 0, y: 740)
+            collection.scrollRectToVisible(CGRect(x: 0, y: 900, width: 390, height: 100), animated: false)
+        }
+        XCTAssertEqual(collection.contentOffset.y, 500, accuracy: 0.5)
+    }
+}

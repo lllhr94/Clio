@@ -1,8 +1,14 @@
 # 现状与交接
 
-## 0.38 开发进展（11-29，`batch-0.38` 试签版就绪，待主人说「发」后再合入 `main`）
+## 0.38 开发进展（11-30，`batch-0.38` 试签版就绪，待主人说「发」后再合入 `main`）
 
-- **当前分支与版本**：`batch-0.38`（`CFBundleShortVersionString = "0.38"`，未触碰 `main` / `latest`），已完成全部 **Batch 1 – Batch 4** 实现并通过本地 `check` + `test-build` 全绿门禁。
+- **当前分支与版本**：`batch-0.38`（`CFBundleShortVersionString = "0.38"`，未触碰 `main` / `latest`），已完成全部 **Batch 1 – Batch 4** 实现、真机 40+ 页与 33 连接器收口，以及 **11-30 真机 P0 文件导入修复 + 思考深度紧凑化重构 + 自由复制零跳动修复**（经本地 `check` + `test-build` 与两轮 Codex 独立源码复核通过）。
+- **11-30 专项修复（文件导入 + 思考深度 + 自由复制）**：
+  - **P0 文件导入修复与全入口收口**：将系统文件选择器从嵌套动态底部 `UIHostingController` 上移至 `ChatPage` 顶层生命周期稳定的 `ChatDocumentPickerPresenter`（`UIDocumentPickerViewController(forOpeningContentTypes: [.item], asCopy: false)`），严格绑定宿主 `UIWindow`、幂等防重复弹出、在 UIKit 回调内同步申请安全作用域租约 `InboxImport.ScopedLease`；正式聊天、闲谈、`StudyPage`、`Desk`（`onOpenURL` / `ShareHandoff`）及 `ShareViewController` 统一复用加固后的 `InboxImport.importBatch`（私有隐藏暂存目录、失败关闭的符号链接审计、Darwin `RENAME_EXCL` 独占发布、原子独占 PDF `.pdf.txt` 边车、`NSFileCoordinator` 64 KiB 分块流式兜底与可取消后台任务）；新增全链路隐私安全诊断 `FileImportDiag`（只记匿名令牌、白名单类型与安全错误域，不记路径/文件名/正文）；补齐导入中进度胶囊、发送拦截、多文件部分成功/失败提示及冷启动 `DraftAttachments.mergeAndSave` 防覆盖。
+  - **思考深度不回弹 + 紧凑交互重构**：`ChatComposerBarView.team` 改为 `@ObservedObject` 并补齐 `bottomDockSignature` 思考签名；取消输入框上方占位的横向拉条，改为发送/语音键左侧 `32pt` 阶梯墨条圆形图标按钮 `ChatThinkingDepthButton`，点击在原位弹出原生竖向胶囊档位 `StopRuler`（未匹配档位不误亮「关闭」），同时消除 `ThinkingEffortSlider` 拖拽松手 80ms 回弹。
+  - **自由复制正文零下跳**：`ChatRichTextView` 计算 CoreText 瓦片与 TextKit 2 `UITextView` 的精确首行基线差（`computeFirstBaselineDelta`）并在激活选区时做原点补偿与引用卡边界裁切，同时把 `publishSelection(true)` 提前至 `becomeFirstResponder()` 之前并将复制清选区、退出第一响应者统一包入 `ChatScrollLockingCollectionView.performWithSelectionOffsetFreeze`。
+  - **自动化回归测试**：新增 `App/Tests/FileImportPipelineTests.swift`，覆盖 TXT/PDF/DOCX/XLSX/PPTX/ZIP 六格式导入到 AI 工具读取闭环、同名递增/0 字节/超长文件名/软链接拦截/PDF 边车不覆盖、隐私诊断不泄漏敏感路径和域、冷启动草稿合并持久化、真实 `UIDocumentPickerViewController` 选文件/取消/防重入、`ThinkingDepthIndicator` 档位映射及自由复制基线对齐与滚动冻结。
+  - **待真机验证**：在 `probe-batch-0.38` 真机验证本地「文件」/ iCloud Drive / 第三方云盘选文件导入与 AI 读取、多选/同名/取消/切换对话与冷启动草稿恢复、发送键旁思考深度图标按钮与竖向档位、自由长按复制正文零跳动。
 - **Batch 1（P0 聊天基础手感 + 全格式压缩包与文档底层）**：
   - **1A 复制零跳动反馈 + 自增高输入框/贴图 + 纸墨思考深度拉条**：`ClipboardFeedback` 剥离 `\u{200B}` 并统一轻震与 Toast；`FloatingToastWindowFilter` 放行 iOS 26 编辑菜单浮窗；`ChatScrollLockingCollectionView` 拦隐式 `scrollRectToVisible`；新建原生 `ChatComposerTextView`（1–6 行自增高、超限内滚、三级优先级 `paste(_:)` 剪贴板贴图/长文本转 `.txt`/短文本，选图放宽至 9 张）；新建 `ThinkingEffortSlider` 与唯一 `ThinkingSliderModel`（按模型真实档位动态排点，补齐 DeepSeek V4.1 规则，接通顶栏与输入区轻浮卡且不收键盘）。
   - **1B & 1C 统一压缩包与全格式文档解析**：`AgentKit/Sources/Craft/ArchiveReader.swift`（链接系统 `libz`，零第三方依赖支持 `.zip`/`.tar`/`.tar.gz`/`.tgz`/`.gz`，防压缩炸弹/路径穿越并安全跳过外部软硬链接）+ `DocumentExtractor.swift`（纯 Swift 解析 `.docx`/`.xlsx`/`.pptx`/`.epub`/`.rtf` 与 UTF-16/GB18030/GBK 解码及二进制拦截）；打通书案（`StudyArchiveView` + 纯文本切换）、AI 工具（`inspect_archive` / `extract_archive` / `read_file`）、全文检索 `PaperShelf`、技能多包批量导入、记忆导入归档勾选。
