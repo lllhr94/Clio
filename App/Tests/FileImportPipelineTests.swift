@@ -515,6 +515,8 @@ final class FileImportPipelineTests: XCTestCase {
             targetChatKey: "bot-test"
         )
         coordinator.presentIfNeeded(req1, from: rootVC)
+        // Let UIKit finish the initial modal presentation transaction before dismissing.
+        try await Task.sleep(for: .milliseconds(150))
 
         let picker1 = try XCTUnwrap(
             (rootVC.presentedViewController as? UIDocumentPickerViewController) ?? coordinator.presentedPicker,
@@ -535,14 +537,20 @@ final class FileImportPipelineTests: XCTestCase {
         XCTAssertEqual(clearedIDs, [req1.id])
         pickedLeases.forEach { $0.release() }
 
-        if rootVC.presentedViewController != nil {
-            await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
-                rootVC.dismiss(animated: false) {
-                    continuation.resume()
-                }
-            }
+        // Bounded dismissal wait (never block on UIKit completion which may be skipped for remote XPC sheets).
+        rootVC.dismiss(animated: false)
+        for _ in 0..<20 where rootVC.presentedViewController != nil {
+            try await Task.sleep(for: .milliseconds(50))
         }
-        try await Task.sleep(for: .milliseconds(50))
+        var secondHost: UIViewController = rootVC
+        if rootVC.presentedViewController != nil {
+            let freshHost = ChatDocumentPickerAnchorController()
+            window.rootViewController = freshHost
+            freshHost.loadViewIfNeeded()
+            window.layoutIfNeeded()
+            try await Task.sleep(for: .milliseconds(50))
+            secondHost = freshHost
+        }
 
         // 2) Reopen for a second request and exercise explicit cancel callback.
         let req2 = ChatFileImportRequest(
@@ -551,14 +559,15 @@ final class FileImportPipelineTests: XCTestCase {
             origin: .casual,
             targetChatKey: "bot-test"
         )
-        coordinator.presentIfNeeded(req2, from: rootVC)
+        coordinator.presentIfNeeded(req2, from: secondHost)
         let picker2 = try XCTUnwrap(
-            (rootVC.presentedViewController as? UIDocumentPickerViewController) ?? coordinator.presentedPicker,
+            (secondHost.presentedViewController as? UIDocumentPickerViewController) ?? coordinator.presentedPicker,
             "Expected second UIDocumentPickerViewController presentation to succeed after dismissal"
         )
         coordinator.documentPickerWasCancelled(picker2)
         XCTAssertEqual(cancelledCount, 1)
         XCTAssertEqual(clearedIDs, [req1.id, req2.id])
+        secondHost.dismiss(animated: false)
     }
 
     func testDocumentPickerCoordinatorFailsCleanlyWhenAnchorDetachedFromWindow() {
