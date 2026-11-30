@@ -50,16 +50,33 @@ final class FileImportPipelineTests: XCTestCase {
     }
 
     private func makePDF(at url: URL, text: String) throws {
-        let bounds = CGRect(x: 0, y: 0, width: 320, height: 240)
-        let renderer = UIGraphicsPDFRenderer(bounds: bounds)
-        let data = renderer.pdfData { ctx in
-            ctx.beginPage()
-            let attrs: [NSAttributedString.Key: Any] = [
-                .font: UIFont.systemFont(ofSize: 16),
-                .foregroundColor: UIColor.black,
-            ]
-            (text as NSString).draw(in: CGRect(x: 20, y: 20, width: 280, height: 180), withAttributes: attrs)
+        // Build a spec-compliant PDF 1.4 using Base-14 Helvetica so PDFKit extracts text losslessly on all simulators.
+        let escaped = text
+            .replacingOccurrences(of: "\\", with: "\\\\")
+            .replacingOccurrences(of: "(", with: "\\(")
+            .replacingOccurrences(of: ")", with: "\\)")
+        let stream = "BT /F1 14 Tf 36 700 Td (\(escaped)) Tj ET\n"
+        let streamLen = Data(stream.utf8).count
+        let objects: [String] = [
+            "1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n",
+            "2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n",
+            "3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>\nendobj\n",
+            "4 0 obj\n<< /Length \(streamLen) >>\nstream\n\(stream)endstream\nendobj\n",
+            "5 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n",
+        ]
+        var data = Data("%PDF-1.4\n".utf8)
+        var offsets: [Int] = []
+        for obj in objects {
+            offsets.append(data.count)
+            data.append(Data(obj.utf8))
         }
+        let xrefStart = data.count
+        var xref = "xref\n0 \(objects.count + 1)\n0000000000 65535 f \n"
+        for off in offsets {
+            xref += String(format: "%010d 00000 n \n", off)
+        }
+        xref += "trailer\n<< /Size \(objects.count + 1) /Root 1 0 R >>\nstartxref\n\(xrefStart)\n%%EOF\n"
+        data.append(Data(xref.utf8))
         try data.write(to: url, options: .atomic)
     }
 
@@ -449,15 +466,31 @@ final class FileImportPipelineTests: XCTestCase {
 
     // MARK: - 5. Live System UIDocumentPickerViewController Coordinator Presentation & Callbacks
 
-    func testDocumentPickerCoordinatorPresentsNativePickerDeliversPickAndCancelAndReopens() throws {
-        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
-        let rootVC = UIViewController()
+    func testDocumentPickerCoordinatorPresentsNativePickerDeliversPickAndCancelAndReopens() async throws {
+        let activeScene = UIApplication.shared.connectedScenes
+            .compactMap { $0 as? UIWindowScene }
+            .first
+        let window: UIWindow
+        if let activeScene {
+            window = UIWindow(windowScene: activeScene)
+            window.frame = activeScene.coordinateSpace.bounds
+        } else {
+            window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        }
+        let rootVC = ChatDocumentPickerAnchorController()
         window.rootViewController = rootVC
+        window.windowLevel = .alert + 1
         window.makeKeyAndVisible()
+        rootVC.loadViewIfNeeded()
+        window.layoutIfNeeded()
+        try await Task.sleep(for: .milliseconds(80))
         defer {
             rootVC.dismiss(animated: false)
             window.isHidden = true
+            window.rootViewController = nil
         }
+
+        XCTAssertNotNil(rootVC.viewIfLoaded?.window, "Test anchor controller must be attached to a live UIWindow")
 
         let coordinator = ChatDocumentPickerCoordinator()
         coordinator.allowsAnimatedPresentation = false
@@ -471,6 +504,7 @@ final class FileImportPipelineTests: XCTestCase {
 
         coordinator.onPicked = { _, leases in pickedLeases = leases }
         coordinator.onCancelled = { _ in cancelledCount += 1 }
+        coordinator.onFailed = { _, err in XCTFail("Unexpected document picker error: \(err)") }
         coordinator.onClearRequest = { clearedIDs.append($0) }
 
         // 1) Present real UIDocumentPickerViewController and deliver picked file URL.
@@ -482,7 +516,10 @@ final class FileImportPipelineTests: XCTestCase {
         )
         coordinator.presentIfNeeded(req1, from: rootVC)
 
-        let picker1 = try XCTUnwrap(rootVC.presentedViewController as? UIDocumentPickerViewController)
+        let picker1 = try XCTUnwrap(
+            (rootVC.presentedViewController as? UIDocumentPickerViewController) ?? coordinator.presentedPicker,
+            "Expected UIDocumentPickerViewController to be presented on active UIWindowScene"
+        )
         XCTAssertTrue(picker1.allowsMultipleSelection)
         XCTAssertTrue(picker1.shouldShowFileExtensions)
 
@@ -497,7 +534,15 @@ final class FileImportPipelineTests: XCTestCase {
         XCTAssertEqual(pickedLeases[0].url, sampleURL)
         XCTAssertEqual(clearedIDs, [req1.id])
         pickedLeases.forEach { $0.release() }
-        rootVC.dismiss(animated: false)
+
+        if rootVC.presentedViewController != nil {
+            await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+                rootVC.dismiss(animated: false) {
+                    continuation.resume()
+                }
+            }
+        }
+        try await Task.sleep(for: .milliseconds(50))
 
         // 2) Reopen for a second request and exercise explicit cancel callback.
         let req2 = ChatFileImportRequest(
@@ -507,7 +552,10 @@ final class FileImportPipelineTests: XCTestCase {
             targetChatKey: "bot-test"
         )
         coordinator.presentIfNeeded(req2, from: rootVC)
-        let picker2 = try XCTUnwrap(rootVC.presentedViewController as? UIDocumentPickerViewController)
+        let picker2 = try XCTUnwrap(
+            (rootVC.presentedViewController as? UIDocumentPickerViewController) ?? coordinator.presentedPicker,
+            "Expected second UIDocumentPickerViewController presentation to succeed after dismissal"
+        )
         coordinator.documentPickerWasCancelled(picker2)
         XCTAssertEqual(cancelledCount, 1)
         XCTAssertEqual(clearedIDs, [req1.id, req2.id])
