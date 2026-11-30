@@ -106,6 +106,10 @@ final class ChatRichTextView: UIView, UITextViewDelegate, UIGestureRecognizerDel
     private var lastFrozenTiles: ChatRenderedTiles?
 
     private var selectionTextView: UITextView?
+    private var selectionVerticalOffset: CGFloat = 0
+    private var measuredBaselineRenderToken: UInt64 = 0
+    private var measuredBaselineWidth: CGFloat = -1
+    private var measuredBaselineHeight: CGFloat = -1
     private var isActivatingSelection = false
     private var keepsFallbackTextView = false
     private var isAwaitingFinalizedTiles = false
@@ -669,6 +673,10 @@ final class ChatRichTextView: UIView, UITextViewDelegate, UIGestureRecognizerDel
         inFlightRenderKey = ""
         activeTileCount = 0
         keepsFallbackTextView = false
+        selectionVerticalOffset = 0
+        measuredBaselineRenderToken = 0
+        measuredBaselineWidth = -1
+        measuredBaselineHeight = -1
         isRevealVisible = true
         teardownReveal()
         clearSelectionIfNeeded()
@@ -723,7 +731,17 @@ final class ChatRichTextView: UIView, UITextViewDelegate, UIGestureRecognizerDel
         super.layoutSubviews()
         if let tv = selectionTextView {
             tileRoot.isHidden = true
-            tv.frame = bounds
+            let needsRemeasure = measuredBaselineRenderToken != currentRendered.renderToken
+                || abs(measuredBaselineWidth - bounds.width) > 0.25
+                || abs(measuredBaselineHeight - bounds.height) > 0.25
+            if needsRemeasure {
+                alignSelectionTextViewBaselineIfNeeded(tv)
+            } else {
+                let baseFrame = selectionTextViewFrame(for: bounds)
+                if tv.frame != baseFrame {
+                    tv.frame = baseFrame
+                }
+            }
             updateDecorationsIfNeeded(for: tv)
             if !isAwaitingFinalizedTiles {
                 return
@@ -1262,7 +1280,14 @@ final class ChatRichTextView: UIView, UITextViewDelegate, UIGestureRecognizerDel
         tv.onDidCopySelection = { [weak self, weak tv] in
             DispatchQueue.main.async {
                 guard let self, let tv, tv === self.selectionTextView else { return }
-                tv.selectedRange = NSRange(location: 0, length: 0)
+                let clearBlock = {
+                    tv.selectedRange = NSRange(location: 0, length: 0)
+                }
+                if let lockedCollection = self.enclosingChatCollectionView() {
+                    lockedCollection.performWithSelectionOffsetFreeze(clearBlock)
+                } else {
+                    clearBlock()
+                }
                 self.publishSelection(false)
                 self.scheduleTeardownSelectionTextViewIfIdle()
             }
@@ -1275,6 +1300,114 @@ final class ChatRichTextView: UIView, UITextViewDelegate, UIGestureRecognizerDel
         return tv
     }
 
+    /// Computes the exact vertical difference (`TextKit2FirstBaselineY - CoreTextFirstBaselineY`)
+    /// so mounting `ChatSelectionTextView` over CoreText tiles produces 0.0pt visual shift even when
+    /// `NSParagraphStyle.minimumLineHeight` exceeds natural font line height.
+    /// Returns `nil` when `bounds` are transiently too small for CoreText to lay out line 0 so callers never cache a stale zero.
+    static func computeFirstBaselineDelta(
+        rendered: ChatRenderedProse,
+        width: CGFloat,
+        height: CGFloat,
+        textView tv: UITextView
+    ) -> CGFloat? {
+        guard rendered.attributed.length > 0, width > 1, height > 1 else { return nil }
+        let source = ChatLayoutCache.prepareCoreTextSource(rendered.attributed)
+        let textHeight = max(1, height - rendered.topInset - rendered.bottomInset)
+        let framesetter = CTFramesetterCreateWithAttributedString(source as CFAttributedString)
+        let framePath = CGPath(rect: CGRect(x: 0, y: 0, width: max(1, width), height: textHeight), transform: nil)
+        let ctFrame = CTFramesetterCreateFrame(framesetter, CFRange(location: 0, length: source.length), framePath, nil)
+        let cfLines = CTFrameGetLines(ctFrame)
+        guard CFArrayGetCount(cfLines) > 0 else { return nil }
+        var ctOrigin = CGPoint.zero
+        CTFrameGetLineOrigins(ctFrame, CFRange(location: 0, length: 1), &ctOrigin)
+        let ctFirstBaselineY = rendered.topInset + (textHeight - ctOrigin.y)
+
+        var tk2FirstBaselineY: CGFloat?
+        if let tlm = tv.textLayoutManager {
+            let docStart = tlm.documentRange.location
+            _ = tlm.enumerateTextLayoutFragments(from: docStart, options: [.ensuresLayout]) { fragment in
+                if let firstLine = fragment.textLineFragments.first {
+                    tk2FirstBaselineY = tv.textContainerInset.top
+                        + fragment.layoutFragmentFrame.minY
+                        + firstLine.typographicBounds.minY
+                        + firstLine.glyphOrigin.y
+                }
+                return false
+            }
+        }
+        guard let tk2Y = tk2FirstBaselineY, tk2Y.isFinite, ctFirstBaselineY.isFinite else {
+            return nil
+        }
+        let delta = tk2Y - ctFirstBaselineY
+        guard abs(delta) > 0.1 else { return 0 }
+        return min(40, max(-40, delta))
+    }
+
+    private func selectionTextViewFrame(for hostBounds: CGRect) -> CGRect {
+        let dy = selectionVerticalOffset
+        return CGRect(
+            x: hostBounds.minX,
+            y: hostBounds.minY - dy,
+            width: hostBounds.width,
+            height: hostBounds.height + max(0, dy)
+        )
+    }
+
+    private func alignSelectionTextViewBaselineIfNeeded(_ tv: UITextView) {
+        guard bounds.width > 1, bounds.height > 1, !currentRendered.isEmpty else {
+            selectionVerticalOffset = 0
+            measuredBaselineRenderToken = 0
+            measuredBaselineWidth = -1
+            measuredBaselineHeight = -1
+            tv.frame = bounds
+            return
+        }
+        let needsMeasure = measuredBaselineRenderToken != currentRendered.renderToken
+            || abs(measuredBaselineWidth - bounds.width) > 0.25
+            || abs(measuredBaselineHeight - bounds.height) > 0.25
+        if needsMeasure {
+            if abs(tv.frame.width - bounds.width) > 0.25 || tv.frame.height < bounds.height {
+                tv.frame = bounds
+            }
+            tv.layoutIfNeeded()
+            if let delta = Self.computeFirstBaselineDelta(
+                rendered: currentRendered,
+                width: bounds.width,
+                height: bounds.height,
+                textView: tv
+            ) {
+                selectionVerticalOffset = delta
+                measuredBaselineRenderToken = currentRendered.renderToken
+                measuredBaselineWidth = bounds.width
+                measuredBaselineHeight = bounds.height
+                needsDecorationLayout = true
+            } else {
+                selectionVerticalOffset = 0
+                measuredBaselineRenderToken = 0
+                measuredBaselineWidth = -1
+                measuredBaselineHeight = -1
+            }
+        }
+        let aligned = selectionTextViewFrame(for: bounds)
+        if tv.frame != aligned {
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            tv.frame = aligned
+            CATransaction.commit()
+        }
+    }
+
+    private func enclosingChatCollectionView() -> ChatScrollLockingCollectionView? {
+        var view: UIView? = superview
+        while let current = view {
+            if let collection = current as? ChatScrollLockingCollectionView {
+                return collection
+            }
+            view = current.superview
+        }
+        return nil
+    }
+
     private func applyToSelectionTextView(
         _ tv: UITextView,
         rendered: ChatRenderedProse,
@@ -1282,12 +1415,14 @@ final class ChatRichTextView: UIView, UITextViewDelegate, UIGestureRecognizerDel
     ) {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
+        clipsToBounds = false
         tileRoot.isHidden = true
         let desiredInset = UIEdgeInsets(top: rendered.topInset, left: 0, bottom: rendered.bottomInset, right: 0)
         if tv.textContainerInset != desiredInset {
             tv.textContainerInset = desiredInset
         }
         tv.attributedText = rendered.attributed
+        alignSelectionTextViewBaselineIfNeeded(tv)
         if let restoredRange {
             tv.selectedRange = restoredRange
         } else {
@@ -1312,10 +1447,12 @@ final class ChatRichTextView: UIView, UITextViewDelegate, UIGestureRecognizerDel
     private func teardownSelectionTextView(notifyIfNeeded: Bool, triggerLayout: Bool = true) {
         drawGeneration &+= 1
         isAwaitingFinalizedTiles = false
-        if notifyIfNeeded {
-            publishSelection(false)
+        guard let tv = selectionTextView else {
+            if notifyIfNeeded {
+                publishSelection(false)
+            }
+            return
         }
-        guard let tv = selectionTextView else { return }
         let hasValidTiles = !(tileRoot.sublayers?.isEmpty ?? true)
         if hasValidTiles {
             CATransaction.begin()
@@ -1324,13 +1461,29 @@ final class ChatRichTextView: UIView, UITextViewDelegate, UIGestureRecognizerDel
             CATransaction.commit()
         }
         tv.delegate = nil
+        // Resign first responder BEFORE clearing selection lock and under scroll-offset freeze so UIKit
+        // cannot implicitly scroll the collection view while tearing down selection handles.
         if tv.isFirstResponder {
-            tv.resignFirstResponder()
+            if let lockedCollection = enclosingChatCollectionView() {
+                lockedCollection.performWithSelectionOffsetFreeze {
+                    tv.resignFirstResponder()
+                }
+            } else {
+                tv.resignFirstResponder()
+            }
         }
         tv.removeFromSuperview()
         selectionTextView = nil
+        selectionVerticalOffset = 0
+        measuredBaselineRenderToken = 0
+        measuredBaselineWidth = -1
+        measuredBaselineHeight = -1
+        clipsToBounds = true
         keepsFallbackTextView = false
         resetDecorationLayers()
+        if notifyIfNeeded {
+            publishSelection(false)
+        }
         updateGestureStates()
         updateAccessibility()
         if triggerLayout {
@@ -1395,8 +1548,17 @@ final class ChatRichTextView: UIView, UITextViewDelegate, UIGestureRecognizerDel
             tv.selectedRange = NSRange(location: 0, length: 1)
         }
 
-        tv.becomeFirstResponder()
-        publishSelection(tv.selectedRange.length > 0)
+        let hasSelection = tv.selectedRange.length > 0
+        // Publish selection state BEFORE becomeFirstResponder so ChatListViewController locks scroll arbitration
+        // and cell anchoring before keyboard dismissal or UIKit selection first-responder adjustments fire.
+        publishSelection(hasSelection)
+        if let lockedCollection = enclosingChatCollectionView() {
+            lockedCollection.performWithSelectionOffsetFreeze {
+                tv.becomeFirstResponder()
+            }
+        } else {
+            tv.becomeFirstResponder()
+        }
         updateGestureStates()
         updateAccessibility()
     }
@@ -1436,9 +1598,17 @@ final class ChatRichTextView: UIView, UITextViewDelegate, UIGestureRecognizerDel
                 break
             }
         }
-        tv.selectedRange = end > start ? NSRange(location: start, length: end - start) : NSRange(location: 0, length: len)
-        tv.becomeFirstResponder()
+        let targetRange = end > start ? NSRange(location: start, length: end - start) : NSRange(location: 0, length: len)
         publishSelection(true)
+        if let lockedCollection = enclosingChatCollectionView() {
+            lockedCollection.performWithSelectionOffsetFreeze {
+                tv.selectedRange = targetRange
+                tv.becomeFirstResponder()
+            }
+        } else {
+            tv.selectedRange = targetRange
+            tv.becomeFirstResponder()
+        }
         updateGestureStates()
         updateAccessibility()
         return true
@@ -1680,7 +1850,7 @@ final class ChatRichTextView: UIView, UITextViewDelegate, UIGestureRecognizerDel
             tv.layoutManager.ensureLayout(for: tv.textContainer)
             CATransaction.begin()
             CATransaction.setDisableActions(true)
-            layers.root.frame = bounds
+            layers.root.frame = tv.frame
             layoutInlineCodeFallback(decorations.inlineCodeRanges, textView: tv, codeLayer: layers.code)
             layoutRulesFallback(decorations.ruleRanges, textView: tv, ruleLayer: layers.rule)
             let fallbackSpans = decorations.quoteBlocks.map { verticalSpanFallback(for: $0, textView: tv) }
@@ -1700,7 +1870,7 @@ final class ChatRichTextView: UIView, UITextViewDelegate, UIGestureRecognizerDel
     ) {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        layers.root.frame = bounds
+        layers.root.frame = selectionTextView?.frame ?? bounds
         if let codePath = geometry.codePath {
             layers.code.path = codePath
             layers.code.fillColor = resolvedColorCG(Ink.surfaceSubtle, alpha: 1.0)
@@ -1908,25 +2078,33 @@ final class ChatRichTextView: UIView, UITextViewDelegate, UIGestureRecognizerDel
         let stripeColor = resolvedColorCG(Ink.accent, alpha: 0.55)
         let radius = Ink.Radius.small
 
+        let minClipY = max(0, selectionVerticalOffset)
+        let maxClipY = bounds.height + selectionVerticalOffset
         for (idx, qLayer) in quoteLayers.enumerated() {
             guard idx < spans.count, let span = spans[idx] else {
                 qLayer.isHidden = true
                 continue
             }
-            let topY = max(0, span.minY - padV)
-            let bottomY = min(bounds.height, span.maxY + padV)
-            let frame = CGRect(x: 0, y: topY, width: bounds.width, height: max(padV * 2, bottomY - topY))
+            let topY = max(minClipY, span.minY - padV)
+            let bottomY = min(maxClipY, span.maxY + padV)
+            let clampedHeight = bottomY - topY
+            guard clampedHeight > 0.5 else {
+                qLayer.isHidden = true
+                continue
+            }
+            let frame = CGRect(x: 0, y: topY, width: bounds.width, height: clampedHeight)
             qLayer.isHidden = false
             qLayer.frame = frame
             qLayer.cornerRadius = radius
             qLayer.backgroundColor = cardBg
             qLayer.borderColor = nil
             qLayer.stripe.backgroundColor = stripeColor
+            let stripeInset = min(padV, clampedHeight * 0.25)
             qLayer.stripe.frame = CGRect(
                 x: Ink.Space.m,
-                y: padV,
+                y: stripeInset,
                 width: 2.0,
-                height: max(6, frame.height - padV * 2)
+                height: max(0, clampedHeight - stripeInset * 2)
             )
         }
     }

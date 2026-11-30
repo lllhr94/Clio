@@ -54,13 +54,51 @@ private final class PassThroughTopEdgeContainerView: UIView {
     }
 }
 
-/// Custom UICollectionView that suppresses implicit `scrollRectToVisible` jumps triggered by
-/// read-only selection `UITextView` focus/copy/resign transitions while keeping all programmatic scrolls intact.
+/// Custom UICollectionView that suppresses implicit `scrollRectToVisible` and `setContentOffset` jumps
+/// triggered by read-only selection `UITextView` focus/copy/resign transitions while keeping all programmatic scrolls intact.
 final class ChatScrollLockingCollectionView: UICollectionView {
     var suppressImplicitScrollToVisible: Bool = false
+    private var selectionFreezeDepth: Int = 0
+    private var frozenOffsetY: CGFloat?
+
+    func performWithSelectionOffsetFreeze(_ work: () -> Void) {
+        if selectionFreezeDepth == 0 {
+            frozenOffsetY = contentOffset.y
+        }
+        selectionFreezeDepth += 1
+        defer {
+            selectionFreezeDepth = max(0, selectionFreezeDepth - 1)
+            if selectionFreezeDepth == 0 {
+                if let targetY = frozenOffsetY, abs(contentOffset.y - targetY) > 0.25 {
+                    super.setContentOffset(CGPoint(x: contentOffset.x, y: targetY), animated: false)
+                }
+                frozenOffsetY = nil
+            }
+        }
+        work()
+    }
+
+    override var contentOffset: CGPoint {
+        get { super.contentOffset }
+        set {
+            if selectionFreezeDepth > 0, let frozenOffsetY {
+                super.contentOffset = CGPoint(x: newValue.x, y: frozenOffsetY)
+                return
+            }
+            super.contentOffset = newValue
+        }
+    }
+
+    override func setContentOffset(_ contentOffset: CGPoint, animated: Bool) {
+        if selectionFreezeDepth > 0, let frozenOffsetY {
+            super.setContentOffset(CGPoint(x: contentOffset.x, y: frozenOffsetY), animated: false)
+            return
+        }
+        super.setContentOffset(contentOffset, animated: animated)
+    }
 
     override func scrollRectToVisible(_ rect: CGRect, animated: Bool) {
-        if suppressImplicitScrollToVisible {
+        if suppressImplicitScrollToVisible || selectionFreezeDepth > 0 {
             return
         }
         if Self.containsSelectionFirstResponder(in: self) {
