@@ -523,7 +523,7 @@ final class FileImportPipelineTests: XCTestCase {
             "Expected UIDocumentPickerViewController to be presented on active UIWindowScene"
         )
         XCTAssertTrue(picker1.allowsMultipleSelection)
-        XCTAssertTrue(picker1.shouldShowFileExtensions)
+        XCTAssertTrue(picker1.delegate === coordinator)
 
         // Unrelated stale picker delegate events must be ignored while picker1 is active.
         let stalePicker = UIDocumentPickerViewController(forOpeningContentTypes: [.item], asCopy: false)
