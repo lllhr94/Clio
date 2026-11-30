@@ -105,6 +105,12 @@
     "newMemoryNote": "关掉后，这段对话里旅伴不翻拾遗、也不往里记。旧对话仍在侧边栏里。",
     "pasteAttached": "已把粘贴的 %d 字存成文件：书案/%@",
     "imagePasted": "已粘贴图片",
+    "importingFiles": "正在导入 %d 个文件…",
+    "filesAddedCount": "已添加 %d 个文件",
+    "filesAddedPartial": "已添加 %d 个文件，%d 个失败：%@",
+    "fileImportFailed": "没能导入文件：%@",
+    "filePickerUnavailable": "暂时打不开文件选择器，请稍后再试。",
+    "casualFilesHandoff": "已带 %d 个文件转入正式对话",
     "earlier": "更早的絮语",
     "menu": "絮语菜单",
     "find": "在絮语里找",
@@ -941,7 +947,9 @@
     "reauthorizedNotice": "已重新授权「%@」。",
     "mountedAddedNotice": "已挂载「%@」，路径为书案/挂载/%@。",
     "symlinkBlocked": "这个链接指向书案外部，出于安全无法打开。",
-    "shareFile": "分享文件"
+    "shareFile": "分享文件",
+    "importingCount": "正在导入 %d 个文件…",
+    "importedCount": "已导入 %d 个文件"
   },
   "forms": {
     "secretNote": "机密项保存在密匣，旅伴只能拿到编号。",

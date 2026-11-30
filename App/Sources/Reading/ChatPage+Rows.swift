@@ -380,6 +380,8 @@ extension ChatPage {
 
     var uikitConversation: some View {
         let visibleSlice = historyPage == nil ? Array(chat.lines.suffix(shownCount)) : displayedRows
+        let thinkingSig = "\(team.options(chat.key).effectiveThinkingSelection)|\(team.options(chat.key).model ?? "")|\(bot.model)"
+        let filesSig = files.joined(separator: "\u{1F}")
         return ChatUIKitContainer(
             chat: chat,
             team: team,
@@ -413,7 +415,7 @@ extension ChatPage {
             listProxy: listProxy,
             focusBridge: composerFocusBridge,
             topBarSignature: "\(chat.key)|\(bot.id)|\(bot.name)|\(bot.avatar ?? "")|\(bot.seal ?? "")|\(bot.model)|\(Int(chatViewport.width.rounded()))|\(largeText)|\(Int((textScale * 100).rounded()))|\(historyPage != nil)|\(isComposerFocused)|\(Int((UIScale.factor * 100).rounded()))",
-            bottomDockSignature: "\(chat.key)|\(bot.id)|\(bot.name)|\(finding)|\(multiSelectMode)|\(selectedMessageIDs.count)|\(historyPage != nil)|\(largeText)|\(confirmStop)|\(calmPetMotion)|\(editing ?? "")|\(quote ?? "")|\(photos.count)|\(files.count)|\(dockOpen)|\(usageOpen)|\(attaching)|\(roaming)|\(approving != nil)|\(petSettingsOpen)|\(side.choosingFresh)|\(tuningOpen)|\(scanning)|\(takingPhoto)|\(abilities)|\(outlining)|\(quoting != nil)|\(savingNote != nil)|\(Int((UIScale.factor * 100).rounded()))",
+            bottomDockSignature: "\(chat.key)|\(bot.id)|\(bot.name)|\(finding)|\(multiSelectMode)|\(selectedMessageIDs.count)|\(historyPage != nil)|\(largeText)|\(confirmStop)|\(calmPetMotion)|\(editing ?? "")|\(quote ?? "")|\(photos.count)|\(filesSig)|\(importingFileCount)|\(thinkingSig)|\(dockOpen)|\(usageOpen)|\(attaching)|\(roaming)|\(approving != nil)|\(petSettingsOpen)|\(side.choosingFresh)|\(tuningOpen)|\(scanning)|\(takingPhoto)|\(abilities)|\(outlining)|\(quoting != nil)|\(savingNote != nil)|\(Int((UIScale.factor * 100).rounded()))",
             onTopBarGeometry: { h, bottomY in
                 if abs(headerHeight - h) > 0.5 { headerHeight = h }
                 if abs((headerBottomY ?? 0) - bottomY) > 0.5 { headerBottomY = bottomY }

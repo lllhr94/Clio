@@ -111,9 +111,6 @@ extension ChatPage {
             viewportMetrics: viewportMetrics,
             typing: $typing,
             usageOpen: $usageOpen,
-            pickerShown: $pickerShown,
-            importingFile: $importingFile,
-            picks: $picks,
             attaching: $attaching,
             dockOpen: $dockOpen,
             askingStop: $askingStop,
@@ -123,6 +120,7 @@ extension ChatPage {
             quote: $quote,
             photos: $photos,
             files: $files,
+            importingFileCount: importingFileCount,
             onPresentApproval: { approval in presentApproval(approval) },
             onToEnd: { toEnd() },
             onReturnToLatest: returnToLatest,
@@ -137,7 +135,6 @@ extension ChatPage {
                     }
                 }
             },
-            onReceiveURLs: { urls in receive(urls) },
             fileNote: { fileNote },
             outgoingText: { outgoing }
         )
@@ -420,9 +417,6 @@ struct ChatBottomStackView<FindBar: View>: View {
     let typing: Binding<Bool>
 
     @Binding var usageOpen: Bool
-    @Binding var pickerShown: Bool
-    @Binding var importingFile: Bool
-    @Binding var picks: [PhotosPickerItem]
     @Binding var attaching: Bool
     @Binding var dockOpen: Bool
     @Binding var askingStop: Bool
@@ -433,6 +427,7 @@ struct ChatBottomStackView<FindBar: View>: View {
     @Binding var quote: String?
     @Binding var photos: [Data]
     @Binding var files: [String]
+    var importingFileCount: Int = 0
 
     let onPresentApproval: (Approval) -> Void
     var onResignFocusForSheet: (() -> Void)? = nil
@@ -443,7 +438,6 @@ struct ChatBottomStackView<FindBar: View>: View {
     let onRedoFrom: (String, String) -> Bool
     let onPasteChange: (String, String) -> Void
     var onPasteImage: ((Data) -> Void)? = nil
-    let onReceiveURLs: ([URL]) -> Void
     let fileNote: () -> String
     let outgoingText: () -> String
     var onOpenPrompts: () -> Void = {}
@@ -459,7 +453,7 @@ struct ChatBottomStackView<FindBar: View>: View {
     private var estimatedComposerHeight: CGFloat {
         var h = ChatBarMetrics.height + 16 * UIScale.factor
         if !photos.isEmpty { h += 64 }
-        if !files.isEmpty { h += 38 }
+        if !files.isEmpty || importingFileCount > 0 { h += 38 }
         if quote != nil || editing != nil { h += 34 }
         return h
     }
@@ -546,9 +540,6 @@ struct ChatBottomStackView<FindBar: View>: View {
                             cardBudget: budget,
                             typing: typing,
                             usageOpen: $usageOpen,
-                            pickerShown: $pickerShown,
-                            importingFile: $importingFile,
-                            picks: $picks,
                             attaching: $attaching,
                             dockOpen: $dockOpen,
                             askingStop: $askingStop,
@@ -558,6 +549,7 @@ struct ChatBottomStackView<FindBar: View>: View {
                             quote: $quote,
                             photos: $photos,
                             files: $files,
+                            importingFileCount: importingFileCount,
                             onPresentApproval: onPresentApproval,
                             onToEnd: onToEnd,
                             onReturnToLatest: onReturnToLatest,
@@ -566,7 +558,6 @@ struct ChatBottomStackView<FindBar: View>: View {
                             onRedoFrom: onRedoFrom,
                             onPasteChange: onPasteChange,
                             onPasteImage: onPasteImage,
-                            onReceiveURLs: onReceiveURLs,
                             fileNote: fileNote,
                             outgoingText: outgoingText,
                             onOpenPrompts: onOpenPrompts,
@@ -832,7 +823,7 @@ private struct ChatActivePetPerchAnchorView: View {
 
 struct ChatComposerBarView: View {
     let chat: ChatModel
-    let team: TeamModel
+    @ObservedObject var team: TeamModel
     let bot: BotInfo
     let chrome: ChatChrome
     let petPerch: PetPerch
@@ -853,9 +844,6 @@ struct ChatComposerBarView: View {
     let typing: Binding<Bool>
 
     @Binding var usageOpen: Bool
-    @Binding var pickerShown: Bool
-    @Binding var importingFile: Bool
-    @Binding var picks: [PhotosPickerItem]
     @Binding var attaching: Bool
     @Binding var dockOpen: Bool
     @Binding var askingStop: Bool
@@ -865,6 +853,7 @@ struct ChatComposerBarView: View {
     @Binding var quote: String?
     @Binding var photos: [Data]
     @Binding var files: [String]
+    var importingFileCount: Int = 0
 
     let onPresentApproval: (Approval) -> Void
     let onToEnd: () -> Void
@@ -874,48 +863,10 @@ struct ChatComposerBarView: View {
     let onRedoFrom: (String, String) -> Bool
     let onPasteChange: (String, String) -> Void
     var onPasteImage: ((Data) -> Void)? = nil
-    let onReceiveURLs: ([URL]) -> Void
     let fileNote: () -> String
     let outgoingText: () -> String
     var onOpenPrompts: () -> Void = {}
     var onStartMultiSelect: () -> Void = {}
-
-    @State private var thinkingPopoverOpen = false
-    @State private var probingThinkingDisable = false
-    @State private var thinkingProbeNote: String? = nil
-
-    private var thinkingSliderModel: ThinkingSliderModel {
-        let offered = ChatPage.offeredThinkingSelections(in: chat, team: team, fallback: bot)
-        let saved = team.options(chat.key).effectiveThinkingSelection
-        return ThinkingSliderModel(offeredSelections: offered, savedSelection: saved)
-    }
-
-    private var canProbeThinkingDisable: Bool {
-        team.canProbeThinkingDisable(in: chat.key, roomId: chat.roomId, fallback: bot)
-    }
-
-    private func runThinkingDisableProbe() {
-        guard !probingThinkingDisable else { return }
-        probingThinkingDisable = true
-        thinkingProbeNote = nil
-        let chatKey = chat.key
-        let roomId = chat.roomId
-        let fallbackBot = bot
-        Task {
-            let outcome = await team.probeDisableThinking(in: chatKey, roomId: roomId, fallback: fallbackBot)
-            probingThinkingDisable = false
-            thinkingProbeNote = outcome.note
-            if outcome.unlocked { Haptics.grab() }
-        }
-    }
-
-    private var activeModelLabel: String {
-        let speaker = ChatPage.speakerForModel(in: chat, team: team, fallback: bot)
-        if let current = team.current(chat.key, bot: speaker) {
-            return current.endpoint.distinguishableDisplayName(for: current.model)
-        }
-        return L.t("settings.models")
-    }
 
     var body: some View {
         VStack(spacing: Ink.Space.s) {
@@ -938,24 +889,6 @@ struct ChatComposerBarView: View {
             .padding(.horizontal, Ink.Space.page)
             ChatDictationProblemView(dictationSlot: dictationSlot)
                 .padding(.horizontal, Ink.Space.page)
-            if thinkingPopoverOpen && (thinkingSliderModel.hasAdjustableStops || thinkingSliderModel.isUnfulfilled) {
-                ChatComposerThinkingPopoverCard(
-                    model: thinkingSliderModel,
-                    modelLabel: activeModelLabel,
-                    canProbeDisable: canProbeThinkingDisable,
-                    isProbing: probingThinkingDisable,
-                    probeNote: thinkingProbeNote,
-                    onSelect: { next in
-                        team.setThinkingSelection(next, in: chat.key)
-                    },
-                    onProbeDisable: runThinkingDisableProbe,
-                    onDismiss: {
-                        withAnimation(Ink.Motion.quick) { thinkingPopoverOpen = false }
-                    }
-                )
-                .padding(.horizontal, Ink.Space.page)
-                .transition(.opacity.combined(with: .move(edge: .bottom)))
-            }
             ChatComposerMainCard(
                 chat: chat,
                 team: team,
@@ -968,9 +901,6 @@ struct ChatComposerBarView: View {
                 confirmStop: confirmStop,
                 typing: typing,
                 usageOpen: $usageOpen,
-                pickerShown: $pickerShown,
-                importingFile: $importingFile,
-                picks: $picks,
                 attaching: $attaching,
                 askingStop: $askingStop,
                 detailOpen: $detailOpen,
@@ -978,15 +908,11 @@ struct ChatComposerBarView: View {
                 quote: $quote,
                 photos: $photos,
                 files: $files,
-                thinkingPopoverOpen: $thinkingPopoverOpen,
+                importingFileCount: importingFileCount,
                 onPasteChange: onPasteChange,
                 onPasteImage: onPasteImage,
-                onReceiveURLs: onReceiveURLs,
                 onListen: onListen,
-                onClearComposer: {
-                    thinkingPopoverOpen = false
-                    onClearComposer()
-                },
+                onClearComposer: onClearComposer,
                 onRedoFrom: onRedoFrom,
                 fileNote: fileNote,
                 outgoingText: outgoingText,
@@ -996,51 +922,6 @@ struct ChatComposerBarView: View {
         }
         .frame(maxWidth: .infinity)
         .padding(.bottom, 8 * UIScale.factor)
-        .onChange(of: chat.key) { _, _ in
-            thinkingPopoverOpen = false
-            thinkingProbeNote = nil
-        }
-        .onChange(of: activeModelLabel) { _, _ in
-            thinkingProbeNote = nil
-        }
-    }
-}
-
-private struct ChatComposerThinkingPopoverCard: View {
-    let model: ThinkingSliderModel
-    let modelLabel: String
-    var canProbeDisable: Bool = false
-    var isProbing: Bool = false
-    var probeNote: String? = nil
-    let onSelect: (ThinkingSelection) -> Void
-    var onProbeDisable: (() -> Void)? = nil
-    let onDismiss: () -> Void
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: Ink.Space.xs) {
-            ThinkingEffortSlider(
-                model: model,
-                modelLabel: modelLabel,
-                compact: false,
-                canProbeDisable: canProbeDisable,
-                isProbing: isProbing,
-                probeNote: probeNote,
-                onSelect: onSelect,
-                onProbeDisable: onProbeDisable
-            )
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.horizontal, Ink.Space.l)
-        .padding(.vertical, Ink.Space.m)
-        .frostedChatChrome(in: RoundedRectangle(cornerRadius: Ink.Radius.card, style: .continuous))
-        .simultaneousGesture(
-            DragGesture(minimumDistance: 36, coordinateSpace: .local)
-                .onEnded { value in
-                    if value.translation.height > 32 && abs(value.translation.height) > abs(value.translation.width) {
-                        onDismiss()
-                    }
-                }
-        )
     }
 }
 
@@ -1347,9 +1228,6 @@ private struct ChatComposerMainCard: View {
     let typing: Binding<Bool>
 
     @Binding var usageOpen: Bool
-    @Binding var pickerShown: Bool
-    @Binding var importingFile: Bool
-    @Binding var picks: [PhotosPickerItem]
     @Binding var attaching: Bool
     @Binding var askingStop: Bool
     @Binding var detailOpen: Bool
@@ -1357,11 +1235,10 @@ private struct ChatComposerMainCard: View {
     @Binding var quote: String?
     @Binding var photos: [Data]
     @Binding var files: [String]
-    @Binding var thinkingPopoverOpen: Bool
+    var importingFileCount: Int = 0
 
     let onPasteChange: (String, String) -> Void
     var onPasteImage: ((Data) -> Void)? = nil
-    let onReceiveURLs: ([URL]) -> Void
     let onListen: () -> Void
     let onClearComposer: () -> Void
     let onRedoFrom: (String, String) -> Bool
@@ -1375,6 +1252,7 @@ private struct ChatComposerMainCard: View {
             || draftState.hasText
             || !photos.isEmpty
             || !files.isEmpty
+            || importingFileCount > 0
             || editing != nil
             || quote != nil
     }
@@ -1395,7 +1273,7 @@ private struct ChatComposerMainCard: View {
             ChatComposerQuoteBanner(quote: $quote)
             ChatComposerEditingBanner(editing: $editing, draftState: draftState)
             ChatComposerPhotosRow(photos: $photos)
-            ChatComposerFilesRow(files: $files)
+            ChatComposerFilesRow(files: $files, importingCount: importingFileCount)
             ChatComposerSuggestionsView(
                 draftState: draftState,
                 chat: chat,
@@ -1417,19 +1295,15 @@ private struct ChatComposerMainCard: View {
                 confirmStop: confirmStop,
                 typing: typing,
                 usageOpen: $usageOpen,
-                pickerShown: $pickerShown,
-                importingFile: $importingFile,
-                picks: $picks,
                 attaching: $attaching,
                 askingStop: $askingStop,
                 editing: $editing,
                 quote: $quote,
-                thinkingPopoverOpen: $thinkingPopoverOpen,
                 photos: photos,
                 files: files,
+                importingFileCount: importingFileCount,
                 onPasteChange: onPasteChange,
                 onPasteImage: onPasteImage,
-                onReceiveURLs: onReceiveURLs,
                 onListen: onListen,
                 onClearComposer: onClearComposer,
                 onRedoFrom: onRedoFrom,
@@ -1443,7 +1317,6 @@ private struct ChatComposerMainCard: View {
         .frostedChatChrome(in: RoundedRectangle(cornerRadius: max(26 * ChatBarMetrics.scale, Ink.Radius.card), style: .continuous))
         .padding(.horizontal, sidePadding)
         .animation(ClioTransition.layoutAnimation, value: composing)
-        .animation(ClioTransition.layoutAnimation, value: thinkingPopoverOpen)
         .animation(ClioTransition.layoutAnimation, value: quote)
     }
 }
@@ -1625,11 +1498,27 @@ private struct ChatComposerPhotoThumb: View {
 
 private struct ChatComposerFilesRow: View {
     @Binding var files: [String]
+    var importingCount: Int = 0
 
     var body: some View {
-        if !files.isEmpty {
+        if !files.isEmpty || importingCount > 0 {
             ScrollView(.horizontal) {
                 HStack(spacing: Ink.Space.s) {
+                    if importingCount > 0 {
+                        HStack(spacing: Ink.Space.xs) {
+                            ProgressView()
+                                .controlSize(.mini)
+                                .tint(Ink.accent)
+                            Text(L.format("chat.importingFiles", importingCount))
+                                .font(.system(size: Ink.Size.small, weight: .medium))
+                                .foregroundStyle(Ink.accent)
+                                .lineLimit(1)
+                        }
+                        .padding(.horizontal, Ink.Space.m)
+                        .frame(height: 30)
+                        .background(Ink.accentWash, in: Capsule(style: .continuous))
+                        .accessibilityLabel(L.format("chat.importingFiles", importingCount))
+                    }
                     ForEach(files, id: \.self) { path in
                         HStack(spacing: 4) {
                             Image(systemName: "doc")
@@ -1652,7 +1541,7 @@ private struct ChatComposerFilesRow: View {
                         .padding(.horizontal, Ink.Space.m)
                         .frame(height: 30)
                         .frame(maxWidth: 180 * UIScale.factor)
-                        .background(Ink.mine, in: .capsule)
+                        .background(Ink.mine, in: Capsule(style: .continuous))
                     }
                 }
                 .padding(.top, 6)
@@ -1675,20 +1564,16 @@ private struct ChatComposerAccessoryRow: View {
     let typing: Binding<Bool>
 
     @Binding var usageOpen: Bool
-    @Binding var pickerShown: Bool
-    @Binding var importingFile: Bool
-    @Binding var picks: [PhotosPickerItem]
     @Binding var attaching: Bool
     @Binding var askingStop: Bool
     @Binding var editing: String?
     @Binding var quote: String?
-    @Binding var thinkingPopoverOpen: Bool
     let photos: [Data]
     let files: [String]
+    var importingFileCount: Int = 0
 
     let onPasteChange: (String, String) -> Void
     var onPasteImage: ((Data) -> Void)? = nil
-    let onReceiveURLs: ([URL]) -> Void
     let onListen: () -> Void
     let onClearComposer: () -> Void
     let onRedoFrom: (String, String) -> Bool
@@ -1710,19 +1595,15 @@ private struct ChatComposerAccessoryRow: View {
                 confirmStop: confirmStop,
                 typing: typing,
                 usageOpen: $usageOpen,
-                pickerShown: $pickerShown,
-                importingFile: $importingFile,
-                picks: $picks,
                 attaching: $attaching,
                 askingStop: $askingStop,
                 editing: $editing,
                 quote: $quote,
-                thinkingPopoverOpen: $thinkingPopoverOpen,
                 photos: photos,
                 files: files,
+                importingFileCount: importingFileCount,
                 onPasteChange: onPasteChange,
                 onPasteImage: onPasteImage,
-                onReceiveURLs: onReceiveURLs,
                 onListen: onListen,
                 onClearComposer: onClearComposer,
                 onRedoFrom: onRedoFrom,
@@ -1743,19 +1624,15 @@ private struct ChatComposerAccessoryRow: View {
                 isDictating: false,
                 typing: typing,
                 usageOpen: $usageOpen,
-                pickerShown: $pickerShown,
-                importingFile: $importingFile,
-                picks: $picks,
                 attaching: $attaching,
                 askingStop: $askingStop,
                 editing: $editing,
                 quote: $quote,
-                thinkingPopoverOpen: $thinkingPopoverOpen,
                 photos: photos,
                 files: files,
+                importingFileCount: importingFileCount,
                 onPasteChange: onPasteChange,
                 onPasteImage: onPasteImage,
-                onReceiveURLs: onReceiveURLs,
                 onListen: onListen,
                 onClearComposer: onClearComposer,
                 onRedoFrom: onRedoFrom,
@@ -1780,20 +1657,16 @@ private struct ChatActiveComposerAccessoryRow: View {
     let typing: Binding<Bool>
 
     @Binding var usageOpen: Bool
-    @Binding var pickerShown: Bool
-    @Binding var importingFile: Bool
-    @Binding var picks: [PhotosPickerItem]
     @Binding var attaching: Bool
     @Binding var askingStop: Bool
     @Binding var editing: String?
     @Binding var quote: String?
-    @Binding var thinkingPopoverOpen: Bool
     let photos: [Data]
     let files: [String]
+    var importingFileCount: Int = 0
 
     let onPasteChange: (String, String) -> Void
     var onPasteImage: ((Data) -> Void)? = nil
-    let onReceiveURLs: ([URL]) -> Void
     let onListen: () -> Void
     let onClearComposer: () -> Void
     let onRedoFrom: (String, String) -> Bool
@@ -1814,19 +1687,15 @@ private struct ChatActiveComposerAccessoryRow: View {
             isDictating: dictation.listening || dictation.transcribing,
             typing: typing,
             usageOpen: $usageOpen,
-            pickerShown: $pickerShown,
-            importingFile: $importingFile,
-            picks: $picks,
             attaching: $attaching,
             askingStop: $askingStop,
             editing: $editing,
             quote: $quote,
-            thinkingPopoverOpen: $thinkingPopoverOpen,
             photos: photos,
             files: files,
+            importingFileCount: importingFileCount,
             onPasteChange: onPasteChange,
             onPasteImage: onPasteImage,
-            onReceiveURLs: onReceiveURLs,
             onListen: onListen,
             onClearComposer: onClearComposer,
             onRedoFrom: onRedoFrom,
@@ -1851,20 +1720,16 @@ private struct ChatComposerAccessoryCore: View {
     let typing: Binding<Bool>
 
     @Binding var usageOpen: Bool
-    @Binding var pickerShown: Bool
-    @Binding var importingFile: Bool
-    @Binding var picks: [PhotosPickerItem]
     @Binding var attaching: Bool
     @Binding var askingStop: Bool
     @Binding var editing: String?
     @Binding var quote: String?
-    @Binding var thinkingPopoverOpen: Bool
     let photos: [Data]
     let files: [String]
+    var importingFileCount: Int = 0
 
     let onPasteChange: (String, String) -> Void
     var onPasteImage: ((Data) -> Void)? = nil
-    let onReceiveURLs: ([URL]) -> Void
     let onListen: () -> Void
     let onClearComposer: () -> Void
     let onRedoFrom: (String, String) -> Bool
@@ -1876,13 +1741,14 @@ private struct ChatComposerAccessoryCore: View {
             || draftState.hasText
             || !photos.isEmpty
             || !files.isEmpty
+            || importingFileCount > 0
             || editing != nil
             || quote != nil
             || isDictating
     }
 
     private var expanded: Bool {
-        largeText || composing || thinkingPopoverOpen
+        largeText || composing
     }
 
     var body: some View {
@@ -1907,10 +1773,9 @@ private struct ChatComposerAccessoryCore: View {
                 Button {
                     Haptics.light()
                     typing.wrappedValue = false
-                    thinkingPopoverOpen = false
                     attaching = true
                 } label: {
-                    let lit = !photos.isEmpty || !files.isEmpty
+                    let lit = !photos.isEmpty || !files.isEmpty || importingFileCount > 0
                     Image(systemName: "plus")
                         .font(.system(size: ChatBarMetrics.iconFontSize, weight: .medium))
                         .foregroundStyle(lit ? Ink.accent : Ink.inkSoft)
@@ -1919,16 +1784,8 @@ private struct ChatComposerAccessoryCore: View {
                 }
                 .buttonStyle(PressStyle(haptic: false, grow: max(0, (44 - ChatBarMetrics.controlHeight) / 2)))
                 .accessibilityLabel(Words.t("加照片、文件，或改这段絮语的设置"))
-                .photosPicker(isPresented: $pickerShown, selection: $picks, maxSelectionCount: 9, matching: .images)
-                .fileImporter(isPresented: $importingFile, allowedContentTypes: [.item], allowsMultipleSelection: true) { result in
-                    if case .success(let urls) = result { withAnimation(Ink.Motion.settle) { onReceiveURLs(urls) } }
-                }
-                if expanded {
-                    if team.place(of: chat.key) != .desk || !hills.hosts.isEmpty {
-                        ChatPlaceChipView(chatKey: chat.key, team: team, notice: notice)
-                            .transition(.opacity.combined(with: .scale(scale: 0.9)))
-                    }
-                    thinkingQuickTrigger
+                if expanded, team.place(of: chat.key) != .desk || !hills.hosts.isEmpty {
+                    ChatPlaceChipView(chatKey: chat.key, team: team, notice: notice)
                         .transition(.opacity.combined(with: .scale(scale: 0.9)))
                 }
             }
@@ -1942,11 +1799,11 @@ private struct ChatComposerAccessoryCore: View {
                     ) {
                         Haptics.light()
                         typing.wrappedValue = false
-                        thinkingPopoverOpen = false
                         usageOpen = true
                     }
                     .transition(.opacity.combined(with: .scale(scale: 0.8)))
                 }
+                ChatThinkingDepthButton(chat: chat, team: team, bot: bot)
                 ChatActionButtonView(
                     chat: chat,
                     team: team,
@@ -1958,6 +1815,7 @@ private struct ChatComposerAccessoryCore: View {
                     quote: $quote,
                     photos: photos,
                     files: files,
+                    importingFileCount: importingFileCount,
                     fileNote: fileNote,
                     outgoingText: outgoingText,
                     onListen: onListen,
@@ -1968,45 +1826,287 @@ private struct ChatComposerAccessoryCore: View {
         }
         .animation(ClioTransition.shouldSimplifyMotion ? nil : Ink.Motion.settle, value: expanded)
     }
+}
 
-    @ViewBuilder
-    private var thinkingQuickTrigger: some View {
-        let offered = ChatPage.offeredThinkingSelections(in: chat, team: team, fallback: bot)
-        let saved = team.options(chat.key).effectiveThinkingSelection
-        let model = ThinkingSliderModel(offeredSelections: offered, savedSelection: saved)
+/// Pure indicator & stop-ordering rules for the compact stepped-bar thinking button and vertical `StopRuler` popover.
+enum ThinkingDepthIndicator {
+    enum GlyphState: Equatable, Sendable {
+        case off
+        case inheritDefault
+        case level(filledBars: Int, totalBars: Int)
+        case unfulfilled
+    }
+
+    nonisolated static func glyphState(
+        offeredSelections: [ThinkingSelection],
+        savedSelection: ThinkingSelection
+    ) -> GlyphState {
+        let model = ThinkingSliderModel(offeredSelections: offeredSelections, savedSelection: savedSelection)
+        if model.isUnfulfilled { return .unfulfilled }
+        if savedSelection.isDefault { return .inheritDefault }
+        if savedSelection == .explicitOff { return .off }
+        let positiveStops = model.stops.filter { $0 != .explicitOff }
+        guard !positiveStops.isEmpty else { return .inheritDefault }
+        if positiveStops.count == 1 {
+            return .level(filledBars: 4, totalBars: 4)
+        }
+        let idx = positiveStops.firstIndex(of: savedSelection) ?? (positiveStops.count - 1)
+        let ratio = Double(idx) / Double(positiveStops.count - 1)
+        let filled = min(4, max(1, Int((ratio * 3.0).rounded()) + 1))
+        return .level(filledBars: filled, totalBars: 4)
+    }
+
+    /// Orders vertical `StopRuler` stops bottom-to-top: `[关闭?] → 默认 → 低/中/高/极高/最高 (or 开启)`.
+    nonisolated static func rulerStops(from offeredSelections: [ThinkingSelection]) -> [Stop<ThinkingSelection>] {
+        var ordered: [ThinkingSelection] = []
+        if offeredSelections.contains(.explicitOff) {
+            ordered.append(.explicitOff)
+        }
+        ordered.append(.inheritDefault)
+        for sel in offeredSelections where !sel.isDefault && sel != .explicitOff {
+            if !ordered.contains(sel) {
+                ordered.append(sel)
+            }
+        }
+        return ordered.map { Stop(value: $0, name: $0.title) }
+    }
+}
+
+/// 4-bar ascending ink-step icon encoding off / default / intensity 1..4 inside a compact 32pt circle.
+private struct ThinkingDepthGlyph: View {
+    let state: ThinkingDepthIndicator.GlyphState
+
+    private let barHeights: [CGFloat] = [5.5, 8.5, 11.5, 14.5]
+
+    var body: some View {
+        let scale = max(1, UIScale.factor)
+        let barW = 2.3 * scale
+        let gap = 2.0 * scale
+        ZStack {
+            HStack(alignment: .bottom, spacing: gap) {
+                ForEach(0..<4, id: \.self) { idx in
+                    Capsule(style: .continuous)
+                        .fill(barColor(for: idx))
+                        .frame(width: barW, height: barHeights[idx] * scale)
+                }
+            }
+            if state == .off {
+                Capsule(style: .continuous)
+                    .fill(Ink.inkFaint)
+                    .frame(width: 18 * scale, height: 1.6 * scale)
+                    .rotationEffect(.degrees(-42))
+            }
+        }
+    }
+
+    private func barColor(for index: Int) -> Color {
+        switch state {
+        case .off:
+            return Ink.inkFaint.opacity(0.32)
+        case .inheritDefault:
+            return index < 2 ? Ink.inkSoft.opacity(0.75) : Ink.inkFaint.opacity(0.35)
+        case .level(let filled, _):
+            return index < filled ? Ink.accent : Ink.inkFaint.opacity(0.28)
+        case .unfulfilled:
+            return Ink.warn.opacity(index < 2 ? 0.9 : 0.35)
+        }
+    }
+}
+
+/// Compact 32pt circular thinking-depth trigger placed directly left of the send/mic button,
+/// opening Clio's native vertical `StopRuler` popover with live reactive binding (zero bounce-back).
+private struct ChatThinkingDepthButton: View {
+    let chat: ChatModel
+    @ObservedObject var team: TeamModel
+    let bot: BotInfo
+
+    @State private var popoverOpen = false
+    @State private var probingDisable = false
+    @State private var probeNote: String?
+
+    private var offered: [ThinkingSelection] {
+        ChatPage.offeredThinkingSelections(in: chat, team: team, fallback: bot)
+    }
+
+    private var savedSelection: ThinkingSelection {
+        team.options(chat.key).effectiveThinkingSelection
+    }
+
+    private var model: ThinkingSliderModel {
+        ThinkingSliderModel(offeredSelections: offered, savedSelection: savedSelection)
+    }
+
+    private var glyphState: ThinkingDepthIndicator.GlyphState {
+        ThinkingDepthIndicator.glyphState(offeredSelections: offered, savedSelection: savedSelection)
+    }
+
+    private var rulerStops: [Stop<ThinkingSelection>] {
+        ThinkingDepthIndicator.rulerStops(from: offered)
+    }
+
+    private var canProbeDisable: Bool {
+        team.canProbeThinkingDisable(in: chat.key, roomId: chat.roomId, fallback: bot)
+    }
+
+    private var activeModelLabel: String {
+        let speaker = ChatPage.speakerForModel(in: chat, team: team, fallback: bot)
+        if let current = team.current(chat.key, bot: speaker) {
+            return current.endpoint.distinguishableDisplayName(for: current.model)
+        }
+        return L.t("settings.models")
+    }
+
+    private var selectionBinding: Binding<ThinkingSelection> {
+        Binding(
+            get: { team.options(chat.key).effectiveThinkingSelection },
+            set: { next in team.setThinkingSelection(next, in: chat.key) }
+        )
+    }
+
+    var body: some View {
         if model.hasAdjustableStops || model.isUnfulfilled {
-            let isActive = thinkingPopoverOpen || !model.isDefault
-            let pillLabel = model.isDefault ? L.t("chat.thinking") : "\(L.t("chat.thinking")) · \(model.headerTitle)"
+            let buttonSize = 32 * ChatBarMetrics.scale
+            let isHighlighted = popoverOpen || (!model.isDefault && savedSelection != .explicitOff)
             Button {
                 Haptics.tick(0.45)
-                withAnimation(ClioTransition.shouldSimplifyMotion ? nil : Ink.Motion.quick) {
-                    thinkingPopoverOpen.toggle()
-                }
+                popoverOpen.toggle()
             } label: {
-                HStack(spacing: 4 * ChatBarMetrics.scale) {
-                    Image(systemName: isActive ? "sparkles" : "sparkle")
-                        .font(.system(size: Ink.Size.small, weight: .semibold))
-                    Text(pillLabel)
-                        .font(.system(size: Ink.Size.micro, weight: isActive ? .semibold : .medium))
-                        .lineLimit(1)
-                }
-                .foregroundStyle(model.isUnfulfilled ? Ink.warn : (isActive ? Ink.accent : Ink.inkSoft))
-                .padding(.horizontal, Ink.Space.m)
-                .frame(minHeight: ChatBarMetrics.controlHeight * 0.84)
-                .background(
-                    isActive ? Ink.accentWash : Ink.surfaceSubtle,
-                    in: Capsule(style: .continuous)
-                )
-                .overlay {
-                    Capsule(style: .continuous)
-                        .strokeBorder(isActive ? Ink.accent.opacity(0.35) : Ink.rule.opacity(0.75), lineWidth: 0.75)
-                }
-                .fixedSize(horizontal: true, vertical: false)
+                ThinkingDepthGlyph(state: glyphState)
+                    .frame(width: buttonSize, height: buttonSize)
+                    .background(
+                        isHighlighted ? Ink.accentWash : Ink.surfaceSubtle,
+                        in: Circle()
+                    )
+                    .overlay {
+                        Circle()
+                            .strokeBorder(
+                                model.isUnfulfilled
+                                    ? Ink.warn.opacity(0.45)
+                                    : (isHighlighted ? Ink.accent.opacity(0.35) : Ink.rule.opacity(0.75)),
+                                lineWidth: 0.75
+                            )
+                    }
             }
-            .buttonStyle(PressStyle(haptic: false, grow: 4))
-            .fixedSize(horizontal: true, vertical: false)
+            .buttonStyle(PressStyle(haptic: false, grow: max(0, (44 - buttonSize) / 2)))
             .accessibilityLabel(L.t("thinking.composerButton"))
             .accessibilityValue(model.headerTitle)
+            .popover(isPresented: $popoverOpen, attachmentAnchor: .rect(.bounds), arrowEdge: .bottom) {
+                popoverContent
+                    .presentationCompactAdaptation(.popover)
+            }
+            .onChange(of: chat.key) { _, _ in
+                popoverOpen = false
+                probeNote = nil
+            }
+            .onChange(of: activeModelLabel) { _, _ in
+                probeNote = nil
+            }
+        }
+    }
+
+    private var popoverContent: some View {
+        VStack(alignment: .trailing, spacing: Ink.Space.xs) {
+            Text(activeModelLabel)
+                .font(Ink.mono(Ink.Size.micro, weight: .medium))
+                .foregroundStyle(Ink.inkFaint)
+                .lineLimit(1)
+                .truncationMode(.middle)
+                .frame(maxWidth: 168 * UIScale.factor, alignment: .trailing)
+                .padding(.top, Ink.Space.m)
+                .padding(.horizontal, Ink.Space.l)
+
+            ViewThatFits(in: .vertical) {
+                StopRuler(
+                    title: L.t("chat.thinking"),
+                    value: selectionBinding,
+                    stops: rulerStops,
+                    defaultValue: .inheritDefault
+                )
+                .fixedSize()
+                ScrollView(.vertical, showsIndicators: false) {
+                    StopRuler(
+                        title: L.t("chat.thinking"),
+                        value: selectionBinding,
+                        stops: rulerStops,
+                        defaultValue: .inheritDefault
+                    )
+                }
+                .frame(maxHeight: 320 * UIScale.factor)
+            }
+
+            if model.isUnfulfilled {
+                HStack(spacing: Ink.Space.s) {
+                    Text("暂不支持「\(savedSelection.title)」")
+                        .font(.system(size: Ink.Size.micro))
+                        .foregroundStyle(Ink.warn)
+                        .lineLimit(1)
+                    Button {
+                        Haptics.light()
+                        team.setThinkingSelection(.inheritDefault, in: chat.key)
+                    } label: {
+                        Text(L.t("thinking.resetDefault"))
+                            .font(.system(size: Ink.Size.micro, weight: .semibold))
+                            .foregroundStyle(Ink.accent)
+                    }
+                    .buttonStyle(.plain)
+                }
+                .padding(.horizontal, Ink.Space.l)
+                .padding(.bottom, Ink.Space.s)
+            }
+
+            if canProbeDisable || probingDisable || probeNote != nil {
+                VStack(alignment: .trailing, spacing: Ink.Space.xs) {
+                    if canProbeDisable {
+                        Button {
+                            runDisableProbe()
+                        } label: {
+                            HStack(spacing: Ink.Space.xs) {
+                                if probingDisable {
+                                    ProgressView()
+                                        .controlSize(.mini)
+                                        .tint(Ink.accent)
+                                } else {
+                                    Image(systemName: "wand.and.stars")
+                                        .font(.system(size: Ink.Size.micro, weight: .semibold))
+                                }
+                                Text(probingDisable ? L.t("thinking.probingDisable") : L.t("thinking.probeDisable"))
+                                    .font(.system(size: Ink.Size.micro, weight: .medium))
+                                    .lineLimit(1)
+                            }
+                            .foregroundStyle(Ink.accent)
+                            .padding(.horizontal, Ink.Space.m)
+                            .padding(.vertical, Ink.Space.xs)
+                            .background(Ink.accentWash, in: Capsule(style: .continuous))
+                        }
+                        .buttonStyle(PressStyle(haptic: false))
+                        .disabled(probingDisable)
+                    }
+                    if let probeNote, !probeNote.isEmpty {
+                        Text(probeNote)
+                            .font(.system(size: Ink.Size.micro))
+                            .foregroundStyle(Ink.inkSoft)
+                            .multilineTextAlignment(.trailing)
+                            .frame(maxWidth: 168 * UIScale.factor, alignment: .trailing)
+                    }
+                }
+                .padding(.horizontal, Ink.Space.l)
+                .padding(.bottom, Ink.Space.m)
+            }
+        }
+    }
+
+    private func runDisableProbe() {
+        guard !probingDisable else { return }
+        probingDisable = true
+        probeNote = nil
+        let chatKey = chat.key
+        let roomId = chat.roomId
+        let fallbackBot = bot
+        Task {
+            let outcome = await team.probeDisableThinking(in: chatKey, roomId: roomId, fallback: fallbackBot)
+            probingDisable = false
+            probeNote = outcome.note
+            if outcome.unlocked { Haptics.grab() }
         }
     }
 }
@@ -2253,6 +2353,7 @@ private struct ChatActionButtonView: View {
     @Binding var quote: String?
     let photos: [Data]
     let files: [String]
+    var importingFileCount: Int = 0
     let fileNote: () -> String
     let outgoingText: () -> String
     let onListen: () -> Void
@@ -2272,6 +2373,7 @@ private struct ChatActionButtonView: View {
                 quote: $quote,
                 photos: photos,
                 files: files,
+                importingFileCount: importingFileCount,
                 fileNote: fileNote,
                 outgoingText: outgoingText,
                 onListen: onListen,
@@ -2292,6 +2394,7 @@ private struct ChatActionButtonView: View {
                 quote: $quote,
                 photos: photos,
                 files: files,
+                importingFileCount: importingFileCount,
                 fileNote: fileNote,
                 outgoingText: outgoingText,
                 onStopDictation: {},
@@ -2315,6 +2418,7 @@ private struct ChatActiveActionButtonView: View {
     @Binding var quote: String?
     let photos: [Data]
     let files: [String]
+    var importingFileCount: Int = 0
     let fileNote: () -> String
     let outgoingText: () -> String
     let onListen: () -> Void
@@ -2335,6 +2439,7 @@ private struct ChatActiveActionButtonView: View {
             quote: $quote,
             photos: photos,
             files: files,
+            importingFileCount: importingFileCount,
             fileNote: fileNote,
             outgoingText: outgoingText,
             onStopDictation: { dictation.stop() },
@@ -2359,6 +2464,7 @@ private struct ChatActionButtonCore: View {
     @Binding var quote: String?
     let photos: [Data]
     let files: [String]
+    var importingFileCount: Int = 0
     let fileNote: () -> String
     let outgoingText: () -> String
     let onStopDictation: () -> Void
@@ -2413,6 +2519,17 @@ private struct ChatActionButtonCore: View {
                 }
             case 2:
                 guard !sendingBlocked else { return }
+                if importingFileCount > 0 {
+                    Haptics.light()
+                    ToastCenter.shared.show(
+                        L.format("chat.importingFiles", importingFileCount),
+                        symbol: "arrow.down.doc",
+                        tint: Ink.accent,
+                        dedupeKey: "chat.import.wait",
+                        duration: 2.0
+                    )
+                    return
+                }
                 Haptics.grab()
                 let accepted: Bool
                 if let editing {
@@ -2460,7 +2577,7 @@ private struct ChatActionButtonCore: View {
         .animation(ClioTransition.shouldSimplifyMotion ? nil : Ink.Motion.press, value: mode)
         .accessibilityLabel(label)
         .contextMenu {
-            if working && canSend && !sendingBlocked && editing == nil && quote == nil {
+            if working && canSend && !sendingBlocked && importingFileCount == 0 && editing == nil && quote == nil {
                 Button("插话：这一步做完就递给它", systemImage: "text.bubble") {
                     if chat.interject(outgoingText(), photos: photos) { onClearComposer() }
                 }

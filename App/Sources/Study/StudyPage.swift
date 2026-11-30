@@ -392,7 +392,15 @@ struct StudyFolder: View {
         .toolbar { toolbarItems }
         .background {
             Color.clear
-                .fileImporter(isPresented: $importing, allowedContentTypes: [.item], allowsMultipleSelection: true, onCompletion: handleImport)
+                .fileImporter(
+                    isPresented: $importing,
+                    allowedContentTypes: [.item],
+                    allowsMultipleSelection: true,
+                    onCompletion: handleImport,
+                    onCancellation: {
+                        FileImportDiag.logCallbackCancelled(opID: FileImportDiag.newOpID(), source: .study)
+                    }
+                )
             Color.clear
                 .fileImporter(isPresented: $pickingMount, allowedContentTypes: [.folder], allowsMultipleSelection: false, onCompletion: handlePickMount)
             Color.clear
@@ -625,36 +633,82 @@ struct StudyFolder: View {
     }
 
     private func handleImport(_ result: Result<[URL], Error>) {
-        guard case .success(let urls) = result, !urls.isEmpty else { return }
-        let targetFolder = folder
-        let currentMount = mount
-        let fallbackRoot = mountRoot ?? Workspace.root
-        Task {
-            let copied = await Task.detached(priority: .userInitiated) { () -> Bool in
-                let opened = currentMount.flatMap { MountedFolders.openForUI($0) }
-                defer { opened?.token.stop() }
-                if currentMount != nil && opened == nil { return false }
-                let activeRoot = opened?.url ?? fallbackRoot
-                guard Workspace.isInsideRealRoot(targetFolder, root: activeRoot) else { return false }
-                for source in urls {
-                    let reach = source.startAccessingSecurityScopedResource()
-                    defer { if reach { source.stopAccessingSecurityScopedResource() } }
-                    var target = targetFolder.appendingPathComponent(source.lastPathComponent)
-                    var number = 2
-                    while FileManager.default.fileExists(atPath: target.path) {
-                        let base = source.deletingPathExtension().lastPathComponent
-                        let ext = source.pathExtension
-                        target = targetFolder.appendingPathComponent(ext.isEmpty ? "\(base) \(number)" : "\(base) \(number).\(ext)")
-                        number += 1
+        let opID = FileImportDiag.newOpID()
+        switch result {
+        case .failure(let error):
+            FileImportDiag.logCallbackFailed(opID: opID, source: .study, error: error)
+            Haptics.lock()
+            ToastCenter.shared.show(
+                L.format("chat.fileImportFailed", InboxImport.describeError(error)),
+                symbol: "exclamationmark.triangle",
+                tint: Ink.stop,
+                duration: 4.0
+            )
+            return
+        case .success(let urls):
+            FileImportDiag.logCallbackPicked(opID: opID, source: .study, count: urls.count)
+            guard !urls.isEmpty else { return }
+            let leases = urls.map(InboxImport.ScopedLease.init)
+            let targetFolder = folder
+            let currentMount = mount
+            let fallbackRoot = mountRoot ?? Workspace.root
+            ToastCenter.shared.show(
+                L.format("files.importingCount", leases.count),
+                symbol: "arrow.down.doc",
+                tint: Ink.accent,
+                dedupeKey: "study.import.progress",
+                duration: 6.0
+            )
+            Task {
+                let outcome = await Task.detached(priority: .userInitiated) { () -> InboxImport.BatchOutcome in
+                    let opened = currentMount.flatMap { MountedFolders.openForUI($0) }
+                    defer { opened?.token.stop() }
+                    if currentMount != nil && opened == nil {
+                        leases.forEach { $0.release() }
+                        let failure = InboxImport.ImportFailure(
+                            displayName: currentMount?.name ?? "挂载文件夹",
+                            extCategory: "other",
+                            reason: "挂载文件夹授权已失效，请重新选择文件夹。",
+                            errorDomain: "MountedFolders",
+                            errorCode: 1,
+                            isTransient: false
+                        )
+                        return InboxImport.BatchOutcome(imported: [], failed: [failure])
                     }
-                    guard Workspace.isInsideRealRoot(target, root: activeRoot) else { continue }
-                    try? FileManager.default.copyItem(at: source, to: target)
+                    let activeRoot = opened?.url ?? fallbackRoot
+                    return InboxImport.importBatch(
+                        leases: leases,
+                        into: targetFolder,
+                        boundaryRoot: activeRoot,
+                        relativeBase: activeRoot,
+                        relativePrefix: "",
+                        extractPDFSidecar: false,
+                        applyLocalDataProtection: currentMount == nil,
+                        opID: opID,
+                        source: .study
+                    )
+                }.value
+
+                if !outcome.imported.isEmpty {
+                    Haptics.thud()
+                    await load()
+                } else if !outcome.failed.isEmpty {
+                    Haptics.lock()
                 }
-                return true
-            }.value
-            if copied {
-                Haptics.thud()
-                await load()
+
+                if let feedback = InboxImport.formatBatchFeedback(
+                    addedCount: outcome.imported.count,
+                    failed: outcome.failed,
+                    forStudy: true
+                ) {
+                    ToastCenter.shared.show(
+                        feedback.message,
+                        symbol: feedback.symbol,
+                        tint: feedback.isError ? Ink.stop : (feedback.isWarning ? Ink.warn : Ink.ok),
+                        dedupeKey: "study.import.progress",
+                        duration: (feedback.isError || feedback.isWarning) ? 4.4 : 2.6
+                    )
+                }
             }
         }
     }

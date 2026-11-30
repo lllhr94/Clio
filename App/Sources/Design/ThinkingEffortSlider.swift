@@ -84,12 +84,18 @@ struct ThinkingEffortSlider: View {
 
     @State private var dragIndex: Int?
     @State private var dragProgress: CGFloat?
+    @State private var pendingSelection: ThinkingSelection?
     @State private var rubberBand: CGFloat = 0
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorScheme) private var colorScheme
 
     private var displayedIndex: Int? {
-        dragIndex ?? model.activeIndex
+        if let dragIndex { return dragIndex }
+        if let pendingSelection {
+            if pendingSelection.isDefault { return nil }
+            if let idx = model.stops.firstIndex(of: pendingSelection) { return idx }
+        }
+        return model.activeIndex
     }
 
     private var displayedTitle: String {
@@ -141,6 +147,14 @@ struct ThinkingEffortSlider: View {
         .accessibilityAdjustableAction { direction in
             stepSelection(direction: direction)
         }
+        .onChange(of: model.savedSelection) { _, _ in
+            pendingSelection = nil
+        }
+        .onChange(of: model.stops) { _, _ in
+            if let pending = pendingSelection, !pending.isDefault, !model.stops.contains(pending) {
+                pendingSelection = nil
+            }
+        }
     }
 
     private var headerRow: some View {
@@ -169,6 +183,7 @@ struct ThinkingEffortSlider: View {
                 Haptics.tick(0.45)
                 dragIndex = nil
                 dragProgress = nil
+                pendingSelection = model.savedSelection.isDefault ? nil : .inheritDefault
                 onSelect(.inheritDefault)
             } label: {
                 Image(systemName: "arrow.counterclockwise")
@@ -323,15 +338,13 @@ struct ThinkingEffortSlider: View {
                         let snapped = ThinkingSliderModel.stopIndex(forNormalizedX: norm, count: count)
                         let chosen = model.stops[snapped]
                         let settleAnimation: Animation? = reduceMotion ? nil : .spring(response: 0.26, dampingFraction: 0.82)
+                        pendingSelection = (chosen == model.savedSelection) ? nil : chosen
                         withAnimation(settleAnimation) {
-                            dragProgress = ThinkingSliderModel.normalizedPosition(forIndex: snapped, count: count)
+                            dragIndex = nil
+                            dragProgress = nil
                             rubberBand = 0
                         }
                         onSelect(chosen)
-                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) {
-                            dragIndex = nil
-                            dragProgress = nil
-                        }
                     }
             )
         }
@@ -350,6 +363,7 @@ struct ThinkingEffortSlider: View {
                 }()
                 Button {
                     Haptics.tick(0.55)
+                    pendingSelection = (stop == model.savedSelection) ? nil : stop
                     onSelect(stop)
                 } label: {
                     Text(stop.title)

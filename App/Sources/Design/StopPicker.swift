@@ -116,7 +116,7 @@ struct StopRuler<Value: Hashable>: View {
     private var liveWidth: CGFloat { 26 * UIScale.factor }
     private var step: CGFloat { lockedGeometry?.step ?? liveStep }
     private var width: CGFloat { lockedGeometry?.width ?? liveWidth }
-    private var index: Int { stops.firstIndex { $0.value == value } ?? 0 }
+    private var selectedIndex: Int? { stops.firstIndex { $0.value == value } }
 
     // 主人定: names on the left, the bar on the right where the right thumb is; a small card with room around the
     // bar, so it never touches the card's edges.
@@ -129,11 +129,11 @@ struct StopRuler<Value: Hashable>: View {
                 column(alignment: .leading) { at in
                     HStack(spacing: Ink.Space.xs) {
                         Text(stops[at].name)
-                            .font(.system(size: Ink.Size.sub, weight: at == index ? .semibold : .regular))
-                            .foregroundStyle(at == index ? Ink.accent : Ink.inkSoft)
+                            .font(.system(size: Ink.Size.sub, weight: at == selectedIndex ? .semibold : .regular))
+                            .foregroundStyle(at == selectedIndex ? Ink.accent : Ink.inkSoft)
                         if defaultValue == stops[at].value {
                             Circle()
-                                .fill(at == index ? Ink.accent : Ink.inkFaint.opacity(0.65))
+                                .fill(at == selectedIndex ? Ink.accent : Ink.inkFaint.opacity(0.65))
                                 .frame(width: 5, height: 5)
                                 .accessibilityHidden(true)
                         }
@@ -143,7 +143,7 @@ struct StopRuler<Value: Hashable>: View {
                     column(alignment: .trailing) { at in
                         Text(stops[at].detail ?? "")
                             .font(.system(size: Ink.Size.small).monospacedDigit())
-                            .foregroundStyle(at == index ? Ink.accent : Ink.inkFaint)
+                            .foregroundStyle(at == selectedIndex ? Ink.accent : Ink.inkFaint)
                     }
                 }
                 capsule
@@ -158,11 +158,13 @@ struct StopRuler<Value: Hashable>: View {
         }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(title ?? name ?? "")
-        .accessibilityValue(stops.indices.contains(index) ? stops[index].name : "")
+        .accessibilityValue(selectedIndex.map { stops[$0].name } ?? "未匹配当前档位")
         .accessibilityAdjustableAction { direction in
             switch direction {
-            case .increment: pick(index + 1)
-            case .decrement: pick(index - 1)
+            case .increment:
+                if let current = selectedIndex { pick(current + 1) } else { pick(0) }
+            case .decrement:
+                if let current = selectedIndex { pick(current - 1) } else { pick(0) }
             @unknown default: break
             }
         }
@@ -170,20 +172,22 @@ struct StopRuler<Value: Hashable>: View {
 
     private var capsule: some View {
         let height = step * CGFloat(stops.count)
-        let filled = step * (CGFloat(index) + 0.5) + width / 2
         return ZStack(alignment: .bottom) {
             Capsule(style: .continuous).fill(Ink.rule.opacity(0.55))
-            Capsule(style: .continuous)
-                .fill(Ink.accent)
-                .frame(height: min(height, max(width, filled)))
-                .overlay(alignment: .top) {
-                    // The handle: a short pale line at the top of the ink, where the thumb holds it.
-                    Capsule().fill(Ink.paper.opacity(0.85)).frame(width: width * 0.45, height: 3).padding(.top, width * 0.35)
-                }
+            if let current = selectedIndex {
+                let filled = step * (CGFloat(current) + 0.5) + width / 2
+                Capsule(style: .continuous)
+                    .fill(Ink.accent)
+                    .frame(height: min(height, max(width, filled)))
+                    .overlay(alignment: .top) {
+                        // The handle: a short pale line at the top of the ink, where the thumb holds it.
+                        Capsule().fill(Ink.paper.opacity(0.85)).frame(width: width * 0.45, height: 3).padding(.top, width * 0.35)
+                    }
+            }
         }
         .frame(width: width, height: height)
         .clipShape(.capsule(style: .continuous))
-        .animation(reduceMotion ? .easeOut(duration: 0.12) : Ink.Motion.settle, value: index)
+        .animation(reduceMotion ? .easeOut(duration: 0.12) : Ink.Motion.settle, value: selectedIndex)
         .contentShape(.rect.inset(by: -Ink.Space.s))
         .gesture(
             DragGesture(minimumDistance: 0)

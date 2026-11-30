@@ -844,7 +844,14 @@ struct ChatPage: View {
 
     /// Siri or a shortcut sent us here: put the words in, listen, or just wait at the composer. Nothing is sent.
     func takeShortcut() {
-        guard let ask = ShortcutDoor.take(for: chat.key) else { return }
+        let asks = ShortcutDoor.takeAll(for: chat.key)
+        guard !asks.isEmpty else { return }
+        for ask in asks {
+            applyShortcut(ask)
+        }
+    }
+
+    private func applyShortcut(_ ask: ShortcutAsk) {
         switch ask {
         case .ask(let words):
             let trimmed = words.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -857,17 +864,74 @@ struct ChatPage: View {
         case .fresh:
             setComposerFocused(true)
         case .importedFiles(let paths, let failed):
+            var addedCount = 0
             if !paths.isEmpty {
                 withAnimation(Ink.Motion.settle) {
                     for rel in paths where !files.contains(rel) {
                         files.append(rel)
+                        addedCount += 1
                     }
                 }
+            }
+            if addedCount > 0 {
+                draftAttachmentsEdited = true
+                if draftAttachmentsLoaded {
+                    DraftAttachments.save(
+                        photos: photos,
+                        files: files,
+                        chat: chat.key,
+                        queuedIds: draftAttachmentQueuedIds
+                    )
+                }
                 Haptics.tick(0.6)
+            } else if !failed.isEmpty {
+                Haptics.lock()
             }
-            if let firstError = failed.first {
-                say(firstError)
+            let failures = failed.map { message in
+                InboxImport.ImportFailure(
+                    displayName: "共享文件",
+                    extCategory: "other",
+                    reason: message,
+                    errorDomain: "Share",
+                    errorCode: 0,
+                    isTransient: false
+                )
             }
+            if addedCount > 0 && failed.isEmpty {
+                ToastCenter.shared.show(
+                    L.format("chat.filesAddedCount", addedCount),
+                    symbol: "paperclip",
+                    tint: Ink.ok,
+                    duration: 2.4
+                )
+            } else if addedCount > 0, let first = failed.first {
+                ToastCenter.shared.show(
+                    L.format("chat.filesAddedPartial", addedCount, failed.count, first),
+                    symbol: "exclamationmark.triangle",
+                    tint: Ink.warn,
+                    duration: 4.4
+                )
+            } else if let firstError = failed.first {
+                let message = failed.count == 1 ? firstError : "\(firstError)（共 \(failed.count) 个失败）"
+                ToastCenter.shared.show(
+                    message,
+                    symbol: "exclamationmark.triangle",
+                    tint: Ink.stop,
+                    duration: 4.4
+                )
+            } else if let feedback = InboxImport.formatBatchFeedback(addedCount: addedCount, failed: failures) {
+                say(feedback.message)
+            }
+            FileImportDiag.logCommit(
+                opID: FileImportDiag.newOpID(),
+                source: .share,
+                chatKey: chat.key,
+                revMatch: true,
+                chatMatch: true,
+                added: addedCount,
+                failed: failed.count,
+                totalFiles: files.count
+            )
             setComposerFocused(true)
         }
     }
@@ -921,9 +985,6 @@ struct ChatPage: View {
             baseSheetOpen: attaching || usageOpen || abilities || outlining || quoting != nil || savingNote != nil,
             typing: focusBinding,
             usageOpen: $usageOpen,
-            pickerShown: $pickerShown,
-            importingFile: $importingFile,
-            picks: $picks,
             attaching: $attaching,
             dockOpen: $dockOpen,
             askingStop: $askingStop,
@@ -934,6 +995,7 @@ struct ChatPage: View {
             quote: $quote,
             photos: $photos,
             files: $files,
+            importingFileCount: importingFileCount,
             onPresentApproval: { approval in presentApproval(approval) },
             onResignFocusForSheet: {
                 setComposerFocused(false)
@@ -952,7 +1014,6 @@ struct ChatPage: View {
                     }
                 }
             },
-            onReceiveURLs: { urls in receive(urls) },
             fileNote: { fileNote },
             outgoingText: { outgoing },
             onOpenPrompts: {
@@ -1164,6 +1225,7 @@ struct ChatPage: View {
                 CasualChatView(
                     team: team,
                     bot: bot,
+                    draftBox: casualDraftBox,
                     onSwitchToFormal: { trackMode = .formal },
                     onHandoffToFormal: { summary in
                         trackMode = .formal
@@ -1174,6 +1236,9 @@ struct ChatPage: View {
                                 : draft + "\n\n" + trimmed
                         }
                         setComposerFocused(true)
+                    },
+                    onRequestImportFiles: {
+                        requestFileImport(source: .casual)
                     }
                 ) {
                     header
@@ -1251,14 +1316,33 @@ struct ChatPage: View {
             .onChange(of: chat.key) { _, _ in
                 chromeCoordinator.resetForChatSwitch()
                 trackMode = .formal
+                attachmentRevision = UUID()
+                draftAttachmentsLoaded = false
+                draftAttachmentsEdited = false
+                for task in fileImportTasks.values { task.cancel() }
+                fileImportTasks.removeAll()
+                fileImportCountsByTask.removeAll()
+                fileImportRequest = nil
+                casualDraftBox.text = ""
+                casualDraftBox.didHandoffToFormal = false
                 consumePendingCasualTrackIfNeeded()
             }
             .onChange(of: approving?.id) { _, next in if next != nil { chromeCoordinator.restore() } }
             .onChange(of: photos) { _, _ in
-                if !isApplyingLoadedAttachments { draftAttachmentsEdited = true }
+                if !isApplyingLoadedAttachments {
+                    draftAttachmentsEdited = true
+                    if draftAttachmentsLoaded {
+                        DraftAttachments.save(photos: photos, files: files, chat: chat.key, queuedIds: draftAttachmentQueuedIds)
+                    }
+                }
             }
             .onChange(of: files) { _, _ in
-                if !isApplyingLoadedAttachments { draftAttachmentsEdited = true }
+                if !isApplyingLoadedAttachments {
+                    draftAttachmentsEdited = true
+                    if draftAttachmentsLoaded {
+                        DraftAttachments.save(photos: photos, files: files, chat: chat.key, queuedIds: draftAttachmentQueuedIds)
+                    }
+                }
             }
             .onChange(of: scenePhase) { _, next in handleScenePhaseChange(next) }
             .hitchPage(isRoom ? "雅集" : "絮语")
@@ -1448,6 +1532,30 @@ struct ChatPage: View {
                         enabled: item.canZoom
                     ))
             }
+            .background {
+                ChatDocumentPickerPresenter(
+                    request: $fileImportRequest,
+                    onPicked: { req, leases in
+                        handleFileImportPicked(request: req, leases: leases)
+                    },
+                    onCancelled: { req in
+                        handleFileImportCancelled(request: req)
+                    },
+                    onFailed: { req, error in
+                        handleFileImportPresentationFailed(request: req, error: error)
+                    }
+                )
+                .frame(width: 0, height: 0)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+            }
+            .background {
+                Color.clear
+                    .frame(width: 0, height: 0)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+                    .photosPicker(isPresented: $pickerShown, selection: $picks, maxSelectionCount: 9, matching: .images)
+            }
             .task(id: picks) { await loadPickedPhotos(picks) }
     }
 
@@ -1499,16 +1607,33 @@ struct ChatPage: View {
         let (textDraft, keptAttachments) = await (loadedText, loadedAttachments)
         guard !Task.isCancelled, chat.key == targetKey else { return }
         draftState.applyLoaded(textDraft, for: targetKey)
-        if !draftAttachmentsEdited, photos.isEmpty, files.isEmpty, attachmentRevision == startRevision {
-            if !keptAttachments.photos.isEmpty || !keptAttachments.files.isEmpty || !keptAttachments.queuedIds.isEmpty {
+        if attachmentRevision == startRevision {
+            let hadEarlyEdits = draftAttachmentsEdited || !photos.isEmpty || !files.isEmpty || !draftAttachmentQueuedIds.isEmpty
+            let merged = DraftAttachments.mergeRecovered(
+                kept: keptAttachments,
+                currentPhotos: photos,
+                currentFiles: files,
+                currentQueuedIds: draftAttachmentQueuedIds
+            )
+            if merged.changed {
                 isApplyingLoadedAttachments = true
-                photos = keptAttachments.photos
-                files = keptAttachments.files
-                draftAttachmentQueuedIds = keptAttachments.queuedIds
+                photos = merged.photos
+                files = merged.files
+                draftAttachmentQueuedIds = merged.queuedIds
                 isApplyingLoadedAttachments = false
             }
+            draftAttachmentsLoaded = true
+            if hadEarlyEdits {
+                DraftAttachments.save(
+                    photos: photos,
+                    files: files,
+                    chat: chat.key,
+                    queuedIds: draftAttachmentQueuedIds
+                )
+            }
+        } else {
+            draftAttachmentsLoaded = true
         }
-        draftAttachmentsLoaded = true
     }
 
     private func handleScenePhaseChange(_ next: ScenePhase) {
@@ -1522,8 +1647,10 @@ struct ChatPage: View {
         }
         if next != .active {
             draftState.flush()
-            if draftAttachmentsLoaded || draftAttachmentsEdited || !photos.isEmpty || !files.isEmpty {
+            if draftAttachmentsLoaded {
                 DraftAttachments.save(photos: photos, files: files, chat: chat.key, queuedIds: draftAttachmentQueuedIds)
+            } else if draftAttachmentsEdited || !photos.isEmpty || !files.isEmpty {
+                DraftAttachments.mergeAndSave(photos: photos, files: files, chat: chat.key, queuedIds: draftAttachmentQueuedIds)
             }
         }
     }
@@ -1538,8 +1665,10 @@ struct ChatPage: View {
         approvalInsetTask?.cancel()
         approvalInsetTask = nil
         draftState.flush()
-        if draftAttachmentsLoaded || draftAttachmentsEdited || !photos.isEmpty || !files.isEmpty {
+        if draftAttachmentsLoaded {
             DraftAttachments.save(photos: photos, files: files, chat: chat.key, queuedIds: draftAttachmentQueuedIds)
+        } else if draftAttachmentsEdited || !photos.isEmpty || !files.isEmpty {
+            DraftAttachments.mergeAndSave(photos: photos, files: files, chat: chat.key, queuedIds: draftAttachmentQueuedIds)
         }
         chat.close()
         team.markSeen(chat.key)
@@ -1547,6 +1676,10 @@ struct ChatPage: View {
         earlierTask?.cancel()
         cancelFindTasks()
         pasteTask?.cancel()
+        for task in fileImportTasks.values { task.cancel() }
+        fileImportTasks.removeAll()
+        fileImportCountsByTask.removeAll()
+        fileImportRequest = nil
         selecting.removeAll()
         dictationSlot.cancelIfActive()
         SpeechPlayer.shared.stop()
@@ -1662,7 +1795,11 @@ struct ChatPage: View {
     @State var settleEnd: Task<Void, Never>?
     @State var settleJump: Task<Void, Never>?
     @State var pickerShown = false
-    @State var importingFile = false
+    @State var fileImportRequest: ChatFileImportRequest?
+    @State var fileImportCountsByTask: [UUID: Int] = [:]
+    var importingFileCount: Int { fileImportCountsByTask.values.reduce(0, +) }
+    @State var fileImportTasks: [UUID: Task<Void, Never>] = [:]
+    @State var casualDraftBox = ChatCasualDraftBox()
     @State var files: [String] = []
     @State var abilities = false
     @State var attaching = false
@@ -2626,11 +2763,19 @@ enum DraftAttachments {
                 return
             }
             let manager = FileManager.default
-            UserDefaults.standard.removeObject(forKey: "draftFiles." + chat)
             guard !photos.isEmpty || !files.isEmpty else {
-                try? manager.removeItem(at: dir)
-                try? manager.removeItem(at: legacyDir)
-                onSaved?(true)
+                do {
+                    if manager.fileExists(atPath: dir.path) {
+                        try manager.removeItem(at: dir)
+                    }
+                    if manager.fileExists(atPath: legacyDir.path) {
+                        try manager.removeItem(at: legacyDir)
+                    }
+                    UserDefaults.standard.removeObject(forKey: "draftFiles." + chat)
+                    onSaved?(true)
+                } catch {
+                    onSaved?(false)
+                }
                 return
             }
             let fresh = root.appendingPathComponent(".new-" + UUID().uuidString, isDirectory: true)
@@ -2648,6 +2793,7 @@ enum DraftAttachments {
                     try manager.moveItem(at: fresh, to: dir)
                 }
                 try? manager.removeItem(at: legacyDir)
+                UserDefaults.standard.removeObject(forKey: "draftFiles." + chat)
                 onSaved?(true)
             } catch {
                 try? manager.removeItem(at: fresh)
@@ -2667,6 +2813,103 @@ enum DraftAttachments {
     /// Forgets a chat's draft attachments, right when the message goes out.
     static func clear(_ chat: String) {
         save(photos: [], files: [], chat: chat)
+    }
+
+    /// Merges disk-recovered draft attachments with any early in-memory additions (e.g. cold-start Share/OpenURL)
+    /// without losing previously persisted photos, files, or queued IDs.
+    static func mergeRecovered(
+        kept: (photos: [Data], files: [String], queuedIds: [UUID]),
+        currentPhotos: [Data],
+        currentFiles: [String],
+        currentQueuedIds: [UUID]
+    ) -> (photos: [Data], files: [String], queuedIds: [UUID], changed: Bool) {
+        var mergedPhotos = kept.photos
+        for photo in currentPhotos where !mergedPhotos.contains(photo) {
+            mergedPhotos.append(photo)
+        }
+        var mergedFiles = kept.files
+        for file in currentFiles where !mergedFiles.contains(file) {
+            mergedFiles.append(file)
+        }
+        var mergedQueued = kept.queuedIds
+        for id in currentQueuedIds where !mergedQueued.contains(id) {
+            mergedQueued.append(id)
+        }
+        let changed = mergedPhotos != currentPhotos || mergedFiles != currentFiles || mergedQueued != currentQueuedIds
+        return (mergedPhotos, mergedFiles, mergedQueued, changed)
+    }
+
+    /// Reads any persisted draft on `queue`, merges early in-memory additions without dropping older items,
+    /// and writes the merged snapshot atomically. Safe to call during cold-start teardown before `loadAsync` finishes.
+    static func mergeAndSave(
+        photos: [Data],
+        files: [String],
+        chat: String,
+        queuedIds: [UUID] = [],
+        onSaved: (@Sendable (Bool) -> Void)? = nil
+    ) {
+        guard !Disk.frozen else {
+            onSaved?(false)
+            return
+        }
+        lock.withLock { pendingCount += 1 }
+        queue.async {
+            defer { lock.withLock { pendingCount = max(0, pendingCount - 1) } }
+            guard !Disk.frozen else {
+                onSaved?(false)
+                return
+            }
+            let existing = readSync(chat)
+            let merged = mergeRecovered(
+                kept: existing,
+                currentPhotos: photos,
+                currentFiles: files,
+                currentQueuedIds: queuedIds
+            )
+            let dir = folder(chat)
+            let legacyDir = folder(chat, under: legacyRoot)
+            let manager = FileManager.default
+            guard !merged.photos.isEmpty || !merged.files.isEmpty else {
+                do {
+                    if manager.fileExists(atPath: dir.path) {
+                        try manager.removeItem(at: dir)
+                    }
+                    if manager.fileExists(atPath: legacyDir.path) {
+                        try manager.removeItem(at: legacyDir)
+                    }
+                    UserDefaults.standard.removeObject(forKey: "draftFiles." + chat)
+                    onSaved?(true)
+                } catch {
+                    onSaved?(false)
+                }
+                return
+            }
+            let fresh = root.appendingPathComponent(".new-" + UUID().uuidString, isDirectory: true)
+            do {
+                try manager.createDirectory(at: fresh, withIntermediateDirectories: true)
+                let writeOptions: Data.WritingOptions = [.atomic, .completeFileProtectionUntilFirstUserAuthentication]
+                for (index, data) in merged.photos.enumerated() {
+                    try data.write(to: fresh.appendingPathComponent("\(index).img"), options: writeOptions)
+                }
+                let manifest = Manifest(
+                    photos: merged.photos.count,
+                    files: merged.files,
+                    queuedIds: merged.queuedIds.isEmpty ? nil : merged.queuedIds
+                )
+                try JSONEncoder().encode(manifest).write(to: fresh.appendingPathComponent("draft.json"), options: writeOptions)
+                if manager.fileExists(atPath: dir.path) {
+                    _ = try manager.replaceItemAt(dir, withItemAt: fresh)
+                } else {
+                    try manager.moveItem(at: fresh, to: dir)
+                }
+                try? manager.removeItem(at: legacyDir)
+                UserDefaults.standard.removeObject(forKey: "draftFiles." + chat)
+                onSaved?(true)
+            } catch {
+                try? manager.removeItem(at: fresh)
+                onSaved?(false)
+            }
+        }
     }
 
     static func load(_ chat: String) -> (photos: [Data], files: [String], queuedIds: [UUID]) {

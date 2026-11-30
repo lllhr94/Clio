@@ -128,19 +128,14 @@ struct ClioRoot: View {
         if url.isFileURL {
             // Acquire security-scoped access synchronously during the UI callback, then move
             // File Provider download, copy, and PDF text extraction off the main thread.
+            let opID = FileImportDiag.newOpID()
+            FileImportDiag.logCallbackPicked(opID: opID, source: .openURL, count: 1)
             let lease = InboxImport.ScopedLease(url)
-            let filename = url.lastPathComponent
             Task.detached(priority: .userInitiated) {
-                do {
-                    let rel = try InboxImport.copyOne(lease)
-                    await MainActor.run {
-                        ShortcutDoor.knock(.importedFiles(paths: [rel], failed: []))
-                    }
-                } catch {
-                    let message = "没拿到「\(filename)」：\(error.localizedDescription)"
-                    await MainActor.run {
-                        ShortcutDoor.knock(.importedFiles(paths: [], failed: [message]))
-                    }
+                let outcome = InboxImport.importBatch(leases: [lease], opID: opID, source: .openURL)
+                let failed = outcome.failed.map { "没拿到「\($0.displayName)」：\($0.reason)" }
+                await MainActor.run {
+                    ShortcutDoor.knock(.importedFiles(paths: outcome.paths, failed: failed))
                 }
             }
             return
@@ -172,39 +167,83 @@ struct ClioRoot: View {
 
     /// Consumes a handoff from `ClioShare` (shared Keychain draft, optional App Group inbox files, or URL query fallback).
     private func handleShareHandoff(_ url: URL) {
+        let preFailedCount = URLComponents(url: url, resolvingAgainstBaseURL: false)?
+            .queryItems?
+            .first(where: { $0.name == "failed" })?
+            .value
+            .flatMap(Int.init) ?? 0
+        let sharedDraftText: String = {
+            if let payload = Shelf.takeSharedDraft() {
+                let formatted = payload.formattedDraft
+                if !formatted.isEmpty { return formatted }
+            }
+            return ShortcutText.fromURL(url)
+        }()
+        if !sharedDraftText.isEmpty {
+            ShortcutDoor.knock(.ask(sharedDraftText))
+        }
         if let inbox = Shelf.appGroupSharedInboxURL(),
            let items = try? FileManager.default.contentsOfDirectory(at: inbox, includingPropertiesForKeys: nil),
            !items.isEmpty {
-            let leases = items.map { ($0, InboxImport.ScopedLease($0)) }
+            let opID = FileImportDiag.newOpID()
+            FileImportDiag.logCallbackPicked(opID: opID, source: .share, count: items.count)
+            let stagedItems = items.map { ($0, InboxImport.ScopedLease($0)) }
             Task.detached(priority: .userInitiated) {
                 var imported: [String] = []
                 var failed: [String] = []
-                for (itemURL, lease) in leases {
-                    do {
-                        let rel = try InboxImport.copyOne(lease)
-                        imported.append(rel)
-                    } catch {
-                        failed.append("没拿到「\(itemURL.lastPathComponent)」：\(error.localizedDescription)")
+                for (itemURL, lease) in stagedItems {
+                    let outcome = InboxImport.importBatch(leases: [lease], opID: opID, source: .share)
+                    if let first = outcome.imported.first {
+                        imported.append(first.relativePath)
+                        try? FileManager.default.removeItem(at: itemURL)
+                    } else if let failure = outcome.failed.first {
+                        failed.append("没拿到「\(failure.displayName)」：\(failure.reason)")
+                        if !failure.isTransient {
+                            try? FileManager.default.removeItem(at: itemURL)
+                        }
                     }
-                    try? FileManager.default.removeItem(at: itemURL)
+                }
+                if preFailedCount > 0 {
+                    for _ in 0..<preFailedCount {
+                        failed.append("分享阶段有文件未能传入（可能超过单次 9 个限制、超过 50 MB 或未下载）。")
+                    }
                 }
                 if !imported.isEmpty || !failed.isEmpty {
+                    let importedPaths = imported
+                    let failedMessages = failed
                     await MainActor.run {
-                        ShortcutDoor.knock(.importedFiles(paths: imported, failed: failed))
+                        ShortcutDoor.knock(.importedFiles(paths: importedPaths, failed: failedMessages))
                     }
                 }
             }
-        }
-        if let payload = Shelf.takeSharedDraft() {
-            let formatted = payload.formattedDraft
-            if !formatted.isEmpty {
-                ShortcutDoor.knock(.ask(formatted))
-                return
+        } else if preFailedCount > 0 {
+            let failureReason = "分享阶段有 \(preFailedCount) 个文件未能传入（可能超过单次 9 个限制、超过 50 MB 或未下载）。"
+            if sharedDraftText.isEmpty {
+                let failedItems = Array(
+                    repeating: "分享阶段有文件未能传入（可能超过单次 9 个限制、超过 50 MB 或未下载）。",
+                    count: preFailedCount
+                )
+                ShortcutDoor.knock(.importedFiles(paths: [], failed: failedItems))
+            } else {
+                FileImportDiag.logCommit(
+                    opID: FileImportDiag.newOpID(),
+                    source: .share,
+                    chatKey: "",
+                    revMatch: true,
+                    chatMatch: true,
+                    added: 0,
+                    failed: preFailedCount,
+                    totalFiles: 0,
+                    skipReason: "shareStageFailed"
+                )
+                Haptics.lock()
+                ToastCenter.shared.show(
+                    failureReason,
+                    symbol: "exclamationmark.triangle",
+                    tint: Ink.warn,
+                    duration: 4.4
+                )
             }
-        }
-        let fallback = ShortcutText.fromURL(url)
-        if !fallback.isEmpty {
-            ShortcutDoor.knock(.ask(fallback))
         }
     }
 }
@@ -652,17 +691,22 @@ struct Desk: View {
     /// Siri or a shortcut: the newest conversation, or a fresh leaf with the newest companion. Nothing is sent.
     private func answerShortcut() {
         guard AppLock.isCurrentlyUnlocked else { return }
-        guard let ask = ShortcutDoor.pending else { return }
-        ShortcutDoor.pending = nil
+        let asks = ShortcutDoor.takePending()
+        guard !asks.isEmpty else { return }
         let recent = DeskThreadHelpers.recent(team: team)
         let newestCompanion = recent.first { thread in
             if case .companion = thread.id { return true }
             return false
         }?.id ?? team.bots.first.map { Opened.companion($0.id) }
-        let target = ask == .fresh ? newestCompanion : (recent.first?.id ?? newestCompanion)
-        guard let target else { return }
-        if ask == .fresh { team.turnLeaf(target.id) }
-        ShortcutDoor.forChat[target.id] = ask
+        var lastTarget: Opened?
+        for ask in asks {
+            let target = ask == .fresh ? newestCompanion : (recent.first?.id ?? newestCompanion)
+            guard let target else { continue }
+            if ask == .fresh { team.turnLeaf(target.id) }
+            ShortcutDoor.enqueue(ask, for: target.id)
+            lastTarget = target
+        }
+        guard let target = lastTarget else { return }
         if opened == target {
             NotificationCenter.default.post(name: .clioShortcutReady, object: nil)
         } else {

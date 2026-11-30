@@ -15,29 +15,49 @@ enum ShortcutAsk: Equatable {
     case importedFiles(paths: [String], failed: [String])
 }
 
-/// Hands a shortcut's request to the screens. Kept until taken, because a cold start draws the desk after the intent has run.
+/// Hands a shortcut's request to the screens. Queued until taken, because a cold start draws the desk after the intent has run
+/// and mixed shares (e.g. text + files) can deliver multiple actions without clobbering one another.
 @MainActor
 enum ShortcutDoor {
     /// Waiting for the desk to pick a conversation.
-    static var pending: ShortcutAsk?
+    static var pendingQueue: [ShortcutAsk] = []
     /// Waiting for the desk to open a specific chat (`clio://chat/...`) on cold start.
     static var pendingChat: String?
     /// Waiting for the desk to open a specific settings destination (`clio://settings/...`) on cold start.
     static var pendingSettings: String?
     /// Waiting for that conversation's page, by chat key.
-    static var forChat: [String: ShortcutAsk] = [:]
+    static var forChatQueue: [String: [ShortcutAsk]] = [:]
 
     static func knock(_ ask: ShortcutAsk) {
-        if case .importedFiles(let newPaths, let newFailed) = ask,
-           case .importedFiles(let oldPaths, let oldFailed) = pending {
-            pending = .importedFiles(paths: oldPaths + newPaths, failed: oldFailed + newFailed)
-        } else {
-            pending = ask
-        }
+        append(ask, to: &pendingQueue)
         NotificationCenter.default.post(name: .clioShortcut, object: nil)
     }
 
-    static func take(for key: String) -> ShortcutAsk? { forChat.removeValue(forKey: key) }
+    static func takePending() -> [ShortcutAsk] {
+        let items = pendingQueue
+        pendingQueue.removeAll()
+        return items
+    }
+
+    static func enqueue(_ ask: ShortcutAsk, for key: String) {
+        var list = forChatQueue[key] ?? []
+        append(ask, to: &list)
+        forChatQueue[key] = list
+    }
+
+    static func takeAll(for key: String) -> [ShortcutAsk] {
+        forChatQueue.removeValue(forKey: key) ?? []
+    }
+
+    private static func append(_ ask: ShortcutAsk, to list: inout [ShortcutAsk]) {
+        if case .importedFiles(let newPaths, let newFailed) = ask,
+           let lastIndex = list.indices.last,
+           case .importedFiles(let oldPaths, let oldFailed) = list[lastIndex] {
+            list[lastIndex] = .importedFiles(paths: oldPaths + newPaths, failed: oldFailed + newFailed)
+        } else {
+            list.append(ask)
+        }
+    }
 }
 
 extension Notification.Name {

@@ -136,40 +136,66 @@ final class ShareViewController: UIViewController {
             }
         }
 
-        // If binary/image files were shared, try App Group SharedInbox first.
+        // If binary/image files were shared, try App Group SharedInbox first (off MainActor so iCloud hydration never freezes UI).
+        var deferredFileFailureCount = 0
         if !fileURLs.isEmpty {
             if let inbox = Shelf.appGroupSharedInboxURL() {
-                let staged = stageFiles(fileURLs, into: inbox)
-                if staged > 0 {
-                    openClio(URL(string: "clio://share?source=group")!)
+                let maxShareFiles = 9
+                let overflowCount = max(0, fileURLs.count - maxShareFiles)
+                let leases = fileURLs.prefix(maxShareFiles).map(ShareScopedLease.init)
+                let staged = await Task.detached(priority: .userInitiated) {
+                    Self.stageFiles(leases, into: inbox)
+                }.value
+                let totalFailed = staged.failed + overflowCount
+                if staged.staged > 0 {
+                    var comps = URLComponents(string: "clio://share?source=group")!
+                    if totalFailed > 0 {
+                        comps.queryItems = [
+                            URLQueryItem(name: "source", value: "group"),
+                            URLQueryItem(name: "failed", value: String(totalFailed)),
+                        ]
+                    }
+                    openClio(comps.url ?? URL(string: "clio://share?source=group")!)
                     return
+                } else if totalFailed > 0 {
+                    if collectedTexts.isEmpty && collectedURLs.isEmpty {
+                        showNotice(
+                            title: "没能传入所选文件",
+                            detail: staged.firstReason ?? "文件可能尚未从云端下载完成或超过单次 50 MB 上限，请稍后重试。"
+                        )
+                        return
+                    }
+                    deferredFileFailureCount = totalFailed
                 }
-            }
-            // Fallback for small UTF-8 text files when App Group is absent on wildcard sideloading.
-            var textExtracted: [String] = []
-            var hasBinary = false
-            for fileURL in fileURLs {
-                let access = fileURL.startAccessingSecurityScopedResource()
-                defer { if access { fileURL.stopAccessingSecurityScopedResource() } }
-                if let attrs = try? FileManager.default.attributesOfItem(atPath: fileURL.path),
-                   let size = attrs[.size] as? Int64,
-                   size <= 64 * 1024,
-                   let data = try? Data(contentsOf: fileURL),
-                   let utf8 = String(data: data, encoding: .utf8),
-                   !utf8.contains("\0") {
-                    textExtracted.append("【\(fileURL.lastPathComponent)】\n\(utf8)")
-                } else {
-                    hasBinary = true
+            } else {
+                // Fallback for small UTF-8 text files when App Group is absent on wildcard sideloading.
+                var textExtracted: [String] = []
+                var hasBinary = false
+                for fileURL in fileURLs {
+                    let access = fileURL.startAccessingSecurityScopedResource()
+                    defer { if access { fileURL.stopAccessingSecurityScopedResource() } }
+                    if let attrs = try? FileManager.default.attributesOfItem(atPath: fileURL.path),
+                       let size = attrs[.size] as? Int64,
+                       size <= 64 * 1024,
+                       let data = try? Data(contentsOf: fileURL),
+                       let utf8 = String(data: data, encoding: .utf8),
+                       !utf8.contains("\0") {
+                        textExtracted.append("【\(fileURL.lastPathComponent)】\n\(utf8)")
+                    } else {
+                        hasBinary = true
+                    }
                 }
-            }
-            if !textExtracted.isEmpty && !hasBinary {
-                collectedTexts.append(contentsOf: textExtracted)
-            } else if hasBinary && collectedTexts.isEmpty && collectedURLs.isEmpty {
-                showNotice(
-                    title: "请用「用 Clio 打开」传入文件",
-                    detail: "当前签名未开启 App Group 共享容器，分享扩展无法直接传递图片或文档。请返回系统分享菜单，选择底部的「用 Clio 打开」（或先复制文字/链接再分享）。"
-                )
-                return
+                if !textExtracted.isEmpty && !hasBinary {
+                    collectedTexts.append(contentsOf: textExtracted)
+                } else if hasBinary && collectedTexts.isEmpty && collectedURLs.isEmpty {
+                    showNotice(
+                        title: "请用「用 Clio 打开」传入文件",
+                        detail: "当前签名未开启 App Group 共享容器，分享扩展无法直接传递图片或文档。请返回系统分享菜单，选择底部的「用 Clio 打开」（或先复制文字/链接再分享）。"
+                    )
+                    return
+                } else if hasBinary {
+                    deferredFileFailureCount = fileURLs.count
+                }
             }
         }
 
@@ -186,7 +212,14 @@ final class ShareViewController: UIViewController {
         let storedInKeychain = Shelf.putSharedDraft(payload)
 
         if storedInKeychain {
-            openClio(URL(string: "clio://share?source=shelf")!)
+            var comps = URLComponents(string: "clio://share?source=shelf")!
+            if deferredFileFailureCount > 0 {
+                comps.queryItems = [
+                    URLQueryItem(name: "source", value: "shelf"),
+                    URLQueryItem(name: "failed", value: String(deferredFileFailureCount)),
+                ]
+            }
+            openClio(comps.url ?? URL(string: "clio://share?source=shelf")!)
         } else {
             var comps = URLComponents()
             comps.scheme = "clio"
@@ -201,6 +234,9 @@ final class ShareViewController: UIViewController {
             if let collectedTitle {
                 query.append(URLQueryItem(name: "title", value: collectedTitle))
             }
+            if deferredFileFailureCount > 0 {
+                query.append(URLQueryItem(name: "failed", value: String(deferredFileFailureCount)))
+            }
             comps.queryItems = query
             if let target = comps.url {
                 openClio(target)
@@ -210,25 +246,104 @@ final class ShareViewController: UIViewController {
         }
     }
 
-    private func stageFiles(_ urls: [URL], into inbox: URL) -> Int {
+    private final class ShareScopedLease: @unchecked Sendable {
+        let url: URL
+        private let lock = NSLock()
+        private var active: Bool
+
+        init(_ url: URL) {
+            self.url = url
+            self.active = url.startAccessingSecurityScopedResource()
+        }
+
+        func release() {
+            let shouldStop: Bool = lock.withLock {
+                guard active else { return false }
+                active = false
+                return true
+            }
+            if shouldStop { url.stopAccessingSecurityScopedResource() }
+        }
+
+        deinit { release() }
+    }
+
+    private struct StageOutcome: Sendable {
+        let staged: Int
+        let failed: Int
+        let firstReason: String?
+    }
+
+    private nonisolated static func safeStagedName(for rawName: String) -> String {
+        var cleaned = rawName
+            .replacingOccurrences(of: "/", with: "-")
+            .replacingOccurrences(of: "\\", with: "-")
+            .replacingOccurrences(of: ":", with: "-")
+            .replacingOccurrences(of: "\0", with: "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        while cleaned.hasPrefix(".") { cleaned.removeFirst() }
+        if cleaned.isEmpty { cleaned = "file" }
+        // Reserve budget for 9-byte UUID prefix + collision suffixes within APFS 255-byte NAME_MAX.
+        let maxBytes = 120
+        let url = URL(fileURLWithPath: cleaned)
+        let ext = url.pathExtension
+        let suffix = (!ext.isEmpty && ext.utf8.count <= 16) ? ".\(ext)" : ""
+        let stem = suffix.isEmpty ? cleaned : url.deletingPathExtension().lastPathComponent
+        let stemBudget = max(1, maxBytes - suffix.utf8.count)
+        var trimmed = ""
+        for ch in stem {
+            let next = trimmed + String(ch)
+            if next.utf8.count > stemBudget { break }
+            trimmed = next
+        }
+        if trimmed.isEmpty { trimmed = "file" }
+        return "\(UUID().uuidString.prefix(8))-\(trimmed)\(suffix)"
+    }
+
+    private nonisolated static func stageFiles(_ leases: [ShareScopedLease], into inbox: URL) -> StageOutcome {
+        defer { leases.forEach { $0.release() } }
         let fm = FileManager.default
         try? fm.createDirectory(at: inbox, withIntermediateDirectories: true)
         var totalBytes: Int64 = 0
         let capBytes: Int64 = 50 * 1024 * 1024
         var count = 0
-        for url in urls.prefix(9) {
-            let access = url.startAccessingSecurityScopedResource()
-            defer { if access { url.stopAccessingSecurityScopedResource() } }
-            let size = (try? fm.attributesOfItem(atPath: url.path)[.size] as? Int64) ?? 0
-            guard size > 0, totalBytes + size <= capBytes else { continue }
-            let safeName = url.lastPathComponent.replacingOccurrences(of: "/", with: "-")
-            let dest = inbox.appendingPathComponent("\(UUID().uuidString.prefix(8))-\(safeName)")
-            if (try? fm.copyItem(at: url, to: dest)) != nil {
-                totalBytes += size
+        var failed = 0
+        var firstReason: String?
+        let coordinator = NSFileCoordinator()
+        for lease in leases {
+            defer { lease.release() }
+            var coordError: NSError?
+            var copiedSize: Int64?
+            var itemReason: String?
+            coordinator.coordinate(readingItemAt: lease.url, options: [], error: &coordError) { coordinatedURL in
+                let size = (try? fm.attributesOfItem(atPath: coordinatedURL.path)[.size] as? Int64) ?? 0
+                guard size >= 0 else {
+                    itemReason = "无法读取文件大小。"
+                    return
+                }
+                guard totalBytes + size <= capBytes else {
+                    itemReason = "所选文件合计超过 50 MB 分享上限。"
+                    return
+                }
+                let dest = inbox.appendingPathComponent(safeStagedName(for: coordinatedURL.lastPathComponent))
+                do {
+                    try fm.copyItem(at: coordinatedURL, to: dest)
+                    copiedSize = size
+                } catch {
+                    itemReason = error.localizedDescription
+                }
+            }
+            if let copiedSize {
+                totalBytes += copiedSize
                 count += 1
+            } else {
+                failed += 1
+                if firstReason == nil {
+                    firstReason = itemReason ?? coordError?.localizedDescription ?? "读取共享文件失败。"
+                }
             }
         }
-        return count
+        return StageOutcome(staged: count, failed: failed, firstReason: firstReason)
     }
 
     private func deduplicate(_ list: [String]) -> [String] {

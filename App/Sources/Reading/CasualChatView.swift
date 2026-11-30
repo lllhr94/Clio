@@ -1,9 +1,19 @@
 import AgentKit
 import Craft
+import Observation
 import PhotosUI
 import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
+
+/// Shared live draft storage between `ChatPage` and `CasualChatView` so asynchronous file-import handoffs
+/// always read current text and clear it synchronously before switching tracks (never restoring stale drafts).
+@Observable
+final class ChatCasualDraftBox {
+    var text: String = ""
+    var didHandoffToFormal: Bool = false
+    @ObservationIgnored var onDrainPendingBurst: (() -> [String])?
+}
 
 enum ChatTrackMode: String, CaseIterable, Hashable {
     case formal
@@ -32,16 +42,20 @@ extension Notification.Name {
 struct CasualChatView<TopBar: View>: View {
     @ObservedObject var team: TeamModel
     let bot: BotInfo
+    let draftBox: ChatCasualDraftBox
     let onSwitchToFormal: () -> Void
     let onHandoffToFormal: (String) -> Void
+    var onRequestImportFiles: (() -> Void)? = nil
     @ViewBuilder let topBar: () -> TopBar
 
     @StateObject private var controller: CasualTrackController
     @StateObject private var stickers = StickerPackStore.shared
-    @State private var draftInput = ""
+    private var draftInput: String {
+        get { draftBox.text }
+        nonmutating set { draftBox.text = newValue }
+    }
     @State private var composerFocused = false
     @State private var showingStickers = false
-    @State private var importingCasualFile = false
     @State private var pickingCasualPhoto = false
     @State private var casualPhotoPick: PhotosPickerItem?
     @State private var pendingHandoffSummary: String?
@@ -54,14 +68,18 @@ struct CasualChatView<TopBar: View>: View {
     init(
         team: TeamModel,
         bot: BotInfo,
+        draftBox: ChatCasualDraftBox = ChatCasualDraftBox(),
         onSwitchToFormal: @escaping () -> Void,
         onHandoffToFormal: @escaping (String) -> Void,
+        onRequestImportFiles: (() -> Void)? = nil,
         @ViewBuilder topBar: @escaping () -> TopBar
     ) {
         self.team = team
         self.bot = bot
+        self.draftBox = draftBox
         self.onSwitchToFormal = onSwitchToFormal
         self.onHandoffToFormal = onHandoffToFormal
+        self.onRequestImportFiles = onRequestImportFiles
         self.topBar = topBar
         _controller = StateObject(wrappedValue: CasualTrackController(botID: bot.id))
     }
@@ -69,14 +87,18 @@ struct CasualChatView<TopBar: View>: View {
     init(
         team: TeamModel,
         bot: BotInfo,
+        draftBox: ChatCasualDraftBox = ChatCasualDraftBox(),
         onSwitchToFormal: @escaping () -> Void,
-        onHandoffToFormal: @escaping (String) -> Void
+        onHandoffToFormal: @escaping (String) -> Void,
+        onRequestImportFiles: (() -> Void)? = nil
     ) where TopBar == EmptyView {
         self.init(
             team: team,
             bot: bot,
+            draftBox: draftBox,
             onSwitchToFormal: onSwitchToFormal,
             onHandoffToFormal: onHandoffToFormal,
+            onRequestImportFiles: onRequestImportFiles,
             topBar: { EmptyView() }
         )
     }
@@ -173,6 +195,11 @@ struct CasualChatView<TopBar: View>: View {
         }
         .background(Ink.paper.ignoresSafeArea())
         .onAppear {
+            draftBox.didHandoffToFormal = false
+            let activeController = controller
+            draftBox.onDrainPendingBurst = { [weak activeController] in
+                activeController?.drainPendingBurstForHandoff() ?? []
+            }
             if let restored = controller.restoreQuietDraftIfNeeded(), draftInput.isEmpty {
                 draftInput = restored
             }
@@ -183,8 +210,14 @@ struct CasualChatView<TopBar: View>: View {
             }
         }
         .onDisappear {
-            // Leaving Casual Track cancels the 2.5s timer and retains uncommitted text quietly in Canonical draft.
-            controller.cancelForTrackSwitch(extraUnsentInput: draftInput)
+            draftBox.onDrainPendingBurst = nil
+            if draftBox.didHandoffToFormal {
+                draftBox.didHandoffToFormal = false
+                controller.discardDraftForHandoff()
+            } else {
+                // Leaving Casual Track cancels the 2.5s timer and retains uncommitted text quietly in Canonical draft.
+                controller.cancelForTrackSwitch(extraUnsentInput: draftInput)
+            }
         }
         .sheet(isPresented: $showingStickers) {
             stickerPickerSheet
@@ -324,7 +357,8 @@ struct CasualChatView<TopBar: View>: View {
                     pickingCasualPhoto = true
                 }
                 Button("添加文件（转入正式对话）", systemImage: "doc") {
-                    importingCasualFile = true
+                    composerFocused = false
+                    onRequestImportFiles?()
                 }
                 Button(L.t("casual.stickersTitle"), systemImage: "face.smiling") {
                     showingStickers = true
@@ -337,11 +371,6 @@ struct CasualChatView<TopBar: View>: View {
             }
             .accessibilityLabel("添加表情、图片或文件")
             .photosPicker(isPresented: $pickingCasualPhoto, selection: $casualPhotoPick, matching: .images)
-            .fileImporter(isPresented: $importingCasualFile, allowedContentTypes: [.item], allowsMultipleSelection: true) { result in
-                if case .success(let urls) = result {
-                    handoffCasualFiles(urls)
-                }
-            }
             .task(id: casualPhotoPick) {
                 guard let item = casualPhotoPick else { return }
                 defer { casualPhotoPick = nil }
@@ -351,7 +380,7 @@ struct CasualChatView<TopBar: View>: View {
             }
 
             ChatComposerTextView(
-                text: $draftInput,
+                text: Binding(get: { draftBox.text }, set: { draftBox.text = $0 }),
                 placeholder: L.format("casual.inputPlaceholder", bot.name),
                 font: UIFont.systemFont(ofSize: ChatBarMetrics.iconFontSize),
                 textColor: inkColor,
@@ -396,23 +425,6 @@ struct CasualChatView<TopBar: View>: View {
                 .padding(.top, -20)
                 .ignoresSafeArea(edges: .bottom)
                 .allowsHitTesting(false)
-        }
-    }
-
-    private func handoffCasualFiles(_ urls: [URL]) {
-        guard !urls.isEmpty else { return }
-        let leases = urls.map(InboxImport.ScopedLease.init)
-        let currentDraft = draftInput.trimmingCharacters(in: .whitespacesAndNewlines)
-        Task {
-            let paths = await Task.detached(priority: .userInitiated) {
-                leases.compactMap { try? InboxImport.copyOne($0) }
-            }.value
-            guard !paths.isEmpty else { return }
-            let fileLines = paths.map { "[\(($0 as NSString).lastPathComponent)](\(Words.t("书案"))/\($0))" }.joined(separator: "\n")
-            let combined = currentDraft.isEmpty ? "请帮我看看这些文件：\n\(fileLines)" : "\(currentDraft)\n\n\(fileLines)"
-            draftInput = ""
-            ToastCenter.shared.show("已带附件转入正式对话", symbol: "paperclip", tint: Ink.accent)
-            onHandoffToFormal(combined)
         }
     }
 
@@ -614,6 +626,23 @@ final class CasualTrackController: ObservableObject {
         if !combined.isEmpty {
             try? store.saveDraft(CasualDraft(botID: botID, casualSessionID: queue.casualSessionID, segments: combined))
         }
+    }
+
+    /// Cancels any active 2.5s burst countdown and returns only in-memory pending burst segments
+    /// (never re-reading stale disk drafts). Persisted Canonical draft cleanup is deferred to the caller
+    /// after Formal Chat persists the transferred text so a crash mid-handoff never loses text.
+    func drainPendingBurstForHandoff() -> [String] {
+        let pending = pendingBurstSegments
+        _ = queue.cancelForTrackSwitch()
+        pendingBurstSegments = []
+        return pending
+    }
+
+    /// Cancels any active 2.5s burst countdown without re-persisting stale text during a handoff to Formal Chat.
+    /// Canonical disk draft cleanup is performed by the caller only after Formal's atomic disk save succeeds.
+    func discardDraftForHandoff() {
+        _ = queue.cancelForTrackSwitch()
+        pendingBurstSegments = []
     }
 
     func permanentlyDelete(entryID: String) {
