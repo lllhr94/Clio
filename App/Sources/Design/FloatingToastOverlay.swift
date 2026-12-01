@@ -814,10 +814,9 @@ private struct FloatingToastStage: View {
                 ForEach(Array(center.items.enumerated()), id: \.element.id) { index, item in
                     let depth = max(0, total - 1 - index)
                     let depthScale = calm ? 1.0 : max(0.92, 1.0 - CGFloat(depth) * 0.04)
-                    let depthOpacity = max(0.72, 1.0 - Double(depth) * 0.14)
-                    FloatingToastPill(item: item, center: center)
+                    let contentOpacity = max(0.68, 1.0 - Double(depth) * 0.16)
+                    FloatingToastPill(item: item, center: center, contentOpacity: contentOpacity)
                         .scaleEffect(depthScale)
-                        .opacity(depthOpacity)
                         .transition(pillTransition(calm: calm))
                 }
             }
@@ -836,6 +835,7 @@ private struct FloatingToastStage: View {
 private struct FloatingToastPill: View {
     let item: ToastItem
     let center: ToastCenter
+    let contentOpacity: Double
 
     @Environment(\.colorSchemeContrast) private var contrast
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -887,6 +887,7 @@ private struct FloatingToastPill: View {
                 actionButton(title: actionTitle)
             }
         }
+        .opacity(contentOpacity)
         .animation(calm ? .easeOut(duration: 0.14) : Ink.Motion.quick, value: item)
         .padding(.leading, Ink.Space.l)
         .padding(.trailing, trailingPadding)

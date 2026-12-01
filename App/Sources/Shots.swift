@@ -95,9 +95,11 @@ struct ShotSettingsPage: View {
         case "connectors-nondcr": ConnectorsNonDCRTestPage()
         case "stress-dirty":
             NavigationStack { StressDirtyAuditPage() }
+                .environment(\.colorScheme, .light)
                 .preferredColorScheme(.light)
         case "stress-dirty-dark":
             NavigationStack { StressDirtyAuditPage() }
+                .environment(\.colorScheme, .dark)
                 .preferredColorScheme(.dark)
         case "stress-dirty-large":
             NavigationStack { StressDirtyAuditPage() }

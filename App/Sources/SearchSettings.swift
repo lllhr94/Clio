@@ -710,8 +710,22 @@ struct SearchSettingsPage: View {
                                     .padding(.vertical, Ink.Space.xs + 2)
                                     .background(Ink.accentWash, in: .capsule)
                                 }
-                                .buttonStyle(TapStyle())
+                                .buttonStyle(PressStyle(haptic: false))
                             }
+                        }
+                        .padding(.trailing, Ink.Space.l)
+                    }
+                    .mask {
+                        HStack(spacing: 0) {
+                            Color.black
+                            Ink.easedFadeGradient(
+                                color: .black,
+                                from: 1,
+                                to: 0,
+                                startPoint: .leading,
+                                endPoint: .trailing
+                            )
+                            .frame(width: Ink.Space.xl)
                         }
                     }
                 }
