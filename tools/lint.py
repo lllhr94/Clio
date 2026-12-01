@@ -141,6 +141,11 @@ FOREACH_ID_ARG = re.compile(r'\bid\s*:')
 UUID_CALL = re.compile(r'\bUUID\s*\(\s*\)')
 GLASS_EFFECT_CALL = re.compile(r'\.\s*glassEffect\s*\(')
 RAW_HAPTIC_GENERATOR_CALL = re.compile(r'\bUI(?:Impact|Selection|Notification)FeedbackGenerator\s*\(')
+EASE_IN_CALL = re.compile(r'\.\s*easeIn\s*\(')
+ZERO_SCALE_EFFECT = re.compile(r'\.\s*scaleEffect\s*\(\s*(?:0(?:\.0+)?\s*[,\)]|(?:x|y)\s*:\s*0(?:\.0+)?\b)')
+SMALL_TRANSITION_SCALE = re.compile(r'\.\s*scale\s*\(\s*scale\s*:\s*([0-9]+(?:\.[0-9]+)?)\b')
+RAW_PASTEBOARD_WRITE = re.compile(r'\bUIPasteboard\s*\.\s*general\s*\.\s*string\s*=')
+LONG_UI_EASING = re.compile(r'\.\s*ease(?:Out|InOut)\s*\(\s*duration\s*:\s*([0-9]+(?:\.[0-9]+)?)\s*\)')
 
 
 def _scan_swift_string(text, pos, n, out, hashes):
@@ -295,6 +300,86 @@ def skip_ws(text, pos):
 
 def has_perf_exemption(raw_lines, lineno):
     return 1 <= lineno <= len(raw_lines) and "lint:perf-ok" in raw_lines[lineno - 1]
+
+
+def has_ui_exemption(raw_lines, lineno):
+    return 1 <= lineno <= len(raw_lines) and "lint:ui-ok" in raw_lines[lineno - 1]
+
+
+def ui_craft_checks():
+    """Mechanical UI/UX craft guardrails distilled from Clio's interaction & motion standards."""
+    ui_errors = []
+    ui_warnings = []
+
+    for full_path in sorted((ROOT / "App/Sources").rglob("*.swift")):
+        path = full_path.relative_to(ROOT)
+        text = full_path.read_text(encoding="utf-8")
+        raw_lines = text.splitlines()
+        stripped = strip_comments_and_strings(text)
+
+        # 1. Ban .easeIn( on UI animations (starts sluggish; bridge only in ClioMotion.swift).
+        if path != Path("App/Sources/Design/ClioMotion.swift"):
+            for match in EASE_IN_CALL.finditer(stripped):
+                lineno = stripped.count("\n", 0, match.start()) + 1
+                if not has_ui_exemption(raw_lines, lineno):
+                    ui_errors.append((
+                        path,
+                        lineno,
+                        "avoid .easeIn( on UI animations (starts sluggish); use .easeOut or Ink.Motion (or // lint:ui-ok)",
+                    ))
+
+        # 2. Ban scaleEffect(0) and overly tiny .scale(scale: <0.85) transition entrances.
+        for match in ZERO_SCALE_EFFECT.finditer(stripped):
+            lineno = stripped.count("\n", 0, match.start()) + 1
+            if not has_ui_exemption(raw_lines, lineno):
+                ui_errors.append((
+                    path,
+                    lineno,
+                    "avoid animating from scaleEffect(0); start near 0.90-0.96 with opacity (or // lint:ui-ok)",
+                ))
+        for match in SMALL_TRANSITION_SCALE.finditer(stripped):
+            try:
+                scale_val = float(match.group(1))
+            except ValueError:
+                continue
+            if scale_val >= 0.85:
+                continue
+            lineno = stripped.count("\n", 0, match.start()) + 1
+            if not has_ui_exemption(raw_lines, lineno):
+                ui_errors.append((
+                    path,
+                    lineno,
+                    f"transition .scale(scale: {match.group(1)}) is below 0.85; start near 0.90-0.96 with opacity (or // lint:ui-ok)",
+                ))
+
+        # 3. Route plain clipboard writes through ClipboardFeedback.copy(...) for cleaning, haptics, and privacy options.
+        if path != Path("App/Sources/Design/ClipboardFeedback.swift"):
+            for match in RAW_PASTEBOARD_WRITE.finditer(stripped):
+                lineno = stripped.count("\n", 0, match.start()) + 1
+                if not has_ui_exemption(raw_lines, lineno):
+                    ui_errors.append((
+                        path,
+                        lineno,
+                        "use ClipboardFeedback.copy(...) instead of bare UIPasteboard.general.string = (or // lint:ui-ok)",
+                    ))
+
+        # 4. Advisory check: non-repeating UI easeOut/easeInOut durations over 0.30s.
+        for match in LONG_UI_EASING.finditer(stripped):
+            lineno = stripped.count("\n", 0, match.start()) + 1
+            try:
+                duration = float(match.group(1))
+            except ValueError:
+                continue
+            if duration > 0.30 and not has_ui_exemption(raw_lines, lineno):
+                raw_line = raw_lines[lineno - 1] if 1 <= lineno <= len(raw_lines) else ""
+                if "repeatForever" not in raw_line:
+                    ui_warnings.append((
+                        path,
+                        lineno,
+                        f"UI easing duration {duration:g}s exceeds 0.30s budget; trim to <=0.25s or use Ink.Motion (or // lint:ui-ok)",
+                    ))
+
+    return ui_errors, ui_warnings
 
 
 def perf_checks():
@@ -581,14 +666,15 @@ def used_dictionary_keys():
 
 def main():
     perf_errors = perf_checks()
-    errors = [*dictionaries(), *used_dictionary_keys(), *swift_sources(), *perf_errors]
-    warnings = list(literary_warnings())
+    ui_errors, ui_warnings = ui_craft_checks()
+    errors = [*dictionaries(), *used_dictionary_keys(), *swift_sources(), *perf_errors, *ui_errors]
+    warnings = [*literary_warnings(), *ui_warnings]
     for path, line, message in warnings:
         print(f"warning: {path}:{line}: {message}", file=sys.stderr)
     for path, line, message in errors:
         print(f"{path}:{line}: {message}", file=sys.stderr)
     if not errors:
-        print(f"Clio lint passed ({len(warnings)} literary warnings, 0 perf errors).")
+        print(f"Clio lint passed ({len(warnings)} warnings, 0 perf/ui errors).")
     return int(bool(errors))
 
 

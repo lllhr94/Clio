@@ -1,5 +1,15 @@
 # 现状与交接
 
+## UI 精修第 1 波（12-01，独立分支 `antigravity/ui-craft-wave1`，基于 `batch-0.38`）
+
+- **已落地内容（A + B + C + E）**：
+  - **剪贴板安全统一与热区/撤销补齐**：扩展 `ClipboardFeedback.copy` 支持 `localOnly` / `expireAfter` / `haptic` 参数，把 `SecretsPage`（90 秒自动过期 + 仅本机）、`ConnectorsPage`、`HillsPage`、`CarePage`、`NetworkSettingsPage`、`Inkstone`、`ChatBlockViews`、`ProseView`、`ChatSources`、`ChatTrace`、`ChatPage+Rows` 统一迁入（AI 工具 `Phone.swift` 显式保留 `// lint:ui-ok`）；补齐顶栏旅伴浮卡 `hubActionIcon`、连接器复制、提示词 `⋯` 菜单与搜索备选顺序行（`SearchSettings`）的 44pt 触控热区；`PromptLibrary` 删除改为返回 `DeletedPromptSnapshot` 并接入 5 秒可撤销 Toast（双语词典对称新增 `prompts.deletedToast` / `prompts.moreActions`）。
+  - **Sonner 级 Toast 手感与原地变形**：`FloatingToastOverlay` 拆出纯规则 `ToastSwipePolicy`（仅向下划触发关闭，向上拖施加渐进橡皮筋阻尼不误关）与 `ToastTimerPolicy`（拖拽交互中及短时切后台暂停倒计时、后台超过 15 秒自动清理过期提示、加载态设 60 秒安全上限）；新增 `ToastCenter.showProgress` / `resolveProgress` 支持同 `id` 原地进度变形，并接入 `TeamModel+Compress` 手动重试压缩（双语词典对称新增 `chat.compressionRetrying` / `chat.compressionDone`）；退场切至更快的 `Ink.Motion.dismiss`。
+  - **动效收口、缓动渐隐与 Reduce Motion 补漏**：`Ink.swift` 新增 `Ink.Motion.dismiss`（零回弹快退）与 6 色标 smoothstep `Ink.easedFadeGradient` 并替换 `ProseView` 代码/表格、`Desk` 侧栏标签和 `ThinkingBox` 4 处线性渐隐；`RoamChrome`、`ChatPage+Dock`、`ChatNavigation` 入场缩放起点统一收紧到 `0.92`；修复 `ApproveView` 盖章和 `ChatPage+TopBar` 状态行两处减少动态效果漏判。
+  - **工程护栏与压测**：`tools/lint.py` 新增 4 条 UI 规范检查（禁 `.easeIn(`、禁 `scaleEffect(0)` 与 `<0.85` 缩放过渡、禁裸写 `UIPasteboard.general.string =`、超 0.30s 非循环缓动提示）；`Shots.swift` 新增 `#if DEBUG` 脏数据压测页 `stress-dirty` / `stress-dirty-dark` / `stress-dirty-large`；新增 `App/Tests/UICraftWave1Tests.swift`（6 项单测）。
+- **验证结果**：本地 `clio-local.ps1 check`（`lint.py` 0 错 + `test_chat_flow.py` + `xcodegen`）、`clio-local.ps1 test-build`（主包 + `ClioWidget` + `ClioShare` + `ClioAppTests`）与 Debug 签名包（`Clio-signed-Debug.ipa`）全绿。
+- **待真机验证 / 下一步**：插上 iPhone 后跑 `device-shot -Shots "stress-dirty,stress-dirty-dark,stress-dirty-large,prompts,search-engine,chat-long"` 肉眼验收；通过后再决定是否继续第 2 波（`SharedFrameDriver` 宠物落地物理 + 搜索手柄拖拽重排）及推送 PR。
+
 ## 0.38 开发进展（12-01，`batch-0.38` 试签版就绪，待主人说「发」后再合入 `main`）
 
 - **当前分支与版本**：`batch-0.38`（`CFBundleShortVersionString = "0.38"`，未触碰 `main` / `latest`），已完成全部 **Batch 1 – Batch 4** 实现、真机 40+ 页与 33 连接器收口，以及 **11-30 / 12-01 真机专项修复（P0 文件导入 `asCopy: true` 复制导入修复 + Codex 风格思考深度仪表盘与毛玻璃横向胶囊滑杆 + 自由复制零跳动修复）**（经本地 `check` + `test-build` 与多轮 Codex 独立源码复核通过）。

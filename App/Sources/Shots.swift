@@ -43,6 +43,7 @@ struct ShotSettingsPage: View {
         "prompts",
         "selftest", "v038-native-dark", "v038-native-light", "v038-canvas-dark", "v038-canvas-light",
         "connectors-audit", "connector-login-live", "connectors-nondcr",
+        "stress-dirty", "stress-dirty-dark", "stress-dirty-large",
     ]
 
     var body: some View {
@@ -92,6 +93,15 @@ struct ShotSettingsPage: View {
         case "connectors-audit": ConnectorsLiveAuditPage()
         case "connector-login-live": ConnectorLoginLiveTestPage()
         case "connectors-nondcr": ConnectorsNonDCRTestPage()
+        case "stress-dirty":
+            NavigationStack { StressDirtyAuditPage() }
+                .preferredColorScheme(.light)
+        case "stress-dirty-dark":
+            NavigationStack { StressDirtyAuditPage() }
+                .preferredColorScheme(.dark)
+        case "stress-dirty-large":
+            NavigationStack { StressDirtyAuditPage() }
+                .environment(\.dynamicTypeSize, .accessibility2)
         #endif
         default: EmptyView()
         }
@@ -712,6 +722,137 @@ private struct ConnectorsNonDCRTestPage: View {
             rows = out
             done = true
         }
+    }
+}
+
+/// Worst-case UI stress harness inspired by Emil Kowalski's `break-ui` catalog and Impeccable's native audit:
+/// validates long diacritic/ZWJ/CJK names, unbreakable URLs/filenames, extreme counters, eased fade edges,
+/// and stacked progress/undo toast pills across Light, Dark, and Accessibility Large Text modes.
+private struct StressDirtyAuditPage: View {
+    @State private var chosenStop = 2
+
+    private let stressStops: [Stop<Int>] = [
+        Stop(value: 0, name: "极简", detail: "0 字"),
+        Stop(value: 1, name: "适中", detail: "1,284 字"),
+        Stop(value: 2, name: "Benachrichtigungseinstellungen", detail: "999,999+"),
+        Stop(value: 3, name: "超长档位（含多语言与括号说明）", detail: "12,345,678.90"),
+    ]
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: Ink.Space.l) {
+                RowCard(title: "极端人名 / Emoji / 音标") {
+                    RowLabel(
+                        "person.crop.circle",
+                        tint: Ink.Tile.accent,
+                        title: "Aleksandra Wiśniewska-Kowalczyk",
+                        hint: "连字符+重音",
+                        line: "Đặng Thị Ngọc Hân · Seán O'Brien-Ó Súilleabháin",
+                        end: .valueChevron("999+", Ink.accent)
+                    )
+                    RowLabel(
+                        "sparkles",
+                        tint: Ink.Tile.xiang,
+                        title: "👩🏽‍💻 陆知行-Clio超长旅伴名测试展示不裁切",
+                        line: "J · 王秀英 · 🦊 Fox · Paramètres de confidentialité et de sécurité",
+                        end: .dotValueChevron(Ink.ok, "1,284", Ink.inkSoft)
+                    )
+                }
+
+                RowCard(title: "不可折行标识 / 长文件名 / 档位控件") {
+                    RowLabel(
+                        "link",
+                        tint: Ink.Tile.dai,
+                        title: "https://api.northwind-industries-holdings.example.test/v1/models/claude-sonnet-4-6-extended-thinking",
+                        line: "bartholomew.fitzgerald+billing-notifications@northwind-industries-holdings.example.com",
+                        end: .chevron
+                    )
+                    RowLabel(
+                        "doc.text",
+                        tint: Ink.Tile.zhu,
+                        title: "Q3 Board Deck — FINAL (revised) v12 [approved by legal].pdf",
+                        line: "IMG_20250914_183022_HDR_portrait_edited_edited.HEIC",
+                        end: .value("48.6 MB", Ink.inkSoft)
+                    )
+                    StopRow(
+                        title: "极端档位控件压测",
+                        value: $chosenStop,
+                        stops: stressStops,
+                        line: "点开检查大字号与超长标签下的垂直胶囊布局",
+                        defaultValue: 1
+                    )
+                    .padding(.horizontal, Ink.Space.l)
+                    .padding(.vertical, Ink.Space.s)
+                }
+
+                VStack(alignment: .leading, spacing: Ink.Space.s) {
+                    SectionTitle("等宽数字 & 缓动溢出渐隐")
+                    VStack(alignment: .leading, spacing: Ink.Space.m) {
+                        HStack(spacing: Ink.Space.m) {
+                            metricTile(label: "零态", value: "0")
+                            metricTile(label: "单数", value: "1")
+                            metricTile(label: "大额", value: "12,345,678.90")
+                        }
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            Text("curl -H 'Authorization: Bearer <redacted>' https://api.northwind-industries-holdings.example.test/v1/responses?stream=true&max_tokens=16384")
+                                .font(Ink.mono(Ink.Size.small))
+                                .foregroundStyle(Ink.ink)
+                                .padding(.horizontal, Ink.Space.m)
+                                .padding(.vertical, Ink.Space.s)
+                                .fixedSize(horizontal: true, vertical: false)
+                        }
+                        .background(Ink.paper, in: RoundedRectangle(cornerRadius: Ink.Radius.small, style: .continuous))
+                        .overlay(alignment: .trailing) {
+                            Ink.easedFadeGradient(
+                                color: Ink.paper,
+                                from: 0,
+                                to: 1,
+                                startPoint: .leading,
+                                endPoint: .trailing
+                            )
+                            .frame(width: Ink.Space.xl)
+                            .allowsHitTesting(false)
+                        }
+                        .clipShape(RoundedRectangle(cornerRadius: Ink.Radius.small, style: .continuous))
+                    }
+                    .padding(Ink.Space.l)
+                    .paperCard()
+                }
+            }
+            .padding(.horizontal, Ink.Space.page)
+            .padding(.vertical, Ink.Space.l)
+        }
+        .background(Ink.paper.ignoresSafeArea())
+        .navigationTitle("UI 脏数据压测")
+        .navigationBarTitleDisplayMode(.inline)
+        .onAppear {
+            ToastCenter.shared.showProgress("正在压缩上下文…", dedupeKey: "stress-dirty-progress")
+            ToastCenter.shared.show(
+                "已删除「Benachrichtigungseinstellungen」",
+                symbol: "trash",
+                tint: Ink.inkSoft,
+                actionTitle: L.t("actions.undo"),
+                dedupeKey: "stress-dirty-undo",
+                duration: 20
+            ) {}
+        }
+    }
+
+    private func metricTile(label: String, value: String) -> some View {
+        VStack(alignment: .leading, spacing: Ink.Space.xs / 2) {
+            Text(label)
+                .font(.system(size: Ink.Size.micro))
+                .foregroundStyle(Ink.inkFaint)
+                .lineLimit(1)
+            Text(value)
+                .font(.system(size: Ink.Size.sub, weight: .semibold).monospacedDigit())
+                .foregroundStyle(Ink.ink)
+                .lineLimit(1)
+                .minimumScaleFactor(0.75)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(Ink.Space.s)
+        .background(Ink.paper, in: RoundedRectangle(cornerRadius: Ink.Radius.small, style: .continuous))
     }
 }
 #endif
