@@ -353,6 +353,15 @@ final class ToastCenter {
         }
     }
 
+    /// Invokes a toast pill's action and dismisses it unless the action morphed the same pill in place.
+    func triggerAction(for id: UUID) {
+        guard let before = items.first(where: { $0.id == id }) else { return }
+        before.action?()
+        if let after = items.first(where: { $0.id == id }), after == before {
+            dismiss(id)
+        }
+    }
+
     func setInteractionPaused(_ paused: Bool, for id: UUID, now: Date = Date()) {
         guard var state = timerStates[id] else { return }
         guard state.pausedByInteraction != paused else { return }
@@ -815,7 +824,6 @@ private struct FloatingToastStage: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
             .padding(.horizontal, Ink.Space.page)
             .padding(.bottom, min(maxPadding, clearance))
-            .animation(calm ? .easeOut(duration: 0.16) : Ink.Motion.settle, value: center.items)
         }
     }
 
@@ -916,8 +924,7 @@ private struct FloatingToastPill: View {
     private func actionButton(title: String) -> some View {
         Button {
             Haptics.light()
-            item.action?()
-            center.dismiss(item.id)
+            center.triggerAction(for: item.id)
         } label: {
             Text(title)
                 .font(.system(size: Ink.Size.small, weight: .semibold))

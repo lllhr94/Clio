@@ -107,6 +107,42 @@ final class UICraftWave1Tests: XCTestCase {
         XCTAssertNil(center.items.first(where: { $0.dedupeKey == key }), "Stale non-loading toast should clear after 20s background")
     }
 
+    func testToastCenterTriggerActionKeepsMorphedPillAndDismissesPlainUndo() {
+        let center = ToastCenter.shared
+        let morphKey = "test-wave1-action-morph-\(UUID().uuidString)"
+        let undoKey = "test-wave1-action-undo-\(UUID().uuidString)"
+        defer {
+            center.dismiss(dedupeKey: morphKey)
+            center.dismiss(dedupeKey: undoKey)
+        }
+
+        // 1. An action that morphs the pill in place must NOT be immediately dismissed.
+        center.show("失败", symbol: "exclamationmark.circle", tint: Ink.warn, actionTitle: "重试", dedupeKey: morphKey, duration: 5) {
+            ToastCenter.shared.showProgress("重试中…", dedupeKey: morphKey)
+        }
+        guard let failPill = center.items.first(where: { $0.dedupeKey == morphKey }) else {
+            return XCTFail("Expected failure pill")
+        }
+        center.triggerAction(for: failPill.id)
+        guard let liveProgress = center.items.first(where: { $0.dedupeKey == morphKey }) else {
+            return XCTFail("In-place morphed progress pill must remain visible after action")
+        }
+        XCTAssertEqual(liveProgress.id, failPill.id)
+        XCTAssertTrue(liveProgress.isLoading)
+
+        // 2. A plain undo action that does not morph the pill dismisses it immediately.
+        var restored = false
+        center.show("已删除", symbol: "trash", actionTitle: "撤销", dedupeKey: undoKey, duration: 5) {
+            restored = true
+        }
+        guard let undoPill = center.items.first(where: { $0.dedupeKey == undoKey }) else {
+            return XCTFail("Expected undo pill")
+        }
+        center.triggerAction(for: undoPill.id)
+        XCTAssertTrue(restored)
+        XCTAssertNil(center.items.first(where: { $0.dedupeKey == undoKey }))
+    }
+
     func testInkEasedFadeOpacitiesAreMonotonicAndSmoothAtEnds() {
         let asc = Ink.easedFadeOpacities(from: 0, to: 1, sampleCount: 6)
         XCTAssertEqual(asc.count, 6)

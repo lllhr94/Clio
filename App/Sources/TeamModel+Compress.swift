@@ -100,22 +100,27 @@ extension TeamModel {
     }
 
     func retryCompression(_ key: String, showProgress: Bool = false) {
+        guard !compressing.contains(key) else { return }
+        let epoch = epochs[key, default: 0]
+        let toastKey = "compression-\(key)"
+        if showProgress {
+            ToastCenter.shared.showProgress(L.t("chat.compressionRetrying"), dedupeKey: toastKey)
+        }
         Task { [weak self] in
-            guard let self, !self.compressing.contains(key) else { return }
-            let epoch = self.epochs[key, default: 0]
-            let toastKey = "compression-\(key)"
-            if showProgress {
-                ToastCenter.shared.showProgress(L.t("chat.compressionRetrying"), dedupeKey: toastKey)
-            }
+            guard let self else { return }
             do {
                 _ = try await self.compress(key)
-                if showProgress, self.epochs[key, default: 0] == epoch {
-                    ToastCenter.shared.resolveProgress(
-                        dedupeKey: toastKey,
-                        message: L.t("chat.compressionDone"),
-                        symbol: "checkmark.circle.fill",
-                        tint: Ink.ok
-                    )
+                if showProgress {
+                    if self.epochs[key, default: 0] == epoch {
+                        ToastCenter.shared.resolveProgress(
+                            dedupeKey: toastKey,
+                            message: L.t("chat.compressionDone"),
+                            symbol: "checkmark.circle.fill",
+                            tint: Ink.ok
+                        )
+                    } else {
+                        ToastCenter.shared.dismiss(dedupeKey: toastKey)
+                    }
                 }
             } catch is CancellationError {
                 if showProgress {
