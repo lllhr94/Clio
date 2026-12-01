@@ -48,7 +48,7 @@ struct ThinkingBox: View {
                     .padding(.vertical, Ink.Space.s)
                     .background(Ink.paperRaised, in: .rect(cornerRadius: Ink.Radius.small, style: .continuous))
                     .overlay(RoundedRectangle(cornerRadius: Ink.Radius.small, style: .continuous).strokeBorder(Ink.rule.opacity(0.65), lineWidth: 0.5))
-                    .mask(LinearGradient(colors: [.black.opacity(0.35), .black], startPoint: .top, endPoint: .center))
+                    .mask(Ink.easedFadeGradient(color: .black, from: 0.35, to: 1, startPoint: .top, endPoint: .center))
                     // No animation on the text: thinking streams many times a second, and each fade stacked
                     // on the last left three blurred copies sliding about, and the chat stuttered under it.
                     .transaction { $0.animation = nil }

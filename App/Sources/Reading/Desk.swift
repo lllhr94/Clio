@@ -871,7 +871,7 @@ struct DeskFilterChips: View {
         .mask {
             HStack(spacing: 0) {
                 Color.black
-                LinearGradient(colors: [.black, .clear], startPoint: .leading, endPoint: .trailing).frame(width: Ink.Space.xl)
+                Ink.easedFadeGradient(color: .black, from: 1, to: 0, startPoint: .leading, endPoint: .trailing).frame(width: Ink.Space.xl)
             }
         }
     }

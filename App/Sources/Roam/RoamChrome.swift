@@ -36,7 +36,7 @@ struct RoamButton: View {
             }
             .buttonStyle(PressStyle())
             .accessibilityLabel(Words.t("打开远游"))
-            .transition(.scale(scale: 0.6).combined(with: .opacity))
+            .transition(.scale(scale: 0.92).combined(with: .opacity))
         }
     }
 }
@@ -134,7 +134,7 @@ struct RoamThumb: View {
                 open()
             }
             .accessibilityLabel(Words.t("远游小窗，点开看全屏"))
-            .transition(.scale(scale: 0.7, anchor: .topTrailing).combined(with: .opacity))
+            .transition(.scale(scale: 0.92, anchor: .topTrailing).combined(with: .opacity))
         }
     }
 }

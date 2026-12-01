@@ -118,7 +118,7 @@ struct ChatFloatingJumpOverlay: View {
             Spacer(minLength: 0)
             if showLatest {
                 latestButton
-                    .transition(.opacity.combined(with: .scale(scale: 0.85)))
+                    .transition(.opacity.combined(with: .scale(scale: 0.92)))
             }
         }
         .frame(maxWidth: .infinity, alignment: .trailing)

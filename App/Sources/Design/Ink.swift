@@ -760,6 +760,8 @@ enum Ink {
         static let quick = Animation.spring(response: 0.26, dampingFraction: 0.85)
         static let standard = Animation.spring(response: 0.36, dampingFraction: 0.84)
         static let expressive = Animation.spring(response: 0.48, dampingFraction: 0.72)
+        /// Exit faster than enter: snappy, zero-bounce collapse when chrome or toasts leave.
+        static let dismiss = Animation.spring(response: 0.17, dampingFraction: 0.96)
 
         static let press = instant
         static let unfold = standard
@@ -768,6 +770,35 @@ enum Ink {
         static func prefersReduced(_ systemReduceMotion: Bool) -> Bool {
             systemReduceMotion || Theme.shared.reduceVisualEffects
         }
+    }
+
+    /// Multi-stop smoothstep fade stops (`t²(3 - 2t)`) eliminating visible linear-gradient seams.
+    nonisolated static func easedFadeOpacities(
+        from startOpacity: Double = 0,
+        to endOpacity: Double = 1,
+        sampleCount: Int = 6
+    ) -> [(location: CGFloat, opacity: Double)] {
+        let count = max(2, sampleCount)
+        return (0..<count).map { idx in
+            let t = Double(idx) / Double(count - 1)
+            let eased = t * t * (3.0 - 2.0 * t)
+            let opacity = startOpacity + (endOpacity - startOpacity) * eased
+            return (location: CGFloat(t), opacity: opacity)
+        }
+    }
+
+    /// Smooth eased edge fade gradient for overflowing code, tables, sidebars, and masks.
+    static func easedFadeGradient(
+        color: Color,
+        from startOpacity: Double = 0,
+        to endOpacity: Double = 1,
+        startPoint: UnitPoint,
+        endPoint: UnitPoint
+    ) -> LinearGradient {
+        let stops = easedFadeOpacities(from: startOpacity, to: endOpacity).map { sample in
+            Gradient.Stop(color: color.opacity(sample.opacity), location: sample.location)
+        }
+        return LinearGradient(stops: stops, startPoint: startPoint, endPoint: endPoint)
     }
 }
 

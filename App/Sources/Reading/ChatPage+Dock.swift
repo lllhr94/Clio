@@ -1816,7 +1816,7 @@ private struct ChatComposerAccessoryCore: View {
                         thinkingOverlayOpen = false
                         usageOpen = true
                     }
-                    .transition(.opacity.combined(with: .scale(scale: 0.8)))
+                    .transition(.opacity.combined(with: .scale(scale: 0.92)))
                 }
                 ChatThinkingGaugeButton(
                     chat: chat,

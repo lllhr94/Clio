@@ -460,18 +460,24 @@ struct ApproveView: View {
             }
         } else {
             sealBounce = 1
-            withAnimation(.spring(response: 0.24, dampingFraction: 0.62)) { verdict = result }
+            withAnimation(calm ? .easeOut(duration: 0.14) : .spring(response: 0.24, dampingFraction: 0.62)) {
+                verdict = result
+            }
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.11) {
             if result == .allowed { Haptics.thud() } else { Haptics.lock() }
-            withAnimation(.spring(response: 0.1, dampingFraction: 0.7)) { press = 1 }
-            if result == .allowed && !calm {
-                withAnimation(.spring(response: 0.44, dampingFraction: 0.42)) {
-                    sealBounce = 1
+            if calm {
+                withAnimation(.easeOut(duration: 0.12)) { press = 0 }
+            } else {
+                withAnimation(.spring(response: 0.1, dampingFraction: 0.7)) { press = 1 }
+                if result == .allowed {
+                    withAnimation(.spring(response: 0.44, dampingFraction: 0.42)) {
+                        sealBounce = 1
+                    }
                 }
-            }
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.09) {
-                withAnimation(.spring(response: 0.55, dampingFraction: 0.38)) { press = 0 }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.09) {
+                    withAnimation(.spring(response: 0.55, dampingFraction: 0.38)) { press = 0 }
+                }
             }
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { advance() }

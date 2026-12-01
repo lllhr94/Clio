@@ -576,7 +576,7 @@ private struct ChatCenteredIdentityPill: View {
                 }
             }
             .animation(effectiveReduceMotion ? .easeOut(duration: 0.16) : Ink.Motion.quick, value: active)
-            .animation(.easeInOut(duration: 0.35), value: headerLine)
+            .animation(effectiveReduceMotion ? .easeOut(duration: 0.14) : Ink.Motion.quick, value: headerLine)
         }
         .padding(.leading, concentricPadding)
         .padding(.vertical, largeText ? concentricPadding : 0)
@@ -864,11 +864,12 @@ private struct ChatCompanionHubPopover: View {
     }
 
     private func hubActionIcon(title: String, symbol: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
+        let size = 28 * UIScale.factor
+        return Button(action: action) {
             Image(systemName: symbol)
                 .font(.system(size: Ink.Size.small, weight: .medium))
                 .foregroundStyle(Ink.inkSoft)
-                .frame(width: 28 * UIScale.factor, height: 28 * UIScale.factor)
+                .frame(width: size, height: size)
                 .background(Ink.surfaceSubtle, in: Circle())
                 .overlay {
                     Circle()
@@ -876,7 +877,7 @@ private struct ChatCompanionHubPopover: View {
                         .allowsHitTesting(false)
                 }
         }
-        .buttonStyle(PressStyle())
+        .buttonStyle(PressStyle(grow: max(0, (44 - size) / 2)))
         .accessibilityLabel(title)
         .help(title)
     }
