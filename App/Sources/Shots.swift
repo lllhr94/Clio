@@ -44,6 +44,7 @@ struct ShotSettingsPage: View {
         "selftest", "v038-native-dark", "v038-native-light", "v038-canvas-dark", "v038-canvas-light",
         "connectors-audit", "connector-login-live", "connectors-nondcr",
         "stress-dirty", "stress-dirty-dark", "stress-dirty-large", "search-fallback",
+        "service-detail", "add-service", "manage-models", "oauth-pkce",
     ]
 
     var body: some View {
@@ -106,6 +107,14 @@ struct ShotSettingsPage: View {
                 .environment(\.dynamicTypeSize, .accessibility2)
         case "search-fallback":
             NavigationStack { SearchSettingsPage(previewFallbackOrder: [.tavily, .exa, .brave]) }
+        case "service-detail":
+            NavigationStack { ServicePage(team: team, id: team.settings.endpoints.first?.id ?? "demo-magpie") }
+        case "add-service":
+            AddServiceSheet(team: team, onDone: {})
+        case "manage-models":
+            ManageModelsSheet(team: team, id: team.settings.endpoints.first?.id ?? "demo-magpie")
+        case "oauth-pkce":
+            ProviderPKCEOAuthSheet(team: team, existingEndpoint: nil, onDone: {})
         #endif
         default: EmptyView()
         }

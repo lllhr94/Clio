@@ -22,6 +22,53 @@ extension TeamModel {
             Approval(id: "a2", botId: "chef", tool: "添加提醒事项", reason: "今晚 18:30  泡黄豆", at: Now.ms, answerable: true),
         ]
         doing = [Self.key(bot: "scout"): "搜索：周末天气"]
+        if Shots.name == "services" || Shots.name == "service-detail" || Shots.name == "manage-models" {
+            let magpie = Endpoint(
+                id: "demo-magpie",
+                name: "Magpie（喜鹊）",
+                kind: .openaiResponses,
+                baseURL: "http://192.168.1.8:3425/v1",
+                models: ["gpt-5.3-codex", "claude-sonnet-4-5", "gemini-2.5-pro"],
+                service: "magpie"
+            )
+            var magpieWithCatalog = magpie
+            magpieWithCatalog.listed = [
+                "gpt-5.3-codex", "gpt-5", "o3-mini",
+                "claude-sonnet-4-5", "claude-opus-4-1", "claude-haiku-4-5",
+                "gemini-2.5-pro", "gemini-2.5-flash",
+                "deepseek-v4-pro", "deepseek-flash",
+            ]
+            let claude = Endpoint(
+                id: "demo-claude",
+                name: "Claude",
+                kind: .anthropic,
+                baseURL: "https://api.anthropic.com",
+                models: ["claude-sonnet-4-5", "claude-opus-4-1"],
+                service: "claude"
+            )
+            let kimi = Endpoint(
+                id: "demo-kimi",
+                name: "Kimi Code",
+                kind: .openai,
+                baseURL: "https://api.kimi.com/coding/v1",
+                models: ["kimi-for-coding", "k3"],
+                service: "kimi-code"
+            )
+            let deepseek = Endpoint(
+                id: "demo-deepseek",
+                name: "DeepSeek",
+                kind: .openai,
+                baseURL: "https://api.deepseek.com",
+                models: ["deepseek-v4-pro", "deepseek-flash"],
+                service: "deepseek"
+            )
+            settings.endpoints = [magpieWithCatalog, claude, kimi, deepseek]
+            settings.defaultModel = "demo-magpie/gpt-5.3-codex"
+            ServiceExtras.setPaused(false, for: "demo-magpie")
+            ServiceExtras.setPaused(false, for: "demo-claude")
+            ServiceExtras.setPaused(false, for: "demo-kimi")
+            ServiceExtras.setPaused(true, for: "demo-deepseek")
+        }
         if Shots.name == "sidebar-past" {
             let key = Self.key(bot: "chief")
             pinned = [key]

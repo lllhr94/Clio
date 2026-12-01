@@ -1,5 +1,18 @@
 # 现状与交接
 
+## 模型服务页改版 + Magpie（喜鹊）官方入口 + 标准 OAuth 2.0 PKCE 浏览器回调（12-02，已合入 `batch-0.38`）
+
+- **已落地内容**：
+  - **Clio 案头名帖 4 屏重构（`ServicesHubPage.swift` / `ServicePage.swift` / `ManageModelsSheet.swift` / `AddServiceSheet.swift` / `SetupView.swift`）**：
+    - `ServicesHubPage`：报头刊头 +「案头常执」默认模型书签卡 + 瓷白抬起启用卡（3pt Clio 色标书脊 + 右下快捷暂停开关 + 紧凑余额/端口账栏）+ 虚线纸面已暂停卡，并通过 `ServiceExtras.didChangeNotification` 与详情页实时同步。
+    - `ServicePage`：档案夹页头 + 虚线三联票券操作栏（测速含实测耗时 / 同步模型 / 官网或密钥页）、前置堆叠连接与凭据卡（双色完整路径预览、明文眼睛/粘贴按钮、离开页面自动清空明文缓存）、无框微图标启用模型行、统一收拢的「高级」折叠附录（支持在线切换 OpenAI 兼容 / OpenAI Responses / Anthropic 协议且通过 `inFlightSave` 串行化，收敛自定义请求头与 Extra Body JSON 并在附录标题实时更新角标）。
+    - `ManageModelsSheet`：独立拆出并新增 `ModelFamilyCatalog` 按 `01 GPT / Codex`、`02 Claude`、`03 Gemini`、`04 DeepSeek`、`05 Qwen`、`06 Kimi`、`07 GLM`、`08 MiniMax`、`09 Grok`、`其他` 章节分组，移除 100 条硬上限，支持「全部 / 已开」筛选、紧凑「+ 手填」开关、大目录自动折叠未启用族群与搜不到一键快添。
+    - `AddServiceSheet`：移除 OpenRouter 顶栏推广横幅，置顶 **Magpie（喜鹊）** 专属书签卡（内置 3 协议切换 + `:3425` 路由预览）与 **OAuth 2.0 PKCE 浏览器回调登录** 入口，下方改为分类胶囊 + 双列信笺预设网格。
+  - **Magpie（喜鹊）一等公民网关与运行时图标（`Services.swift` / `SetupView.swift` / `EndpointKeyBinding.swift`）**：新增 `magpie` 预设（`usemagpie.ai`，默认 `:3425`，`keyless: true` / `defaultKey: "magpie"`，可改地址与协议），运行时通过 `BrandIcon` 获取官网 256×256 图标（仓库零内置 logo），自动识别已有的 `Magpie` / `喜鹊` / `:3425` 端点且不误伤本地 Ollama（`:11434`）；放宽 `EndpointKeyCoordinator` 无密钥本地复用判定允许 `"magpie"` 占位符在本地/局域网 IP 间顺滑切换同时保护真实密钥。
+  - **标准 OAuth 2.0 PKCE 浏览器回调引擎（`App/Sources/OAuth/ProviderPKCEOAuth.swift` / `TeamModel+Services.swift` / `Team.swift` / `Shortcuts.swift`）**：实现用户自配注册的 RFC 6749 + RFC 7636（S256）OAuth 2.0 PKCE，同时支持 `clio://oauth/provider`（`ASWebAuthenticationSession`）与 `http://127.0.0.1:<端口>/callback`（`SFSafariViewController` + IPv4 回环 `NWListener`）；令牌仅存 `ProviderOAuthStore`（Keychain 单源存储，使用 `access_token` / `refresh_token` 键名接入 `Vault` 自动脱敏，严格排除于静态密钥备份之外，跨主机改地址禁止复用旧 OAuth 令牌），通过 `SessionTokenGate` 纪元锁防并发刷新回写竞争并接入聊天、`LazyKeyModelProvider` 与快捷指令自动续期。
+  - **词典、预览与单测**：双语词典（`zh-CN.daily.json` / `zh-CN.literary.json`）对称新增 65 个 `services.*` 键；`Shots.swift` + `TeamModel+Demo.swift` 新增 `#if DEBUG` 预览场景 `service-detail` / `add-service` / `manage-models` / `oauth-pkce`；`ClioAppPR2DTests.swift` 与 `EndpointKeyBindingTests.swift` 补齐 Magpie 识别、PKCE 回调/令牌解析、Vault 脱敏与备份隔离、家族分组与通知单测。
+- **验证结果**：本地 `clio-local.ps1 check`（`lint.py` + `test_chat_flow.py` + `xcodegen`）与 `clio-local.ps1 test-build`（`Clio` + `ClioWidget` + `ClioShare` + `ClioAppTests`）全绿通过；本机执行 `device-shot` 时 iPhone 17 Pro 未连数据线，待主人插线拍真机图或发 `probe-batch-0.38` 真机体验。
+
 ## UI 精修第 2 波（12-01，已合入 `batch-0.38`）
 
 - **已落地内容（D + F + 防闪烁加载）**：
