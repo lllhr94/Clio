@@ -8,6 +8,8 @@ enum ServiceCacheTier: String, CaseIterable, Codable, Sendable {
 }
 
 enum ServiceExtras {
+    static let didChangeNotification = Notification.Name("clio.serviceExtras.didChange")
+
     private static let blocked = Set([
         "authorization", "proxy-authorization", "x-api-key", "api-key",
         "cookie", "set-cookie", "x-auth-token", "host", "content-length",
@@ -15,6 +17,16 @@ enum ServiceExtras {
     ])
     private static let secretWords = ["secret", "token", "key", "password", "credential"]
     private static let nameBytes = Set("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789!#$%&'*+-.^_\u{60}|~".utf8)
+
+    private static func postDidChange(_ id: String) {
+        if Thread.isMainThread {
+            NotificationCenter.default.post(name: didChangeNotification, object: id)
+        } else {
+            DispatchQueue.main.async {
+                NotificationCenter.default.post(name: didChangeNotification, object: id)
+            }
+        }
+    }
 
     static func pauseKey(_ id: String) -> String { "clio.endpoint.paused.\(id)" }
 
@@ -24,6 +36,7 @@ enum ServiceExtras {
 
     static func setPaused(_ paused: Bool, for id: String, defaults: UserDefaults = .standard) {
         defaults.set(paused, forKey: pauseKey(id))
+        postDidChange(id)
     }
 
     static func cacheTier(_ id: String, fallback: ServiceCacheTier = .off, defaults: UserDefaults = .standard) -> ServiceCacheTier {
@@ -33,6 +46,7 @@ enum ServiceExtras {
 
     static func setCacheTier(_ tier: ServiceCacheTier, for id: String, defaults: UserDefaults = .standard) {
         defaults.set(tier.rawValue, forKey: "clio.endpoint.cacheTier.\(id)")
+        postDidChange(id)
     }
 
     static func permitsHeader(_ name: String, value: String) -> Bool {
@@ -65,6 +79,7 @@ enum ServiceExtras {
     static func setCustomHeaders(_ headers: [String: String], for id: String, defaults: UserDefaults = .standard) {
         guard let data = try? JSONEncoder().encode(sanitizedHeaders(headers)) else { return }
         defaults.set(data, forKey: "clio.endpoint.customHeaders.\(id)")
+        postDidChange(id)
     }
 
     static func extraBodyJSON(_ id: String, defaults: UserDefaults = .standard) -> String {
@@ -78,6 +93,7 @@ enum ServiceExtras {
         } else {
             defaults.set(trimmed, forKey: "clio.endpoint.extraBody.\(id)")
         }
+        postDidChange(id)
     }
 
     static func extraBody(_ id: String, defaults: UserDefaults = .standard) -> [String: JSONValue] {

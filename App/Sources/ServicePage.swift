@@ -4,7 +4,7 @@ import Foundation
 import SwiftUI
 import UIKit
 
-/// One model service, organized into three clear sections: enabled models, connection & key, and advanced.
+/// One model service, styled as a Clio archival folio: header + ticket actions, upfront connection/auth, active models, and unified advanced appendix.
 struct ServicePage: View {
     @ObservedObject var team: TeamModel
     let id: String
@@ -12,9 +12,12 @@ struct ServicePage: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.openURL) private var openURL
     @State private var note: String?
+    @State private var probeOK: Bool?
+    @State private var probeLatencyLabel: String?
     @State private var working = false
     @State private var managingModels = false
     @State private var showAdvanced = false
+    @State private var showingPKCE = false
     @State private var editing: String?
     @State private var removing = false
     @State private var deleted = false
@@ -22,10 +25,13 @@ struct ServicePage: View {
     @State private var address = ""
     @State private var style: ThinkingStyle?
     @State private var newKey = ""
+    @State private var revealedStoredKey: String?
+    @State private var showingKeyPlain = false
     @State private var keySuffix: String?
-    @State private var showConnection = false
     @State private var pausedOverride: Bool?
     @State private var cacheOverride: ServiceCacheTier?
+    @State private var oauthRevision = 0
+    @State private var extrasRevision = 0
     @State private var inFlightSave: Task<String?, Never>?
     @State private var pendingSavedFields: EndpointDraftFields?
 
@@ -33,6 +39,7 @@ struct ServicePage: View {
         let name: String
         let address: String
         let style: ThinkingStyle?
+        let kind: Endpoint.Kind?
     }
 
     init(team: TeamModel, id: String) {
@@ -47,25 +54,14 @@ struct ServicePage: View {
     var body: some View {
         ScrollView {
             if let endpoint {
-                VStack(alignment: .leading, spacing: Ink.Space.xl) {
-                    hero(endpoint)
+                VStack(alignment: .leading, spacing: Ink.Space.l) {
+                    folioHero(endpoint)
                     if let disabledReason = endpoint.disabledProtocolReason {
-                        Text(disabledReason)
-                            .font(Ink.secondary)
-                            .foregroundStyle(Ink.stop)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(Ink.Space.l)
-                            .background(Ink.stop.opacity(0.08), in: .rect(cornerRadius: Ink.Radius.card, style: .continuous))
+                        disabledBanner(disabledReason)
                     }
-                    if let subtitle = service?.note {
-                        Text(subtitle)
-                            .font(Ink.secondary)
-                            .foregroundStyle(Ink.inkSoft)
-                    }
+                    connectionAndAuthCard(endpoint)
                     inUse(endpoint)
-                    connection(endpoint)
-                    preferences(endpoint)
-                    advanced(endpoint)
+                    advancedAppendix(endpoint)
                     Button(L.t("actions.deleteProvider"), role: .destructive) { removing = true }
                         .font(.system(size: Ink.Size.sub, weight: .medium))
                         .frame(maxWidth: .infinity)
@@ -80,6 +76,17 @@ struct ServicePage: View {
         .background(Ink.paper.ignoresSafeArea())
         .navigationTitle(endpoint?.name ?? L.t("settings.modelService"))
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                if let endpoint {
+                    Toggle("", isOn: activeBinding(for: endpoint))
+                        .labelsHidden()
+                        .tint(Ink.accent)
+                        .scaleEffect(0.84, anchor: .trailing)
+                        .accessibilityLabel(L.t("services.pauseService"))
+                }
+            }
+        }
         .hitchPage("服务")
         .onAppear {
             guard let endpoint else { return }
@@ -90,12 +97,29 @@ struct ServicePage: View {
         .onChange(of: currentID) {
             pausedOverride = nil
             cacheOverride = nil
+            showingKeyPlain = false
+            revealedStoredKey = nil
+        }
+        .onReceive(NotificationCenter.default.publisher(for: ProviderOAuthStore.didChangeNotification)) { _ in
+            oauthRevision &+= 1
+        }
+        .onReceive(NotificationCenter.default.publisher(for: ServiceExtras.didChangeNotification)) { notification in
+            if let changedID = notification.object as? String, changedID != currentID { return }
+            pausedOverride = nil
+            cacheOverride = nil
+            extrasRevision &+= 1
         }
         .task(id: currentID) {
+            guard !ProviderOAuthStore.isOAuthEndpoint(currentID) else {
+                keySuffix = nil
+                return
+            }
             let key = await team.readAPIKey(for: currentID)
             guard !Task.isCancelled else { return }
             if let key, key.count > 8 {
                 keySuffix = String(key.suffix(4))
+            } else if let key, !key.isEmpty {
+                keySuffix = key
             } else {
                 keySuffix = nil
             }
@@ -103,16 +127,27 @@ struct ServicePage: View {
         .sheet(isPresented: $managingModels) {
             ManageModelsSheet(team: team, id: currentID)
         }
+        .sheet(isPresented: $showingPKCE) {
+            if let endpoint {
+                ProviderPKCEOAuthSheet(team: team, existingEndpoint: endpoint) {
+                    oauthRevision &+= 1
+                }
+            }
+        }
         .sheet(item: Binding(get: { editing.map { Picked(model: $0) } }, set: { editing = $0?.model })) { picked in
             ModelSheet(team: team, endpointId: currentID, model: picked.model)
                 .detentPaperBackdrop(initial: .large, detents: [.large])
         }
-        // A name or address typed and left without pressing return is kept, not lost.
         .onDisappear {
+            showingKeyPlain = false
+            revealedStoredKey = nil
             if let endpoint, !removing, !deleted,
                name != endpoint.name || address != endpoint.baseURL || style != endpoint.style {
-                let currentFields = EndpointDraftFields(name: name, address: address, style: style)
-                if let pendingSavedFields, pendingSavedFields == currentFields {
+                let currentFields = EndpointDraftFields(name: name, address: address, style: style, kind: nil)
+                if let pendingSavedFields,
+                   pendingSavedFields.name == currentFields.name,
+                   pendingSavedFields.address == currentFields.address,
+                   pendingSavedFields.style == currentFields.style {
                     return
                 }
                 let targetID = endpoint.id
@@ -155,23 +190,436 @@ struct ServicePage: View {
         var id: String { model }
     }
 
-    private func pill(_ title: String, _ icon: String, _ run: @escaping () -> Void) -> some View {
+    private func activeBinding(for endpoint: Endpoint) -> Binding<Bool> {
+        let paused = pausedOverride ?? ServiceExtras.isPaused(endpoint.id)
+        return Binding(
+            get: { !paused },
+            set: { nextActive in
+                Haptics.tick(0.45)
+                ServiceExtras.setPaused(!nextActive, for: endpoint.id)
+                pausedOverride = !nextActive
+            }
+        )
+    }
+
+    private func disabledBanner(_ reason: String) -> some View {
+        Text(reason)
+            .font(Ink.secondary)
+            .foregroundStyle(Ink.stop)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(Ink.Space.l)
+            .background(Ink.stopWash, in: RoundedRectangle(cornerRadius: Ink.Radius.card, style: .continuous))
+    }
+
+    // MARK: 1. Archival Folio Header + Ticket Action Bar
+
+    private func folioHero(_ endpoint: Endpoint) -> some View {
+        let _ = oauthRevision
+        let paused = pausedOverride ?? ServiceExtras.isPaused(endpoint.id)
+        let oauthMeta = ProviderOAuthStore.meta(for: endpoint.id)
+        let keyPageURL = service?.keyPage.flatMap { URL(string: $0) }
+        let isMagpie = service?.id == "magpie"
+
+        return VStack(spacing: 0) {
+            Rectangle()
+                .fill(ServicePigment.spineColor(for: endpoint))
+                .frame(height: 3.5 * UIScale.factor)
+
+            HStack(alignment: .top, spacing: Ink.Space.m) {
+                ServiceIcon(service: service, size: 44 * UIScale.factor, name: endpoint.name)
+                    .accessibilityHidden(true)
+
+                VStack(alignment: .leading, spacing: Ink.Space.xs) {
+                    Text(endpoint.name)
+                        .font(Ink.mark(Ink.Size.title, bold: true))
+                        .foregroundStyle(Ink.ink)
+                        .lineLimit(1)
+                    folioStatusRow(endpoint, paused: paused, oauthMeta: oauthMeta)
+                }
+
+                Spacer(minLength: Ink.Space.xs)
+
+                folioCornerLedger(endpoint, isMagpie: isMagpie)
+            }
+            .padding(Ink.Space.l)
+
+            DashedHairline()
+                .padding(.horizontal, Ink.Space.l)
+
+            HStack(spacing: 0) {
+                ticketAction(
+                    title: working ? L.t("services.probingShort") : L.t("services.probeAction"),
+                    icon: probeOK == true ? "checkmark" : "bolt",
+                    tint: probeOK == true ? Ink.ok : Ink.accent
+                ) {
+                    probe(endpoint)
+                }
+
+                ticketDivider
+
+                ticketAction(
+                    title: L.t("services.syncModelsAction"),
+                    icon: "arrow.clockwise",
+                    tint: Ink.ink
+                ) {
+                    refresh(endpoint)
+                }
+
+                if let keyPageURL {
+                    ticketDivider
+                    ticketAction(
+                        title: isMagpie ? L.t("services.officialSite") : L.t("servicePage.manageKeys"),
+                        icon: "arrow.up.right",
+                        tint: Ink.inkSoft
+                    ) {
+                        openURL(keyPageURL)
+                    }
+                }
+            }
+
+            if let note {
+                Kit.rule(inset: Ink.Space.l)
+                Text(note)
+                    .font(Ink.footnote)
+                    .foregroundStyle(probeOK == false ? Ink.stop : Ink.inkSoft)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, Ink.Space.l)
+                    .padding(.vertical, Ink.Space.m)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .paperCard()
+    }
+
+    private func folioStatusRow(_ endpoint: Endpoint, paused: Bool, oauthMeta: ProviderOAuthMeta?) -> some View {
+        let dotColor: Color
+        let statusLabel: String
+        if !endpoint.isActiveProtocol {
+            dotColor = Ink.stop
+            statusLabel = L.t("services.inactive")
+        } else if paused {
+            dotColor = Ink.warn
+            statusLabel = L.t("services.paused")
+        } else if oauthMeta?.needsReauth == true {
+            dotColor = Ink.warn
+            statusLabel = L.t("services.oauthReauthNeeded")
+        } else if let latency = probeLatencyLabel, probeOK == true {
+            dotColor = Ink.ok
+            statusLabel = latency
+        } else {
+            dotColor = Ink.ok
+            statusLabel = L.t("services.active")
+        }
+
+        return HStack(spacing: Ink.Space.xs) {
+            Circle()
+                .fill(dotColor)
+                .frame(width: 6.5 * UIScale.factor, height: 6.5 * UIScale.factor)
+            Text(statusLabel)
+                .font(.system(size: Ink.Size.small, weight: .semibold))
+                .foregroundStyle(dotColor)
+                .lineLimit(1)
+            Text("·")
+                .foregroundStyle(Ink.inkFaint)
+            Text(endpoint.kind.shortProtocolTitle)
+                .font(.system(size: Ink.Size.small))
+                .foregroundStyle(Ink.inkSoft)
+                .lineLimit(1)
+        }
+    }
+
+    @ViewBuilder
+    private func folioCornerLedger(_ endpoint: Endpoint, isMagpie: Bool) -> some View {
+        if Balance.source(baseURL: endpoint.baseURL) != nil && team.phase != .demo && endpoint.isActiveProtocol {
+            VStack(alignment: .trailing, spacing: Ink.Space.xs / 2) {
+                ServiceBalanceLine(team: team, endpoint: endpoint, compactLedger: true)
+                if let dashboard = Balance.dashboard(baseURL: endpoint.baseURL) {
+                    Link(destination: dashboard) {
+                        HStack(spacing: 2) {
+                            Text(L.t("services.accountDashboard"))
+                            Image(systemName: "arrow.up.right")
+                        }
+                        .font(.system(size: Ink.Size.micro, weight: .semibold))
+                        .foregroundStyle(Ink.accent)
+                    }
+                }
+            }
+        } else if let port = URL(string: endpoint.baseURL)?.port {
+            VStack(alignment: .trailing, spacing: 2) {
+                Text(":\(port)")
+                    .font(Ink.mono(Ink.Size.sub, weight: .semibold))
+                    .foregroundStyle(Ink.ink)
+                if isMagpie {
+                    Text("Magpie")
+                        .font(.system(size: Ink.Size.micro))
+                        .foregroundStyle(Ink.inkFaint)
+                }
+            }
+        }
+    }
+
+    private var ticketDivider: some View {
+        Rectangle()
+            .fill(Ink.rule)
+            .frame(width: 0.5, height: 22 * UIScale.factor)
+    }
+
+    private func ticketAction(title: String, icon: String, tint: Color, action: @escaping () -> Void) -> some View {
         Button {
             Haptics.light()
-            run()
+            action()
         } label: {
-            Label(title, systemImage: icon)
-                .font(.system(size: Ink.Size.small, weight: .medium))
-                .foregroundStyle(Ink.accent)
-                .padding(.horizontal, Ink.Space.m)
-                .frame(height: 30 * UIScale.factor)
-                .background(Ink.accentWash, in: .capsule)
+            HStack(spacing: Ink.Space.xs) {
+                Image(systemName: icon)
+                    .font(.system(size: Ink.Size.small, weight: .semibold))
+                Text(title)
+                    .font(.system(size: Ink.Size.small, weight: .semibold))
+                    .lineLimit(1)
+            }
+            .foregroundStyle(tint)
+            .frame(maxWidth: .infinity)
+            .frame(height: 44 * UIScale.factor)
+            .contentShape(Rectangle())
         }
-        .buttonStyle(PressStyle(haptic: false))
+        .buttonStyle(TapStyle())
         .disabled(working)
     }
 
-    // MARK: 1. Enabled models
+    // MARK: 2. Upfront Connection & Key / OAuth Auth Card
+
+    private func connectionAndAuthCard(_ endpoint: Endpoint) -> some View {
+        let _ = oauthRevision
+        let oauthMeta = ProviderOAuthStore.meta(for: endpoint.id)
+        return VStack(alignment: .leading, spacing: Ink.Space.s) {
+            SectionTitle(oauthMeta != nil ? L.t("services.oauthAccountSection") : L.t("settings.connectionAndKey"))
+            VStack(alignment: .leading, spacing: Ink.Space.m) {
+                stackedField(L.t("servicePage.nameLabel")) {
+                    TextField(L.t("servicePage.nameLabel"), text: $name)
+                        .font(.system(size: Ink.Size.sub))
+                        .onSubmit { Task { await save(endpoint) } }
+                }
+
+                Kit.rule(inset: 0)
+
+                stackedField(L.t("servicePage.addressLabel")) {
+                    VStack(alignment: .leading, spacing: Ink.Space.s) {
+                        TextField("https://…", text: $address)
+                            .font(Ink.mono(Ink.Size.sub))
+                            .keyboardType(.URL)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                            .onSubmit { Task { await save(endpoint) } }
+
+                        if let service, service.addresses.count > 1 {
+                            regionPills(service: service, endpoint: endpoint)
+                        }
+
+                        twoToneResolvedPath(endpoint)
+                    }
+                }
+
+                Kit.rule(inset: 0)
+
+                if let oauthMeta {
+                    oauthAccountBlock(endpoint, meta: oauthMeta)
+                } else {
+                    apiKeyBlock(endpoint)
+                }
+            }
+            .padding(Ink.Space.l)
+            .paperCard()
+        }
+    }
+
+    private func regionPills(service: Service, endpoint: Endpoint) -> some View {
+        HStack(spacing: Ink.Space.s) {
+            ForEach(service.addresses, id: \.url) { option in
+                Button(option.label) {
+                    Haptics.tick(0.5)
+                    address = option.url
+                    Task { await save(endpoint) }
+                }
+                .font(.system(size: Ink.Size.micro, weight: .medium))
+                .foregroundStyle(address == option.url ? Ink.accent : Ink.inkSoft)
+                .padding(.horizontal, Ink.Space.m)
+                .frame(height: 26 * UIScale.factor)
+                .background(address == option.url ? Ink.accentWash : Ink.mine, in: Capsule())
+            }
+        }
+    }
+
+    private func twoToneResolvedPath(_ endpoint: Endpoint) -> some View {
+        var base = address.trimmingCharacters(in: .whitespacesAndNewlines)
+        while base.hasSuffix("/") { base.removeLast() }
+        return HStack(spacing: 0) {
+            Text(base)
+                .foregroundStyle(Ink.inkSoft)
+            Text(endpoint.kind.defaultRoutePath)
+                .foregroundStyle(Ink.accent)
+        }
+        .font(Ink.mono(Ink.Size.micro))
+        .lineLimit(2)
+        .padding(.horizontal, Ink.Space.m)
+        .padding(.vertical, Ink.Space.xs)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Ink.surfaceSubtle, in: RoundedRectangle(cornerRadius: Ink.Radius.small, style: .continuous))
+    }
+
+    private func oauthAccountBlock(_ endpoint: Endpoint, meta: ProviderOAuthMeta) -> some View {
+        VStack(alignment: .leading, spacing: Ink.Space.m) {
+            HStack(spacing: Ink.Space.s) {
+                Circle()
+                    .fill(meta.needsReauth ? Ink.warn : Ink.ok)
+                    .frame(width: 7 * UIScale.factor, height: 7 * UIScale.factor)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(meta.accountLabel ?? L.t("services.oauthSignedInTag"))
+                        .font(.system(size: Ink.Size.sub, weight: .semibold))
+                        .foregroundStyle(Ink.ink)
+                        .lineLimit(1)
+                    Text(meta.needsReauth ? (meta.lastError ?? L.t("services.oauthReauthNeeded")) : meta.callbackMode.title)
+                        .font(.system(size: Ink.Size.micro))
+                        .foregroundStyle(meta.needsReauth ? Ink.warn : Ink.inkFaint)
+                }
+                Spacer(minLength: 0)
+            }
+
+            HStack(spacing: Ink.Space.s) {
+                Button {
+                    Haptics.light()
+                    showingPKCE = true
+                } label: {
+                    Label(L.t("services.oauthReauthorize"), systemImage: "arrow.triangle.2.circlepath")
+                        .font(.system(size: Ink.Size.small, weight: .semibold))
+                        .foregroundStyle(Ink.accent)
+                        .padding(.horizontal, Ink.Space.m)
+                        .frame(height: 32 * UIScale.factor)
+                        .background(Ink.accentWash, in: Capsule())
+                }
+                .buttonStyle(PressStyle(haptic: false))
+
+                Button(role: .destructive) {
+                    Haptics.light()
+                    team.signOutOAuth(for: endpoint.id)
+                    oauthRevision &+= 1
+                    keySuffix = nil
+                    revealedStoredKey = nil
+                } label: {
+                    Text(L.t("services.oauthSignOut"))
+                        .font(.system(size: Ink.Size.small, weight: .medium))
+                        .foregroundStyle(Ink.stop)
+                        .padding(.horizontal, Ink.Space.m)
+                        .frame(height: 32 * UIScale.factor)
+                        .background(Ink.stopWash, in: Capsule())
+                }
+                .buttonStyle(PressStyle(haptic: false))
+            }
+        }
+    }
+
+    private func apiKeyBlock(_ endpoint: Endpoint) -> some View {
+        VStack(alignment: .leading, spacing: Ink.Space.s) {
+            stackedField(L.t("servicePage.keyLabel")) {
+                HStack(spacing: Ink.Space.s) {
+                    if showingKeyPlain {
+                        if newKey.isEmpty, let revealedStoredKey {
+                            Text(revealedStoredKey)
+                                .font(Ink.mono(Ink.Size.small))
+                                .foregroundStyle(Ink.ink)
+                                .lineLimit(1)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        } else {
+                            TextField(maskedKey, text: $newKey)
+                                .font(Ink.mono(Ink.Size.sub))
+                                .textInputAutocapitalization(.never)
+                                .autocorrectionDisabled()
+                        }
+                    } else {
+                        SecureField(maskedKey, text: $newKey)
+                            .font(Ink.mono(Ink.Size.sub))
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                    }
+
+                    Button {
+                        Haptics.tick(0.4)
+                        toggleKeyReveal(endpoint)
+                    } label: {
+                        Image(systemName: showingKeyPlain ? "eye.slash" : "eye")
+                            .font(.system(size: Ink.Size.small, weight: .medium))
+                            .foregroundStyle(Ink.inkSoft)
+                            .frame(width: 30 * UIScale.factor, height: 30 * UIScale.factor)
+                            .background(Ink.surfaceSubtle, in: Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(showingKeyPlain ? L.t("services.hideKey") : L.t("services.revealKey"))
+
+                    Button {
+                        if let pasted = UIPasteboard.general.string?.trimmingCharacters(in: .whitespacesAndNewlines), !pasted.isEmpty {
+                            newKey = pasted
+                            Haptics.tick(0.5)
+                        }
+                    } label: {
+                        Image(systemName: "doc.on.clipboard")
+                            .font(.system(size: Ink.Size.small, weight: .medium))
+                            .foregroundStyle(Ink.accent)
+                            .frame(width: 30 * UIScale.factor, height: 30 * UIScale.factor)
+                            .background(Ink.accentWash, in: Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(L.t("services.pasteKey"))
+
+                    if !newKey.isEmpty {
+                        Button(L.t("actions.replaceKey")) { replaceKey(endpoint) }
+                            .font(.system(size: Ink.Size.small, weight: .semibold))
+                            .foregroundStyle(Ink.accent)
+                    }
+                }
+            }
+
+            HStack(spacing: Ink.Space.s) {
+                Text(L.t("settings.keyStorageNote"))
+                    .font(.system(size: Ink.Size.micro))
+                    .foregroundStyle(Ink.inkFaint)
+                Spacer(minLength: Ink.Space.xs)
+                Button {
+                    Haptics.light()
+                    showingPKCE = true
+                } label: {
+                    Text(L.t("services.oauthSwitchToPKCE"))
+                        .font(.system(size: Ink.Size.micro, weight: .semibold))
+                        .foregroundStyle(Ink.accent)
+                }
+                .buttonStyle(.plain)
+            }
+        }
+    }
+
+    private func toggleKeyReveal(_ endpoint: Endpoint) {
+        if showingKeyPlain {
+            showingKeyPlain = false
+            revealedStoredKey = nil
+            return
+        }
+        showingKeyPlain = true
+        guard newKey.isEmpty else { return }
+        Task {
+            let stored = await team.readAPIKey(for: endpoint)
+            if !Task.isCancelled && showingKeyPlain {
+                revealedStoredKey = stored
+            }
+        }
+    }
+
+    private func stackedField<Content: View>(_ title: String, @ViewBuilder _ content: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: Ink.Space.xs) {
+            Text(title)
+                .font(.system(size: Ink.Size.micro, weight: .semibold))
+                .foregroundStyle(Ink.inkFaint)
+            content()
+        }
+    }
+
+    // MARK: 3. Enabled models
 
     private func inUse(_ endpoint: Endpoint) -> some View {
         ServiceActiveModelsSection(
@@ -179,113 +627,55 @@ struct ServicePage: View {
             defaultModelRef: team.settings.defaultModel,
             onEdit: { editing = $0 },
             onManage: { managingModels = true },
+            onSetDefault: { model in
+                Haptics.tick(0.5)
+                team.setDefaultModel("\(endpoint.id)/\(model)")
+            },
             onRemove: { model in
-                withAnimation(.smooth) {
+                withAnimation(Ink.Motion.settle) {
                     team.setModels(endpoint.id, endpoint.models.filter { $0 != model })
                 }
             }
         )
     }
 
-    // MARK: 2. Connection and key
+    // MARK: 4. Unified Folded Appendix (Advanced)
 
-    private func connection(_ endpoint: Endpoint) -> some View {
-        DisclosureGroup(isExpanded: $showConnection) {
-            VStack(alignment: .leading, spacing: Ink.Space.m) {
-                labeled(L.t("servicePage.nameLabel")) {
-                    TextField(L.t("servicePage.nameLabel"), text: $name)
-                        .font(.system(size: Ink.Size.sub))
-                        .onSubmit { Task { await save(endpoint) } }
-                }
-                Kit.rule(inset: 0)
-                labeled(L.t("servicePage.addressLabel")) {
-                    TextField("https://…", text: $address)
-                        .font(Ink.mono(Ink.Size.sub))
-                        .keyboardType(.URL)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                        .onSubmit { Task { await save(endpoint) } }
-                }
-                if let service, service.addresses.count > 1 {
-                    HStack(spacing: Ink.Space.s) {
-                        ForEach(service.addresses, id: \.url) { option in
-                            Button(option.label) {
-                                Haptics.tick(0.5)
-                                address = option.url
-                                Task { await save(endpoint) }
-                            }
-                            .font(.system(size: Ink.Size.small, weight: .medium))
-                            .foregroundStyle(address == option.url ? Ink.accent : Ink.inkSoft)
-                            .padding(.horizontal, Ink.Space.m)
-                            .frame(height: 28 * UIScale.factor)
-                            .background(address == option.url ? Ink.accentWash : Ink.mine, in: .capsule)
-                        }
-                    }
-                }
-                Text(L.format("servicePage.resolvedURL", finalURL(endpoint)))
-                    .font(Ink.mono(Ink.Size.small))
-                    .foregroundStyle(Ink.inkFaint)
-                    .fixedSize(horizontal: false, vertical: true)
-                Kit.rule(inset: 0)
-                labeled(L.t("servicePage.keyLabel")) {
-                    HStack(spacing: Ink.Space.s) {
-                        SecureField(maskedKey, text: $newKey)
-                            .font(Ink.mono(Ink.Size.sub))
-                            .textInputAutocapitalization(.never)
-                            .autocorrectionDisabled()
-                        if !newKey.isEmpty {
-                            Button(L.t("actions.replaceKey")) { replaceKey(endpoint) }
-                                .font(.system(size: Ink.Size.sub, weight: .semibold))
-                                .foregroundStyle(Ink.accent)
-                        }
-                    }
-                }
-                Text(L.t("settings.keyStorageNote"))
-                    .font(Ink.footnote)
-                    .foregroundStyle(Ink.inkFaint)
-                Kit.rule(inset: 0)
-                HStack(spacing: Ink.Space.s) {
-                    pill("试连", "bolt.horizontal") { probe(endpoint) }
-                    pill("刷新模型列表", "arrow.clockwise") { refresh(endpoint) }
-                    if let page = service?.keyPage, let url = URL(string: page) {
-                        pill(L.t("servicePage.manageKeys"), "arrow.up.right") { openURL(url) }
-                    }
-                }
-                if let note {
-                    Text(note)
-                        .font(Ink.footnote)
-                        .foregroundStyle(Ink.inkSoft)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-            }
-            .padding(.top, Ink.Space.m)
-        } label: {
-            Text(L.t("settings.connectionAndKey")).font(Ink.label).foregroundStyle(Ink.ink)
-        }
-        .tint(Ink.accent)
-        .padding(Ink.Space.l)
-        .paperCard()
-    }
-
-    // MARK: 3. Advanced (collapsed by default)
-
-    private func advanced(_ endpoint: Endpoint) -> some View {
-        VStack(alignment: .leading, spacing: 0) {
+    private func advancedAppendix(_ endpoint: Endpoint) -> some View {
+        let _ = extrasRevision
+        let badges = advancedActiveBadges(endpoint)
+        return VStack(alignment: .leading, spacing: 0) {
             Button {
                 Haptics.light()
                 withAnimation(Ink.Motion.settle) { showAdvanced.toggle() }
             } label: {
                 HStack(spacing: Ink.Space.m) {
-                    Text(L.t("settings.advanced"))
-                        .font(.system(size: Ink.Size.body))
-                        .foregroundStyle(Ink.ink)
+                    VStack(alignment: .leading, spacing: Ink.Space.xs / 2) {
+                        HStack(spacing: Ink.Space.s) {
+                            Text(L.t("settings.advanced"))
+                                .font(.system(size: Ink.Size.sub, weight: .semibold))
+                                .foregroundStyle(Ink.ink)
+                            if let firstBadge = badges.first {
+                                Text(firstBadge)
+                                    .font(.system(size: Ink.Size.micro, weight: .semibold))
+                                    .foregroundStyle(Ink.accent)
+                                    .padding(.horizontal, Ink.Space.s)
+                                    .padding(.vertical, 2)
+                                    .background(Ink.accentWash, in: Capsule())
+                            }
+                        }
+                        Text(L.t("services.advancedSubtitle"))
+                            .font(.system(size: Ink.Size.micro))
+                            .foregroundStyle(Ink.inkFaint)
+                            .lineLimit(1)
+                    }
                     Spacer(minLength: Ink.Space.s)
                     Image(systemName: showAdvanced ? "chevron.up" : "chevron.down")
                         .font(.system(size: Ink.Size.small, weight: .semibold))
                         .foregroundStyle(Ink.inkFaint)
                 }
                 .padding(.horizontal, Ink.Space.l)
-                .frame(minHeight: Kit.rowHeight)
+                .padding(.vertical, Ink.Space.m)
                 .contentShape(Rectangle())
             }
             .buttonStyle(TapStyle())
@@ -293,14 +683,10 @@ struct ServicePage: View {
             if showAdvanced {
                 Kit.rule(inset: Ink.Space.l)
                 VStack(alignment: .leading, spacing: Ink.Space.m) {
-                    HStack {
-                        Text(L.t("settings.apiType"))
-                            .font(.system(size: Ink.Size.sub))
-                            .foregroundStyle(Ink.ink)
-                        Spacer()
-                        Text(endpoint.kind.displayTitle)
-                            .font(.system(size: Ink.Size.sub))
-                            .foregroundStyle(endpoint.isActiveProtocol ? Ink.inkSoft : Ink.stop)
+                    protocolPickerRow(endpoint)
+                    if endpoint.kind == .anthropic {
+                        Kit.rule(inset: 0)
+                        promptCacheRow(endpoint)
                     }
                     if endpoint.kind.supportsThinkingStyleSelection {
                         Kit.rule(inset: 0)
@@ -310,24 +696,15 @@ struct ServicePage: View {
                             .foregroundStyle(Ink.inkSoft)
                             .fixedSize(horizontal: false, vertical: true)
                     }
+                    Kit.rule(inset: 0)
+                    ServiceHeaderEditor(endpointID: endpoint.id)
+                        .id(endpoint.id)
+                    Kit.rule(inset: 0)
+                    ServiceExtraBodyEditor(endpointID: endpoint.id)
+                        .id("extra-\(endpoint.id)")
                     if endpoint.overrides?.isEmpty == false {
                         Kit.rule(inset: 0)
-                        Button {
-                            Haptics.tick(0.5)
-                            team.resetAllTraitsToCatalog(for: endpoint.id)
-                            note = "已将此服务下所有模型的能力恢复为跟随目录。"
-                        } label: {
-                            HStack(spacing: Ink.Space.s) {
-                                Image(systemName: "arrow.uturn.backward")
-                                    .font(.system(size: Ink.Size.sub, weight: .medium))
-                                Text("恢复跟随目录")
-                                    .font(.system(size: Ink.Size.sub, weight: .medium))
-                                Spacer()
-                            }
-                            .foregroundStyle(Ink.accent)
-                            .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
+                        resetOverridesButton(endpoint)
                     }
                 }
                 .padding(Ink.Space.l)
@@ -335,6 +712,93 @@ struct ServicePage: View {
             }
         }
         .paperCard()
+    }
+
+    private func advancedActiveBadges(_ endpoint: Endpoint) -> [String] {
+        var tags: [String] = []
+        if endpoint.kind == .anthropic {
+            let tier = cacheOverride ?? ServiceExtras.cacheTier(endpoint.id, fallback: endpoint.usesPromptCache ? .fiveMinutes : .off)
+            if tier != .off {
+                let name = tier == .oneHour ? L.t("services.cacheOneHour") : L.t("services.cacheFiveMinutes")
+                tags.append("\(L.t("services.cacheTier")) \(name)")
+            }
+        }
+        let headerCount = ServiceExtras.customHeaders(endpoint.id).count
+        if headerCount > 0 { tags.append("\(headerCount) 请求头") }
+        if !ServiceExtras.extraBodyJSON(endpoint.id).isEmpty { tags.append("Extra Body") }
+        return tags
+    }
+
+    private func protocolPickerRow(_ endpoint: Endpoint) -> some View {
+        VStack(alignment: .leading, spacing: Ink.Space.s) {
+            HStack {
+                Text(L.t("settings.apiType"))
+                    .font(.system(size: Ink.Size.sub))
+                    .foregroundStyle(Ink.ink)
+                Spacer()
+                Text(endpoint.kind.displayTitle)
+                    .font(.system(size: Ink.Size.small))
+                    .foregroundStyle(endpoint.isActiveProtocol ? Ink.inkSoft : Ink.stop)
+            }
+            if Endpoint.Kind.selectableKinds.contains(endpoint.kind) {
+                SlidingCapsuleControl(
+                    selection: Binding(
+                        get: { endpoint.kind },
+                        set: { next in switchProtocol(endpoint, to: next) }
+                    ),
+                    options: Endpoint.Kind.selectableKinds,
+                    compact: true
+                ) { kind in
+                    kind.shortProtocolTitle
+                }
+            }
+        }
+    }
+
+    private func switchProtocol(_ endpoint: Endpoint, to nextKind: Endpoint.Kind) {
+        guard nextKind != endpoint.kind else { return }
+        Haptics.tick(0.5)
+        let previousAddress = address
+        if service?.id == "magpie" {
+            var adjusted = address.trimmingCharacters(in: .whitespacesAndNewlines)
+            while adjusted.hasSuffix("/") { adjusted.removeLast() }
+            if nextKind == .anthropic {
+                if adjusted.hasSuffix("/v1") {
+                    adjusted = String(adjusted.dropLast(3))
+                }
+            } else if !adjusted.isEmpty && !adjusted.hasSuffix("/v1") {
+                adjusted += "/v1"
+            }
+            if !adjusted.isEmpty {
+                address = adjusted
+            }
+        }
+        Task {
+            if await save(endpoint, kind: nextKind) != nil {
+                ToastCenter.shared.show(L.format("services.protocolSwitched", nextKind.shortProtocolTitle), symbol: "arrow.triangle.branch", tint: Ink.ok)
+            } else {
+                address = previousAddress
+            }
+        }
+    }
+
+    private func resetOverridesButton(_ endpoint: Endpoint) -> some View {
+        Button {
+            Haptics.tick(0.5)
+            team.resetAllTraitsToCatalog(for: endpoint.id)
+            note = "已将此服务下所有模型的能力恢复为跟随目录。"
+        } label: {
+            HStack(spacing: Ink.Space.s) {
+                Image(systemName: "arrow.uturn.backward")
+                    .font(.system(size: Ink.Size.sub, weight: .medium))
+                Text("恢复跟随目录")
+                    .font(.system(size: Ink.Size.sub, weight: .medium))
+                Spacer()
+            }
+            .foregroundStyle(Ink.accent)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
     }
 
     private func promptCacheRow(_ endpoint: Endpoint) -> some View {
@@ -357,45 +821,6 @@ struct ServicePage: View {
             stops: stops
         )
         .id(endpoint.id)
-    }
-
-    private func preferences(_ endpoint: Endpoint) -> some View {
-        let paused = pausedOverride ?? ServiceExtras.isPaused(endpoint.id)
-        return VStack(alignment: .leading, spacing: Ink.Space.m) {
-            Toggle(isOn: Binding(
-                get: { pausedOverride ?? paused },
-                set: {
-                    ServiceExtras.setPaused($0, for: endpoint.id)
-                    pausedOverride = $0
-                }
-            )) {
-                Text(L.t("services.pauseService")).font(Ink.label).foregroundStyle(Ink.ink)
-            }
-            .tint(Ink.accent)
-            Text(L.t("services.pauseNote")).font(Ink.footnote).foregroundStyle(Ink.inkSoft)
-            if endpoint.kind == .anthropic {
-                Kit.rule(inset: 0)
-                promptCacheRow(endpoint)
-            }
-            Kit.rule(inset: 0)
-            ServiceHeaderEditor(endpointID: endpoint.id)
-                .id(endpoint.id)
-            Kit.rule(inset: 0)
-            ServiceExtraBodyEditor(endpointID: endpoint.id)
-                .id("extra-\(endpoint.id)")
-        }
-        .padding(Ink.Space.l)
-        .paperCard()
-    }
-
-    private func hero(_ endpoint: Endpoint) -> some View {
-        VStack(alignment: .leading, spacing: Ink.Space.m) {
-            ServiceArchiveHeader(endpoint: endpoint)
-            ServiceBalanceLine(team: team, endpoint: endpoint, showsDashboard: true)
-        }
-        .padding(Ink.Space.l)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .paperCard()
     }
 
     private func thinkingStyleRow(_ endpoint: Endpoint) -> some View {
@@ -456,31 +881,15 @@ struct ServicePage: View {
         return L.format("servicePage.thinkingOfferedSummary", offered)
     }
 
-    private func labeled<Content: View>(_ title: String, @ViewBuilder _ content: () -> Content) -> some View {
-        HStack(spacing: Ink.Space.m) {
-            Text(title)
-                .font(.system(size: Ink.Size.sub))
-                .foregroundStyle(Ink.inkSoft)
-                .frame(width: 40 * UIScale.factor, alignment: .leading)
-            content()
-        }
-    }
-
-    private func finalURL(_ endpoint: Endpoint) -> String {
-        var base = address.trimmingCharacters(in: .whitespacesAndNewlines)
-        while base.hasSuffix("/") { base.removeLast() }
-        return base + endpoint.kind.defaultRoutePath
-    }
-
     private var maskedKey: String {
         guard let keySuffix else { return L.t("servicePage.pasteNewKey") }
         return L.format("servicePage.savedKeyPlaceholder", keySuffix)
     }
 
     @discardableResult
-    private func save(_ endpoint: Endpoint, quiet: Bool = false) async -> String? {
+    private func save(_ endpoint: Endpoint, quiet: Bool = false, kind: Endpoint.Kind? = nil) async -> String? {
         let previous = inFlightSave
-        let targetFields = EndpointDraftFields(name: name, address: address, style: style)
+        let targetFields = EndpointDraftFields(name: name, address: address, style: style, kind: kind)
         pendingSavedFields = targetFields
         let task = Task<String?, Never> {
             let prevID = await previous?.value
@@ -493,7 +902,8 @@ struct ServicePage: View {
                 name: targetFields.name,
                 baseURL: targetFields.address,
                 style: targetFields.style,
-                key: trimmedKey.isEmpty ? nil : trimmedKey
+                key: trimmedKey.isEmpty ? nil : trimmedKey,
+                kind: targetFields.kind
             )
             return handleEditOutcome(outcome, trimmedKey: trimmedKey, quiet: quiet)
         }
@@ -511,8 +921,10 @@ struct ServicePage: View {
             currentID = nextID
             address = normalizedURL
             if keyUpdated {
-                keySuffix = trimmedKey.count > 8 ? String(trimmedKey.suffix(4)) : nil
+                keySuffix = trimmedKey.count > 8 ? String(trimmedKey.suffix(4)) : trimmedKey
                 newKey = ""
+                revealedStoredKey = nil
+                showingKeyPlain = false
             }
             if note == L.t("servicePage.invalidAddress")
                 || note == L.t("servicePage.keyRequiredForNewHost")
@@ -560,7 +972,7 @@ struct ServicePage: View {
         }
     }
 
-    // MARK: Doing
+    // MARK: Actions
 
     private func refresh(_ endpoint: Endpoint) {
         guard !working else { return }
@@ -578,6 +990,7 @@ struct ServicePage: View {
                 note = waiting > 0
                     ? L.format("servicePage.modelsFetchedMore", count, waiting)
                     : L.format("servicePage.modelsFetchedSummary", count)
+                ToastCenter.shared.show(L.format("servicePage.catalogRefreshedNotice", count), symbol: "checkmark.circle.fill", tint: Ink.ok)
             } catch {
                 note = Explain.model(error, service: current.name).displayTitle
             }
@@ -593,12 +1006,24 @@ struct ServicePage: View {
             let current = team.settings.endpoints.first { $0.id == activeID } ?? endpoint
             guard let model = (team.resolveActive(team.settings.defaultModel).flatMap { $0.endpoint.id == current.id ? $0.model : nil }) ?? current.models.first else {
                 note = L.t("servicePage.noActiveModelsForProbe")
+                probeOK = false
                 return
             }
             note = L.format("servicePage.probingModel", model)
+            let started = ContinuousClock.now
             let result = await team.probe(current, model: model)
+            let elapsed = started.duration(to: ContinuousClock.now)
+            let seconds = max(0, Double(elapsed.components.seconds) + Double(elapsed.components.attoseconds) / 1e18)
             note = result.note
-            if result.ok { Haptics.thud() } else { Haptics.lock() }
+            probeOK = result.ok
+            if result.ok {
+                let ms = max(1, Int((seconds * 1000).rounded()))
+                probeLatencyLabel = "\(ms)ms"
+                Haptics.thud()
+            } else {
+                probeLatencyLabel = nil
+                Haptics.lock()
+            }
         }
     }
 }
@@ -608,6 +1033,7 @@ private struct ServiceActiveModelsSection: View {
     let defaultModelRef: String?
     let onEdit: (String) -> Void
     let onManage: () -> Void
+    let onSetDefault: (String) -> Void
     let onRemove: (String) -> Void
 
     @State private var searchText = ""
@@ -635,6 +1061,7 @@ private struct ServiceActiveModelsSection: View {
 
     var body: some View {
         let activeSet = Set(endpoint.models)
+        let totalCatalog = max(endpoint.allModels.count, endpoint.models.count)
         let restCount = (endpoint.listed ?? []).filter { !activeSet.contains($0) }.count
         let manageLine = restCount > 0
             ? L.format("settings.manageModelsMoreLine", restCount)
@@ -642,7 +1069,23 @@ private struct ServiceActiveModelsSection: View {
         let service = Service.of(endpoint)
         let listedSet = endpoint.listed.map(Set.init)
         return VStack(alignment: .leading, spacing: Ink.Space.s) {
-            SectionTitle(L.t("settings.activeModels"))
+            HStack(alignment: .firstTextBaseline) {
+                SectionTitle("\(L.t("settings.activeModels")) · \(endpoint.models.count)")
+                Spacer(minLength: 0)
+                Button {
+                    Haptics.light()
+                    onManage()
+                } label: {
+                    HStack(spacing: 2) {
+                        Text(L.format("services.manageAllModels", totalCatalog))
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: Ink.Size.micro, weight: .semibold))
+                    }
+                    .font(.system(size: Ink.Size.small, weight: .semibold))
+                    .foregroundStyle(Ink.accent)
+                }
+                .buttonStyle(.plain)
+            }
             if endpoint.models.count > 4 {
                 HStack(spacing: Ink.Space.s) {
                     Image(systemName: "magnifyingglass")
@@ -686,7 +1129,7 @@ private struct ServiceActiveModelsSection: View {
             Text(L.t("servicePage.activeModelsNote"))
                 .font(.system(size: Ink.Size.small))
                 .foregroundStyle(Ink.inkSoft)
-                .padding(.horizontal, Ink.Space.l)
+                .padding(.horizontal, Ink.Space.xs)
                 .fixedSize(horizontal: false, vertical: true)
         }
     }
@@ -707,17 +1150,20 @@ private struct ServiceActiveModelsSection: View {
                 onEdit(model)
             } label: {
                 HStack(alignment: .center, spacing: Ink.Space.m) {
-                    ModelIcon(model: model, service: service, size: Kit.badge, name: endpoint.name)
-                    VStack(alignment: .leading, spacing: Ink.Space.xs) {
+                    ModelIcon(model: model, service: service, size: 32 * UIScale.factor, name: endpoint.name)
+                    VStack(alignment: .leading, spacing: Ink.Space.xs / 2) {
                         HStack(spacing: Ink.Space.s) {
                             Text(title).font(titleFont).foregroundStyle(Ink.ink).lineLimit(1)
                             if isDefault {
                                 Text(L.t("settings.defaultModelBadge"))
-                                    .font(.system(size: Ink.Size.micro, weight: .semibold))
+                                    .font(.system(size: Ink.Size.micro, weight: .bold))
                                     .foregroundStyle(Ink.accent)
-                                    .padding(.horizontal, Ink.Space.s)
-                                    .padding(.vertical, Ink.Space.xs / 4)
-                                    .background(Ink.accentWash, in: .capsule)
+                                    .overlay(alignment: .bottom) {
+                                        Rectangle()
+                                            .fill(Ink.accent)
+                                            .frame(height: 1.5)
+                                            .offset(y: 1)
+                                    }
                             }
                         }
                         if custom != nil {
@@ -726,7 +1172,7 @@ private struct ServiceActiveModelsSection: View {
                                 .foregroundStyle(Ink.inkFaint)
                                 .lineLimit(1)
                         }
-                        TraitChips(traits: traits, corrected: endpoint.corrected(model), positiveOnly: true)
+                        TraitChips(traits: traits, corrected: endpoint.corrected(model), positiveOnly: true, minimal: true)
                         if gone {
                             Text(L.t("settings.modelUnavailable")).font(Ink.footnote).foregroundStyle(Ink.warn)
                         }
@@ -756,7 +1202,13 @@ private struct ServiceActiveModelsSection: View {
             Kit.chevron
                 .padding(.trailing, Ink.Space.l)
         }
+        .background(isDefault ? Ink.accentWash.opacity(0.55) : Color.clear)
         .contextMenu {
+            if !isDefault {
+                Button(L.t("services.setAsDefault"), systemImage: "checkmark.circle") {
+                    onSetDefault(model)
+                }
+            }
             Button(starred ? L.t("services.unstarModel") : L.t("services.starModel"), systemImage: starred ? "star.slash" : "star") {
                 _ = StarredModelsStore.toggle(ref)
                 starRevision &+= 1
@@ -765,234 +1217,6 @@ private struct ServiceActiveModelsSection: View {
                 onRemove(model)
             }
         }
-    }
-}
-
-/// Unified drawer for enabling/disabling models from a service's catalog and typing custom model IDs.
-private struct ManageModelsSheet: View {
-    @ObservedObject var team: TeamModel
-    let id: String
-    @Environment(\.dismiss) private var dismiss
-    @State private var search = ""
-    @State private var refreshing = false
-    @State private var note: String?
-
-    private var endpoint: Endpoint? { team.settings.endpoints.first { $0.id == id } }
-    private var service: Service? { endpoint.flatMap(Service.of) }
-
-    var body: some View {
-        NavigationStack {
-            ScrollView {
-                if let endpoint {
-                    VStack(alignment: .leading, spacing: Ink.Space.xl) {
-                        ManualModelEntryCard(hint: service?.modelHint ?? L.t("servicePage.manualModelHint")) { model in
-                            addTyped(endpoint, model: model)
-                        }
-                        if let note {
-                            Text(note)
-                                .font(Ink.footnote)
-                                .foregroundStyle(Ink.inkSoft)
-                                .padding(.horizontal, Ink.Space.l)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                        catalogCard(endpoint)
-                    }
-                    .padding(.horizontal, Ink.Space.page)
-                    .padding(.vertical, Ink.Space.l)
-                }
-            }
-            .scrollDismissesKeyboard(.interactively)
-            .scrollEdgeEffectStyle(.soft, for: .vertical)
-            .background(Ink.paper.ignoresSafeArea())
-            .navigationTitle(L.t("settings.manageModels"))
-            .navigationBarTitleDisplayMode(.inline)
-            .searchable(text: $search, placement: .navigationBarDrawer(displayMode: .always), prompt: L.t("servicePage.searchPrompt"))
-            .toolbar {
-                ToolbarItemGroup(placement: .topBarTrailing) {
-                    if let endpoint {
-                        Button {
-                            Haptics.light()
-                            refresh(endpoint)
-                        } label: {
-                            DelayedProgressView(active: refreshing, controlSize: .regular) {
-                                Image(systemName: "arrow.clockwise")
-                            }
-                        }
-                        .disabled(refreshing)
-                        .accessibilityLabel(L.t("settings.refreshImageModels"))
-                    }
-                    Button(L.t("actions.done")) {
-                        Haptics.light()
-                        dismiss()
-                    }
-                }
-            }
-        }
-    }
-
-    private func catalogCard(_ endpoint: Endpoint) -> some View {
-        let all = endpoint.allModels
-        let words = search.trimmingCharacters(in: .whitespaces).lowercased()
-        let found = words.isEmpty ? all : all.filter { model in
-            model.lowercased().contains(words)
-                || (endpoint.customName(for: model)?.lowercased().contains(words) ?? false)
-                || endpoint.displayName(for: model).lowercased().contains(words)
-        }
-        let shown = Array(found.prefix(100))
-        let firstModel = shown.first
-        let activeSet = Set(endpoint.models)
-        return VStack(alignment: .leading, spacing: Ink.Space.s) {
-            SectionTitle(all.isEmpty ? L.t("settings.imageModelAvailable") : L.format("servicePage.catalogSummary", all.count, endpoint.models.count))
-            LazyVStack(spacing: 0) {
-                if all.isEmpty {
-                    VStack(alignment: .leading, spacing: Ink.Space.s) {
-                        Text(L.t("servicePage.catalogEmpty"))
-                            .font(Ink.secondary)
-                            .foregroundStyle(Ink.inkSoft)
-                        Button("刷新模型列表") { refresh(endpoint) }
-                            .font(.system(size: Ink.Size.sub, weight: .semibold))
-                            .foregroundStyle(Ink.accent)
-                            .disabled(refreshing)
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(Ink.Space.l)
-                } else if found.isEmpty {
-                    Text(L.format("servicePage.catalogNoMatch", search))
-                        .font(Ink.footnote)
-                        .foregroundStyle(Ink.inkFaint)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(Ink.Space.l)
-                } else {
-                    ForEach(shown, id: \.self) { model in
-                        VStack(spacing: 0) {
-                            if model != firstModel { Kit.rule(inset: Ink.Space.l) }
-                            catalogRow(endpoint, model, enabled: activeSet.contains(model))
-                        }
-                    }
-                    if found.count > shown.count {
-                        Kit.rule(inset: Ink.Space.l)
-                        Text(L.format("servicePage.catalogMore", found.count - shown.count))
-                            .font(Ink.footnote)
-                            .foregroundStyle(Ink.inkFaint)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(Ink.Space.l)
-                    }
-                }
-            }
-            .paperCard()
-        }
-    }
-
-    private func catalogRow(_ endpoint: Endpoint, _ model: String, enabled: Bool) -> some View {
-        let custom = endpoint.customName(for: model)
-        let titleFont: Font = Ink.mono(Ink.Size.sub, weight: enabled ? .medium : .regular)
-        return Button {
-            Haptics.tick(0.5)
-            withAnimation(.smooth) {
-                if enabled {
-                    team.setModels(endpoint.id, endpoint.models.filter { $0 != model })
-                } else {
-                    team.setModels(endpoint.id, endpoint.models + [model])
-                }
-            }
-        } label: {
-            HStack(spacing: Ink.Space.m) {
-                Image(systemName: enabled ? "checkmark.circle.fill" : "circle")
-                    .font(.system(size: Ink.Size.title))
-                    .foregroundStyle(enabled ? Ink.accent : Ink.inkFaint)
-                VStack(alignment: .leading, spacing: Ink.Space.xs / 2) {
-                    Text(custom ?? model)
-                        .font(titleFont)
-                        .foregroundStyle(Ink.ink)
-                        .lineLimit(1)
-                    if custom != nil {
-                        Text(model)
-                            .font(Ink.mono(Ink.Size.micro))
-                            .foregroundStyle(Ink.inkFaint)
-                            .lineLimit(1)
-                    }
-                    Text(endpoint.traits(model).summary)
-                        .font(.system(size: Ink.Size.small))
-                        .foregroundStyle(Ink.inkSoft)
-                        .lineLimit(1)
-                }
-                Spacer(minLength: 0)
-            }
-            .padding(.horizontal, Ink.Space.l)
-            .padding(.vertical, Ink.Space.m)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(TapStyle())
-        .accessibilityAddTraits(enabled ? .isSelected : [])
-    }
-
-    private func addTyped(_ endpoint: Endpoint, model: String) {
-        guard !endpoint.models.contains(model) else {
-            let message = L.format("servicePage.modelAlreadyActive", model)
-            note = message
-            ToastCenter.shared.show(message, symbol: "checkmark.circle", tint: Ink.inkSoft)
-            return
-        }
-        Haptics.tick(0.6)
-        withAnimation(.smooth) { team.setModels(endpoint.id, endpoint.models + [model]) }
-        let message = L.format("servicePage.modelAddedNotice", model)
-        note = message
-        ToastCenter.shared.show(message, symbol: "checkmark.circle.fill", tint: Ink.ok)
-    }
-
-    private func refresh(_ endpoint: Endpoint) {
-        refreshing = true
-        note = L.t("loading.fetchingModels")
-        Task {
-            do {
-                let count = try await team.refreshModels(endpoint.id)
-                let message = L.format("servicePage.catalogRefreshedNotice", count)
-                note = message
-                ToastCenter.shared.show(message, symbol: "checkmark.circle.fill", tint: Ink.ok)
-            } catch {
-                note = Explain.model(error, service: endpoint.name).displayTitle
-            }
-            refreshing = false
-        }
-    }
-}
-
-/// Isolated manual model-ID text input so typing does not re-evaluate the 100-item catalog list.
-private struct ManualModelEntryCard: View {
-    let hint: String
-    let onAdd: (String) -> Void
-    @State private var typed = ""
-
-    private var clean: String {
-        typed.trimmingCharacters(in: .whitespacesAndNewlines)
-    }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: Ink.Space.s) {
-            SectionTitle(L.t("settings.imageModelManual"))
-            HStack(spacing: Ink.Space.s) {
-                TextField(hint, text: $typed)
-                    .font(Ink.mono(Ink.Size.sub))
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-                    .submitLabel(.done)
-                    .onSubmit { submit() }
-                Button(L.t("actions.add")) { submit() }
-                    .font(.system(size: Ink.Size.sub, weight: .semibold))
-                    .foregroundStyle(clean.isEmpty ? Ink.inkFaint : Ink.accent)
-                    .disabled(clean.isEmpty)
-            }
-            .padding(.horizontal, Ink.Space.l)
-            .frame(minHeight: Kit.rowHeight)
-            .paperCard()
-        }
-    }
-
-    private func submit() {
-        let model = clean
-        guard !model.isEmpty else { return }
-        typed = ""
-        onAdd(model)
     }
 }
 
@@ -1005,13 +1229,61 @@ extension Endpoint {
     }
 }
 
-/// 看图 · 思考 · 1M as small tags.
+/// 看图 · 思考 · 1M as small tags (or borderless minimal inline traits).
 struct TraitChips: View {
     let traits: ModelTraits
     var corrected = false
     var positiveOnly = false
+    var minimal = false
+
+    private var windowLabel: String {
+        Tokens.short(traits.window)
+            .replacingOccurrences(of: ".05M", with: "M")
+            .replacingOccurrences(of: ".00M", with: "M")
+    }
 
     var body: some View {
+        if minimal {
+            minimalRow
+        } else {
+            pillRow
+        }
+    }
+
+    private var minimalRow: some View {
+        HStack(spacing: Ink.Space.s) {
+            if traits.sees {
+                minimalItem(L.t("settings.modelVision"), "eye")
+            }
+            if traits.thinks {
+                minimalItem(L.t("settings.modelReasoning"), "sparkles")
+            }
+            if traits.tools {
+                minimalItem(L.t("services.supportsTools"), "wrench")
+            }
+            Spacer(minLength: Ink.Space.xs)
+            Text(windowLabel)
+                .font(Ink.mono(Ink.Size.micro))
+                .foregroundStyle(Ink.inkSoft)
+            if corrected {
+                Text(L.t("servicePage.modifiedTag"))
+                    .font(.system(size: Ink.Size.micro, weight: .medium))
+                    .foregroundStyle(Ink.inkFaint)
+            }
+        }
+    }
+
+    private func minimalItem(_ text: String, _ icon: String) -> some View {
+        HStack(spacing: 3) {
+            Image(systemName: icon)
+                .font(.system(size: Ink.Size.micro, weight: .medium))
+            Text(text)
+                .font(.system(size: Ink.Size.micro))
+        }
+        .foregroundStyle(Ink.inkFaint)
+    }
+
+    private var pillRow: some View {
         HStack(spacing: Ink.Space.xs) {
             if traits.sees || !positiveOnly {
                 tag(traits.sees ? L.t("settings.modelVision") : L.t("servicePage.noVisionTag"), traits.sees ? "eye" : "eye.slash", on: traits.sees)
@@ -1019,7 +1291,7 @@ struct TraitChips: View {
             if traits.thinks { tag(L.t("settings.modelReasoning"), "brain", on: true) }
             if positiveOnly && traits.tools { tag(L.t("services.supportsTools"), "wrench", on: true) }
             if !positiveOnly && !traits.tools { tag(L.t("servicePage.noToolsTag"), "wrench.and.screwdriver", on: false) }
-            tag(Tokens.short(traits.window).replacingOccurrences(of: ".05M", with: "M").replacingOccurrences(of: ".00M", with: "M"), "text.alignleft", on: true)
+            tag(windowLabel, "text.alignleft", on: true)
             if corrected { Text(L.t("servicePage.modifiedTag")).font(.system(size: Ink.Size.micro, weight: .medium)).foregroundStyle(Ink.inkFaint) }
         }
     }

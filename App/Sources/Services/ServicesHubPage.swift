@@ -2,39 +2,90 @@ import Craft
 import Foundation
 import SwiftUI
 
+enum ServicePigment {
+    private static let cycle: [Color] = [
+        Ink.Tile.dai,
+        Ink.Tile.xiang,
+        Ink.Tile.zhu,
+        Ink.Tile.teng,
+        Ink.Tile.yan,
+        Ink.Tile.mo,
+    ]
+
+    static func spineColor(for endpoint: Endpoint) -> Color {
+        if let serviceID = Service.of(endpoint)?.id {
+            switch serviceID {
+            case "magpie": return Ink.Tile.dai
+            case "claude": return Ink.Tile.xiang
+            case "deepseek": return Ink.Tile.teng
+            case "kimi", "kimi-code": return Ink.Tile.mo
+            case "glm", "zhipu-coding": return Ink.Tile.dai
+            case "minimax", "minimax-coding": return Ink.Tile.yan
+            case "siliconflow", "opencode-go": return Ink.Tile.zhu
+            case "openai": return Ink.Tile.mo
+            case "gemini": return Ink.Tile.dai
+            default: break
+            }
+        }
+        let hash = endpoint.id.unicodeScalars.reduce(0) { $0 &+ Int($1.value) }
+        return cycle[abs(hash) % cycle.count]
+    }
+}
+
 struct ServicesHubPage: View {
     @ObservedObject var team: TeamModel
     let openAdd: () -> Void
 
+    @State private var pauseRevision = 0
+    @State private var oauthRevision = 0
+
+    private var activeEndpoints: [Endpoint] {
+        let _ = pauseRevision
+        return team.settings.endpoints.filter { !ServiceExtras.isPaused($0.id) }
+    }
+
+    private var pausedEndpoints: [Endpoint] {
+        let _ = pauseRevision
+        return team.settings.endpoints.filter { ServiceExtras.isPaused($0.id) }
+    }
+
     var body: some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: Ink.Space.m) {
+                masthead
                 if team.phase == .demo {
                     Text(L.t("settings.demoData"))
-                        .font(Ink.footnote).foregroundStyle(Ink.inkSoft)
+                        .font(Ink.footnote)
+                        .foregroundStyle(Ink.inkSoft)
+                        .padding(.horizontal, Ink.Space.xs)
                 }
                 if team.settings.endpoints.isEmpty {
-                    Button(action: openAdd) {
-                        RowLabel("plus", tint: Ink.Tile.dai, title: L.t("settings.addService"))
+                    emptyCard
+                } else {
+                    deskPenCard
+                    ForEach(activeEndpoints) { endpoint in
+                        activeCard(endpoint)
                     }
-                    .buttonStyle(PressStyle())
-                    .paperCard()
-                }
-                ForEach(team.settings.endpoints) { endpoint in
-                    NavigationLink {
-                        ServicePage(team: team, id: endpoint.id)
-                    } label: {
-                        card(endpoint)
+                    if !pausedEndpoints.isEmpty {
+                        SectionTitle(L.t("services.paused"))
+                            .padding(.top, Ink.Space.s)
+                        ForEach(pausedEndpoints) { endpoint in
+                            pausedCard(endpoint)
+                        }
                     }
-                    .buttonStyle(PressStyle())
                 }
+                Text(L.t("settings.keyStorageNote"))
+                    .font(Ink.footnote)
+                    .foregroundStyle(Ink.inkFaint)
+                    .padding(.horizontal, Ink.Space.xs)
+                    .padding(.top, Ink.Space.xs)
             }
             .padding(.horizontal, Ink.Space.page)
             .padding(.vertical, Ink.Space.l)
         }
         .scrollEdgeEffectStyle(.soft, for: .vertical)
         .background(Ink.paper.ignoresSafeArea())
-        .navigationTitle(L.t("settings.modelService"))
+        .navigationTitle("")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
@@ -47,47 +98,284 @@ struct ServicesHubPage: View {
                 .accessibilityLabel(L.t("settings.addService"))
             }
         }
+        .onReceive(NotificationCenter.default.publisher(for: ProviderOAuthStore.didChangeNotification)) { _ in
+            oauthRevision &+= 1
+        }
+        .onReceive(NotificationCenter.default.publisher(for: ServiceExtras.didChangeNotification)) { _ in
+            pauseRevision &+= 1
+        }
     }
 
-    private func card(_ endpoint: Endpoint) -> some View {
-        VStack(alignment: .leading, spacing: Ink.Space.m) {
-            HStack {
-                ServiceArchiveHeader(endpoint: endpoint)
+    private var masthead: some View {
+        let total = team.settings.endpoints.count
+        let activeCount = activeEndpoints.count
+        return VStack(spacing: Ink.Space.xs) {
+            HStack(alignment: .lastTextBaseline, spacing: Ink.Space.s) {
+                Text(L.t("settings.modelService"))
+                    .font(Ink.mark(Ink.Size.title, bold: true))
+                    .foregroundStyle(Ink.ink)
+                if let hint = L.hint("settings.modelService") {
+                    Text(hint)
+                        .font(.system(size: Ink.Size.small))
+                        .foregroundStyle(Ink.inkFaint)
+                }
                 Spacer(minLength: Ink.Space.s)
-                Kit.chevron
+                Text(L.format("services.activeCountSummary", activeCount, total))
+                    .font(Ink.mono(Ink.Size.small, weight: .medium))
+                    .foregroundStyle(Ink.inkSoft)
             }
-            ServiceBalanceLine(team: team, endpoint: endpoint)
-            modelStamps(endpoint)
+            .padding(.horizontal, Ink.Space.xs)
+            .padding(.bottom, Ink.Space.xs)
+
+            VStack(spacing: 2) {
+                Rectangle().fill(Ink.rule).frame(height: 1)
+                Rectangle().fill(Ink.rule.opacity(0.6)).frame(height: 0.5)
+            }
         }
-        .padding(Ink.Space.l)
-        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.bottom, Ink.Space.xs)
+    }
+
+    private var emptyCard: some View {
+        Button(action: openAdd) {
+            RowLabel("plus", tint: Ink.Tile.dai, title: L.t("settings.addService"))
+        }
+        .buttonStyle(PressStyle())
         .paperCard()
-        .contentShape(Rectangle())
     }
 
     @ViewBuilder
-    private func modelStamps(_ endpoint: Endpoint) -> some View {
-        if endpoint.models.isEmpty {
-            Text(L.t("services.noActiveModels"))
-                .font(Ink.footnote).foregroundStyle(Ink.inkSoft)
-        } else {
-            let models = Array(endpoint.models.prefix(4))
-            let overflow = endpoint.models.count - models.count
-            ViewThatFits(in: .horizontal) {
-                HStack(spacing: Ink.Space.xs) {
-                    ForEach(models, id: \.self) { model in
-                        ServiceStamp(title: endpoint.distinguishableDisplayName(for: model))
+    private var deskPenCard: some View {
+        let _ = pauseRevision
+        if let resolved = team.resolveActive(team.settings.defaultModel) {
+            NavigationLink {
+                ServicePage(team: team, id: resolved.endpoint.id)
+            } label: {
+                HStack(spacing: Ink.Space.m) {
+                    Capsule(style: .continuous)
+                        .fill(Ink.accent)
+                        .frame(width: 3.5 * UIScale.factor)
+                        .padding(.vertical, Ink.Space.xs)
+                    VStack(alignment: .leading, spacing: Ink.Space.xs) {
+                        HStack(spacing: Ink.Space.xs) {
+                            Image(systemName: "pencil.line")
+                                .font(.system(size: Ink.Size.micro, weight: .semibold))
+                            Text(L.t("services.currentDefaultModel"))
+                                .font(.system(size: Ink.Size.micro, weight: .semibold))
+                            Spacer(minLength: 0)
+                            Kit.chevron
+                        }
+                        .foregroundStyle(Ink.accent)
+
+                        Text(resolved.endpoint.distinguishableDisplayName(for: resolved.model))
+                            .font(Ink.mono(Ink.Size.body, weight: .semibold))
+                            .foregroundStyle(Ink.ink)
+                            .lineLimit(1)
+
+                        HStack(spacing: Ink.Space.s) {
+                            Circle()
+                                .fill(Ink.ok)
+                                .frame(width: 6 * UIScale.factor, height: 6 * UIScale.factor)
+                            Text(resolved.endpoint.name)
+                                .font(.system(size: Ink.Size.small))
+                                .foregroundStyle(Ink.inkSoft)
+                                .lineLimit(1)
+                            Text(resolved.endpoint.kind.shortProtocolTitle)
+                                .font(.system(size: Ink.Size.micro))
+                                .foregroundStyle(Ink.inkFaint)
+                                .lineLimit(1)
+                        }
                     }
-                    if overflow > 0 { ServiceStamp(title: "+\(overflow)") }
                 }
-                VStack(alignment: .leading, spacing: Ink.Space.xs) {
-                    ForEach(models, id: \.self) { model in
-                        ServiceStamp(title: endpoint.distinguishableDisplayName(for: model))
+                .padding(.vertical, Ink.Space.m)
+                .padding(.leading, Ink.Space.s)
+                .padding(.trailing, Ink.Space.l)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .paperCard()
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(PressStyle())
+        }
+    }
+
+    private func activeCard(_ endpoint: Endpoint) -> some View {
+        let _ = oauthRevision
+        let oauthMeta = ProviderOAuthStore.meta(for: endpoint.id)
+        let previewModels = endpoint.models.prefix(2).map { endpoint.distinguishableDisplayName(for: $0) }.joined(separator: ", ")
+        let hasMore = endpoint.models.count > 2
+
+        return VStack(spacing: 0) {
+            HStack(spacing: Ink.Space.m) {
+                Capsule(style: .continuous)
+                    .fill(ServicePigment.spineColor(for: endpoint))
+                    .frame(width: 3 * UIScale.factor)
+                    .padding(.vertical, Ink.Space.xs)
+
+                VStack(alignment: .leading, spacing: Ink.Space.s) {
+                    NavigationLink {
+                        ServicePage(team: team, id: endpoint.id)
+                    } label: {
+                        HStack(alignment: .center, spacing: Ink.Space.m) {
+                            ServiceIcon(service: Service.of(endpoint), size: 38 * UIScale.factor, name: endpoint.name)
+                                .accessibilityHidden(true)
+                            VStack(alignment: .leading, spacing: Ink.Space.xs / 2) {
+                                Text(endpoint.name)
+                                    .font(Ink.serif(Ink.Size.body, bold: true))
+                                    .foregroundStyle(Ink.ink)
+                                    .lineLimit(1)
+                                HStack(spacing: Ink.Space.xs) {
+                                    Text(endpoint.kind.shortProtocolTitle)
+                                        .font(.system(size: Ink.Size.micro))
+                                        .foregroundStyle(Ink.inkFaint)
+                                    if let oauthMeta {
+                                        Text(oauthMeta.needsReauth ? L.t("services.oauthReauthNeeded") : (oauthMeta.accountLabel ?? L.t("services.oauthSignedInTag")))
+                                            .font(.system(size: Ink.Size.micro, weight: .medium))
+                                            .foregroundStyle(oauthMeta.needsReauth ? Ink.warn : Ink.accent)
+                                            .lineLimit(1)
+                                    }
+                                }
+                            }
+                            Spacer(minLength: Ink.Space.xs)
+                            trailingLedger(endpoint, oauthMeta: oauthMeta)
+                        }
+                        .contentShape(Rectangle())
                     }
-                    if overflow > 0 { ServiceStamp(title: "+\(overflow)") }
+                    .buttonStyle(.plain)
+
+                    DashedHairline()
+
+                    HStack(spacing: Ink.Space.s) {
+                        NavigationLink {
+                            ServicePage(team: team, id: endpoint.id)
+                        } label: {
+                            HStack(spacing: Ink.Space.xs) {
+                                if endpoint.models.isEmpty {
+                                    Text(L.t("services.noActiveModels"))
+                                        .font(.system(size: Ink.Size.micro))
+                                        .foregroundStyle(Ink.warn)
+                                } else {
+                                    Text(L.format("services.activeModelsCount", endpoint.models.count))
+                                        .font(.system(size: Ink.Size.micro, weight: .medium))
+                                        .foregroundStyle(Ink.inkSoft)
+                                    Text(hasMore ? "\(previewModels)…" : previewModels)
+                                        .font(Ink.mono(Ink.Size.micro))
+                                        .foregroundStyle(Ink.inkFaint)
+                                        .lineLimit(1)
+                                }
+                                Spacer(minLength: 0)
+                            }
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+
+                        Toggle("", isOn: pauseBinding(for: endpoint.id, isActive: true))
+                            .labelsHidden()
+                            .tint(Ink.accent)
+                            .scaleEffect(0.84, anchor: .trailing)
+                            .accessibilityLabel(L.t("services.pauseService"))
+                    }
+                }
+            }
+            .padding(.vertical, Ink.Space.m)
+            .padding(.leading, Ink.Space.s)
+            .padding(.trailing, Ink.Space.l)
+        }
+        .paperCard()
+    }
+
+    @ViewBuilder
+    private func trailingLedger(_ endpoint: Endpoint, oauthMeta: ProviderOAuthMeta?) -> some View {
+        if Balance.source(baseURL: endpoint.baseURL) != nil && team.phase != .demo && endpoint.isActiveProtocol {
+            ServiceBalanceLine(team: team, endpoint: endpoint, compactLedger: true)
+        } else if let oauthMeta, oauthMeta.needsReauth {
+            HStack(spacing: Ink.Space.xs / 2) {
+                Circle().fill(Ink.warn).frame(width: 6 * UIScale.factor, height: 6 * UIScale.factor)
+                Text(L.t("services.oauthReauthorize"))
+                    .font(.system(size: Ink.Size.micro, weight: .semibold))
+                    .foregroundStyle(Ink.warn)
+            }
+        } else {
+            VStack(alignment: .trailing, spacing: 1) {
+                HStack(spacing: Ink.Space.xs / 2) {
+                    Circle()
+                        .fill(endpoint.isActiveProtocol ? Ink.ok : Ink.stop)
+                        .frame(width: 6 * UIScale.factor, height: 6 * UIScale.factor)
+                    Text(endpoint.isActiveProtocol ? L.t("services.gatewayOnline") : L.t("services.inactive"))
+                        .font(.system(size: Ink.Size.micro, weight: .medium))
+                        .foregroundStyle(endpoint.isActiveProtocol ? Ink.ok : Ink.stop)
+                }
+                if let port = URL(string: endpoint.baseURL)?.port {
+                    Text(":\(port)")
+                        .font(Ink.mono(Ink.Size.micro))
+                        .foregroundStyle(Ink.inkFaint)
                 }
             }
         }
+    }
+
+    private func pausedCard(_ endpoint: Endpoint) -> some View {
+        HStack(spacing: Ink.Space.m) {
+            NavigationLink {
+                ServicePage(team: team, id: endpoint.id)
+            } label: {
+                HStack(spacing: Ink.Space.m) {
+                    ServiceIcon(service: Service.of(endpoint), size: 32 * UIScale.factor, name: endpoint.name)
+                        .opacity(0.75)
+                        .accessibilityHidden(true)
+                    VStack(alignment: .leading, spacing: Ink.Space.xs / 2) {
+                        Text(endpoint.name)
+                            .font(Ink.serif(Ink.Size.sub, bold: true))
+                            .foregroundStyle(Ink.inkSoft)
+                            .lineLimit(1)
+                        Text(L.format("services.pausedHiddenModels", endpoint.models.count))
+                            .font(.system(size: Ink.Size.micro))
+                            .foregroundStyle(Ink.inkFaint)
+                            .lineLimit(1)
+                    }
+                    Spacer(minLength: 0)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+
+            Toggle("", isOn: pauseBinding(for: endpoint.id, isActive: false))
+                .labelsHidden()
+                .tint(Ink.accent)
+                .scaleEffect(0.84, anchor: .trailing)
+                .accessibilityLabel(L.t("services.pauseService"))
+        }
+        .padding(.horizontal, Ink.Space.l)
+        .padding(.vertical, Ink.Space.m)
+        .background(Ink.surfaceSubtle.opacity(0.58), in: RoundedRectangle(cornerRadius: Ink.Radius.card, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: Ink.Radius.card, style: .continuous)
+                .strokeBorder(Ink.rule, style: StrokeStyle(lineWidth: 1, dash: [4, 4]))
+        )
+    }
+
+    private func pauseBinding(for id: String, isActive: Bool) -> Binding<Bool> {
+        Binding(
+            get: { isActive },
+            set: { nextActive in
+                Haptics.tick(0.45)
+                withAnimation(Ink.Motion.settle) {
+                    ServiceExtras.setPaused(!nextActive, for: id)
+                    pauseRevision &+= 1
+                }
+            }
+        )
+    }
+}
+
+struct DashedHairline: View {
+    var body: some View {
+        GeometryReader { geo in
+            Path { path in
+                path.move(to: CGPoint(x: 0, y: 0.5))
+                path.addLine(to: CGPoint(x: geo.size.width, y: 0.5))
+            }
+            .stroke(Ink.rule.opacity(0.8), style: StrokeStyle(lineWidth: 0.5, dash: [3, 3]))
+        }
+        .frame(height: 1)
     }
 }
 
@@ -152,6 +440,7 @@ struct ServiceBalanceLine: View {
     @ObservedObject var team: TeamModel
     let endpoint: Endpoint
     var showsDashboard = false
+    var compactLedger = false
     private static var session: URLSession { NetworkRuntime.shared.session(for: .default, ephemeral: true) }
     @State private var reading: Balance.Reading?
     @State private var failed = false
@@ -162,26 +451,11 @@ struct ServiceBalanceLine: View {
 
     var body: some View {
         if canLoad || (showsDashboard && dashboard != nil && team.phase != .demo) {
-            HStack(alignment: .center, spacing: Ink.Space.m) {
-                if canLoad {
-                    VStack(alignment: .leading, spacing: Ink.Space.xs) {
-                        if let reading {
-                            Text(L.t(reading.symbol == "%" ? "services.quotaRemaining" : "settings.balance"))
-                                .font(Ink.footnote).foregroundStyle(Ink.inkSoft)
-                            Text(reading.shown).font(Ink.serif(Ink.Size.title, bold: true)).foregroundStyle(Ink.ink)
-                            if showsDashboard, let detail = reading.detail {
-                                Text(detail).font(Ink.footnote).foregroundStyle(Ink.inkSoft)
-                            }
-                        } else {
-                            Text(L.t(failed ? "services.balanceUnavailable" : "services.balanceLoading"))
-                                .font(Ink.footnote).foregroundStyle(Ink.inkSoft)
-                        }
-                    }
-                }
-                if showsDashboard, let dashboard {
-                    Spacer(minLength: 0)
-                    Link(L.t("services.accountDashboard"), destination: dashboard)
-                        .font(Ink.label).foregroundStyle(Ink.accent)
+            Group {
+                if compactLedger {
+                    compactBody
+                } else {
+                    fullBody
                 }
             }
             .task(id: endpoint.recipientIdentity) {
@@ -193,6 +467,57 @@ struct ServiceBalanceLine: View {
                     if !Task.isCancelled { reading = value }
                 } catch {
                     if !Task.isCancelled { failed = true }
+                }
+            }
+        }
+    }
+
+    private var compactBody: some View {
+        VStack(alignment: .trailing, spacing: 1) {
+            if let reading {
+                Text(reading.shown)
+                    .font(Ink.serif(Ink.Size.body, bold: true))
+                    .foregroundStyle(Ink.ink)
+                    .monospacedDigit()
+                    .lineLimit(1)
+                Text(L.t(reading.symbol == "%" ? "services.quotaRemaining" : "settings.balance"))
+                    .font(.system(size: Ink.Size.micro))
+                    .foregroundStyle(Ink.inkFaint)
+            } else if !failed {
+                ProgressView()
+                    .controlSize(.mini)
+            }
+        }
+    }
+
+    private var fullBody: some View {
+        HStack(alignment: .center, spacing: Ink.Space.m) {
+            if canLoad {
+                VStack(alignment: .leading, spacing: Ink.Space.xs / 2) {
+                    if let reading {
+                        Text(reading.shown)
+                            .font(Ink.serif(Ink.Size.title, bold: true))
+                            .foregroundStyle(Ink.ink)
+                            .monospacedDigit()
+                        Text(reading.detail ?? L.t(reading.symbol == "%" ? "services.quotaRemaining" : "settings.balance"))
+                            .font(.system(size: Ink.Size.micro))
+                            .foregroundStyle(Ink.inkFaint)
+                    } else {
+                        Text(L.t(failed ? "services.balanceUnavailable" : "services.balanceLoading"))
+                            .font(.system(size: Ink.Size.micro))
+                            .foregroundStyle(Ink.inkFaint)
+                    }
+                }
+            }
+            if showsDashboard, let dashboard {
+                Spacer(minLength: 0)
+                Link(destination: dashboard) {
+                    HStack(spacing: Ink.Space.xs / 2) {
+                        Text(L.t("services.accountDashboard"))
+                        Image(systemName: "arrow.up.right")
+                    }
+                    .font(.system(size: Ink.Size.micro, weight: .semibold))
+                    .foregroundStyle(Ink.accent)
                 }
             }
         }
