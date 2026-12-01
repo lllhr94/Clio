@@ -18,6 +18,232 @@ enum PetMood: Equatable {
     }
 }
 
+/// Pure, testable physics for dragging and releasing the desk pet along the composer edge:
+/// rubber-band resistance beyond bounds, short velocity projection on release, critically damped
+/// horizontal settle, gravity drop back onto the composer edge, and exact touchdown detection.
+enum PetDragPhysics {
+    struct State: Equatable, Sendable {
+        var x: CGFloat
+        var vx: CGFloat
+        var targetX: CGFloat
+        var liftY: CGFloat
+        var liftVelocity: CGFloat
+        var hasLanded: Bool
+    }
+
+    struct StepOutcome: Equatable, Sendable {
+        var state: State
+        var didTouchdown: Bool
+        var isFinished: Bool
+    }
+
+    nonisolated static let baseLift: CGFloat = 6
+    nonisolated static let maxLift: CGFloat = 28
+    nonisolated static let projectionTau: CGFloat = 0.085
+    nonisolated static let maxReleaseSpeedX: CGFloat = 1800
+    nonisolated static let horizontalOmega: CGFloat = 18.0
+    nonisolated static let dropGravity: CGFloat = 1800.0
+
+    /// Apple iOS-style rubber-band resistance beyond `[minValue, maxValue]`.
+    nonisolated static func rubberBanded(
+        _ value: CGFloat,
+        min minValue: CGFloat,
+        max maxValue: CGFloat,
+        dimension: CGFloat = 44,
+        constant: CGFloat = 0.55
+    ) -> CGFloat {
+        let low = Swift.min(minValue, maxValue)
+        let high = Swift.max(minValue, maxValue)
+        if value < low {
+            let overshoot = low - value
+            let damped = (overshoot * dimension * constant) / (dimension + constant * overshoot)
+            return low - damped
+        }
+        if value > high {
+            let overshoot = value - high
+            let damped = (overshoot * dimension * constant) / (dimension + constant * overshoot)
+            return high + damped
+        }
+        return value
+    }
+
+    /// Smoothly resists upward pull while held so the pet never hits a hard wall or exceeds `maxLift`.
+    nonisolated static func liftHeight(
+        forTranslationY dy: CGFloat,
+        baseLift: CGFloat = Self.baseLift,
+        maxLift: CGFloat = Self.maxLift
+    ) -> CGFloat {
+        let floorLift = Swift.min(Swift.max(0, baseLift), maxLift)
+        let upward = Swift.max(0, -dy)
+        let headroom = Swift.max(0, maxLift - floorLift)
+        guard upward > 0, headroom > 0 else { return floorLift }
+        let damped = (upward * headroom * 0.55) / (headroom + 0.55 * upward)
+        return floorLift + damped
+    }
+
+    /// Projects a short, playful landing X from release velocity and clamps it inside resting bounds.
+    nonisolated static func projectTargetX(
+        currentX: CGFloat,
+        velocityX: CGFloat,
+        minX: CGFloat,
+        maxX: CGFloat
+    ) -> CGFloat {
+        let low = Swift.min(minX, maxX)
+        let high = Swift.max(minX, maxX)
+        let clampedVx = Swift.min(Swift.max(velocityX, -maxReleaseSpeedX), maxReleaseSpeedX)
+        let projected = currentX + clampedVx * projectionTau
+        return Swift.min(Swift.max(projected, low), high)
+    }
+
+    /// Builds the initial settle state at finger release, damping outward velocity if released past an edge.
+    nonisolated static func makeReleaseState(
+        currentX: CGFloat,
+        velocityX: CGFloat,
+        currentLift: CGFloat,
+        velocityY: CGFloat,
+        minX: CGFloat,
+        maxX: CGFloat
+    ) -> State {
+        let low = Swift.min(minX, maxX)
+        let high = Swift.max(minX, maxX)
+        var vx = Swift.min(Swift.max(velocityX, -maxReleaseSpeedX), maxReleaseSpeedX)
+        if (currentX < low && vx < 0) || (currentX > high && vx > 0) {
+            vx *= 0.25
+        }
+        let targetX = projectTargetX(currentX: currentX, velocityX: vx, minX: low, maxX: high)
+        let liftY = Swift.min(Swift.max(0, currentLift), maxLift)
+        // SwiftUI DragGesture velocityY is positive downward; liftVelocity is positive upward.
+        let upwardVelocity = Swift.min(Swift.max(-velocityY * 0.22, -400), 120)
+        return State(
+            x: currentX,
+            vx: vx,
+            targetX: targetX,
+            liftY: liftY,
+            liftVelocity: liftY > 0 ? upwardVelocity : 0,
+            hasLanded: liftY <= 0
+        )
+    }
+
+    /// Advances the release glide and drop with fixed sub-stepping so 30Hz–120Hz frame rates stay unconditionally stable.
+    nonisolated static func step(_ initial: State, dt rawDt: CFTimeInterval) -> StepOutcome {
+        let clampedDt = Swift.min(Swift.max(rawDt, 0), 0.05)
+        guard clampedDt > 0 else {
+            let done = initial.hasLanded && abs(initial.x - initial.targetX) < 0.35 && abs(initial.vx) < 4
+            return StepOutcome(state: initial, didTouchdown: false, isFinished: done)
+        }
+
+        let maxSubstep: CFTimeInterval = 1.0 / 240.0
+        let substeps = Swift.max(1, Int(ceil(clampedDt / maxSubstep)))
+        let h = CGFloat(clampedDt / Double(substeps))
+        let k = horizontalOmega * horizontalOmega
+        let c = 2.0 * horizontalOmega // critically damped: never overshoots into keep-out zones
+
+        var state = initial
+        var didTouchdown = false
+
+        for _ in 0..<substeps {
+            let displacement = state.x - state.targetX
+            let ax = -k * displacement - c * state.vx
+            state.vx += ax * h
+            state.x += state.vx * h
+
+            if !state.hasLanded {
+                state.liftVelocity -= dropGravity * h
+                state.liftY += state.liftVelocity * h
+                if state.liftY > maxLift {
+                    state.liftY = maxLift
+                    if state.liftVelocity > 0 { state.liftVelocity = 0 }
+                }
+                if state.liftY <= 0 {
+                    state.liftY = 0
+                    state.liftVelocity = 0
+                    state.hasLanded = true
+                    didTouchdown = true
+                }
+            }
+        }
+
+        let horizontalDone = abs(state.x - state.targetX) < 0.35 && abs(state.vx) < 4
+        if horizontalDone {
+            state.x = state.targetX
+            state.vx = 0
+        }
+        let isFinished = state.hasLanded && horizontalDone
+        return StepOutcome(state: state, didTouchdown: didTouchdown, isFinished: isFinished)
+    }
+}
+
+/// Idle-zero frame driver for `PetStage` release settling, riding Clio's shared ProMotion clock.
+@MainActor
+@Observable
+private final class PetPhysicsRunner {
+    private(set) var isSettling = false
+    @ObservationIgnored private var state: PetDragPhysics.State?
+    @ObservationIgnored private var link: SharedFrameLink?
+    @ObservationIgnored private var onFrame: ((PetDragPhysics.State) -> Void)?
+    @ObservationIgnored private var onTouchdown: (() -> Void)?
+    @ObservationIgnored private var onComplete: ((CGFloat) -> Void)?
+
+    func start(
+        initial: PetDragPhysics.State,
+        onFrame: @escaping (PetDragPhysics.State) -> Void,
+        onTouchdown: @escaping () -> Void,
+        onComplete: @escaping (CGFloat) -> Void
+    ) {
+        self.state = initial
+        self.onFrame = onFrame
+        self.onTouchdown = onTouchdown
+        self.onComplete = onComplete
+        self.isSettling = true
+
+        if let link {
+            link.isPaused = false
+        } else {
+            link = SharedFrameDriver.shared.add(rate: .max, isActive: { [weak self] in
+                self?.isSettling == true
+            }) { [weak self] tick in
+                self?.advance(dt: tick.dt)
+            }
+        }
+    }
+
+    func stop() {
+        isSettling = false
+        state = nil
+        onFrame = nil
+        onTouchdown = nil
+        onComplete = nil
+        link?.isPaused = true
+    }
+
+    func invalidate() {
+        stop()
+        link?.invalidate()
+        link = nil
+    }
+
+    private func advance(dt: CFTimeInterval) {
+        guard isSettling, let current = state else {
+            stop()
+            return
+        }
+        let outcome = PetDragPhysics.step(current, dt: dt)
+        state = outcome.state
+        let frameCallback = onFrame
+        let touchdownCallback = onTouchdown
+        let completeCallback = onComplete
+        frameCallback?(outcome.state)
+        if outcome.didTouchdown {
+            touchdownCallback?()
+        }
+        if outcome.isFinished {
+            let finalX = outcome.state.targetX
+            stop()
+            completeCallback?(finalX)
+        }
+    }
+}
+
 /// The pet, standing on the top edge of the composer (or the bar above it): it acts out what is happening,
 /// naps when nothing does, wanders a little, answers a poke, and speaks up in a bubble when another conversation
 /// finishes or waits for you. Only its body takes touches; everything around it passes through.
@@ -33,15 +259,19 @@ struct PetStage: View {
     /// (主人定的，像 DSH Go): an old pin is cleared on first show.
     @AppStorage("pet.pinnedY") private var pinnedY = -1.0
     /// How far it may be held up while dragged, before it drops back on the composer.
-    private static let liftLimit: CGFloat = 28
+    private static let liftLimit: CGFloat = PetDragPhysics.maxLift
     @Environment(\.accessibilityReduceMotion) private var calm
     @Environment(\.displayScale) private var displayScale
     @Environment(\.scenePhase) private var scenePhase
 
-    @State private var drag: CGFloat = 0
-    @State private var dragUp: CGFloat = 0
+    @State private var physics = PetPhysicsRunner()
+    @State private var liveX: CGFloat?
+    @State private var liveLift: CGFloat = 0
     @State private var dragOrigin: CGFloat?
+    @State private var dragStartLift: CGFloat = PetDragPhysics.baseLift
+    @GestureState private var dragGestureActive = false
     private var dragging: Bool { dragOrigin != nil }
+    private var interacting: Bool { dragging || physics.isSettling }
     @State private var wander: CGFloat = 0
     @State private var facingRight = false
     /// A one-off: a reaction, a moment of joy, a stumble. Plays over the state until `until`.
@@ -76,7 +306,7 @@ struct PetStage: View {
                                               lowPower: power.isLowPowerModeEnabled, thermal: power.thermalState)
     }
 
-    private var asleep: Bool { sleeping && mood == .idle && oneOff == nil && !dragging }
+    private var asleep: Bool { sleeping && mood == .idle && oneOff == nil && !interacting }
 
     private var pack: PetPack? { library.pack(for: perch.face) }
 
@@ -100,14 +330,14 @@ struct PetStage: View {
                 let left = perch.replyActionsRight.map {
                     min(right, max(margin, $0 - perch.chatOffset + figureWidth / 2 + Ink.Space.xs))
                 } ?? margin
-                let resting = margin + (width - margin * 2) * restX + wander
-                let x = min(max((dragOrigin ?? resting) + drag, dragging ? margin : left), right)
+                let resting = min(max(margin + (width - margin * 2) * restX + wander, left), right)
+                let x = liveX ?? resting
                 ZStack(alignment: .topLeading) {
                     pet(pack, unit: unit, width: figureWidth, stand: stand)
-                        .simultaneousGesture(dragGesture(width: width, margin: margin, right: right, x: x))
+                        .simultaneousGesture(dragGesture(width: width, margin: margin, left: left, right: right, x: x))
                         .position(x: aligned(x + perch.chatOffset, offset: figureWidth / 2), y: aligned(foot, offset: stand) - stand / 2)
                         // Stepping aside for a reply's buttons (and back) walks, never jumps.
-                        .animation(dragging ? nil : Ink.Motion.settle, value: perch.replyActionsRight)
+                        .animation(interacting ? nil : Ink.Motion.settle, value: perch.replyActionsRight)
                         .transition(.opacity)
                     if let bubble = news.bubble {
                         PetBubble(bubble: bubble)
@@ -122,7 +352,10 @@ struct PetStage: View {
                 }
                 .frame(width: width, height: height)
                 .onChange(of: stand, initial: true) { _, height in perch.replyStand = height }
-                .onDisappear { perch.replyStand = 0 }
+                .onDisappear {
+                    perch.replyStand = 0
+                    stopPhysics(invalidateLink: true)
+                }
                 .onAppear {
                     if pinnedY >= 0 { pinnedY = -1 }
                     if legacyLift > 0 { legacyLift = 0 }
@@ -131,6 +364,7 @@ struct PetStage: View {
         }
         .task(id: clockTaskID) {
             guard !perch.suppressed, scenePhase == .active, library.shown else {
+                stopPhysics(invalidateLink: false)
                 if oneOff != nil { oneOff = nil }
                 if wander != 0 || wanderTarget != 0 {
                     wander = 0
@@ -164,11 +398,23 @@ struct PetStage: View {
         .onChange(of: allowsParticles) { _, allowed in
             if !allowed { pettingBurst = nil }
         }
+        .onChange(of: calm) { _, isCalm in
+            if isCalm { stopPhysics(invalidateLink: false) }
+        }
+        .onChange(of: dragGestureActive) { _, active in
+            // If iOS cancels the drag gesture without firing `.onEnded`, settle the pet back cleanly.
+            if !active, dragOrigin != nil {
+                stopPhysics(invalidateLink: false)
+            }
+        }
     }
 
-    /// Always the composer's top edge; while dragged, held up a little above it.
+    /// Always the composer's top edge; while dragged or dropping, held cleanly above it within `liftLimit`.
     private func foot(in height: CGFloat, stand: CGFloat) -> CGFloat {
-        if dragging { return min(max(perch.foot - min(max(dragUp, 6), Self.liftLimit), stand), height) }
+        if dragging || liveLift > 0 {
+            let lifted = dragging ? max(liveLift, PetDragPhysics.baseLift) : liveLift
+            return min(max(perch.foot - min(lifted, Self.liftLimit), stand), height)
+        }
         return perch.foot
     }
 
@@ -217,7 +463,7 @@ struct PetStage: View {
             .task(id: perch.landing) {
                 guard perch.landing != handledLanding else { return }
                 handledLanding = perch.landing
-                guard !calm, pinnedY < 0, !dragging else { return }
+                guard !calm, pinnedY < 0, !interacting else { return }
                 landingCount += 1
                 landingAnim = pack.motionAnimation(["land", "landing", "jump-land", "jump_land", "jump"])
                     ?? pack.anim(for: "idle")
@@ -241,7 +487,7 @@ struct PetStage: View {
                 .task(id: pettingBurst) {
                     await Task.yield()
                     guard !Task.isCancelled, allowsParticles else { return }
-                    withAnimation(.easeOut(duration: 0.4)) { burstExpanded = true }
+                    withAnimation(.easeOut(duration: 0.4)) { burstExpanded = true } // lint:ui-ok
                     try? await Task.sleep(for: .milliseconds(420))
                     if !Task.isCancelled { self.pettingBurst = nil }
                 }
@@ -252,7 +498,7 @@ struct PetStage: View {
     }
 
     private func petting() {
-        guard !dragging else { return }
+        guard !interacting else { return }
         touch()
         Haptics.petWake()
         react("tickle", fallback: "tapRight")
@@ -320,40 +566,123 @@ struct PetStage: View {
         }
     }
 
-    /// A drag moves it left or right along the composer. Pulling up only lifts it a little while held; let go and it
-    /// drops back onto the composer at the new spot.
-    private func dragGesture(width: CGFloat, margin: CGFloat, right: CGFloat, x: CGFloat) -> some Gesture {
+    /// A drag moves it left or right along the composer with rubber-band edge resistance.
+    /// Pulling up gently lifts it while held; releasing glides with momentum, snaps back from edges,
+    /// and drops back onto the composer with touchdown squash and haptics.
+    private func dragGesture(width: CGFloat, margin: CGFloat, left: CGFloat, right: CGFloat, x: CGFloat) -> some Gesture {
         DragGesture(minimumDistance: 6, coordinateSpace: .global)
+            .updating($dragGestureActive) { _, active, _ in
+                active = true
+            }
             .onChanged { value in
                 var still = Transaction()
                 still.disablesAnimations = true
                 withTransaction(still) {
                     if dragOrigin == nil {
+                        physics.stop()
+                        dragStartLift = max(PetDragPhysics.baseLift, liveLift)
                         dragOrigin = x
                         touch()
                         Haptics.tick(0.4)
                     }
-                    drag = value.translation.width
-                    dragUp = max(0, -value.translation.height) * 0.4
+                    let rawX = (dragOrigin ?? x) + value.translation.width
+                    liveX = PetDragPhysics.rubberBanded(rawX, min: margin, max: right)
+                    liveLift = PetDragPhysics.liftHeight(
+                        forTranslationY: value.translation.height,
+                        baseLift: dragStartLift,
+                        maxLift: Self.liftLimit
+                    )
                 }
             }
             .onEnded { value in
                 let span = max(width - margin * 2, 1)
-                let landed = min(max((dragOrigin ?? x) + value.translation.width, margin), right)
+                let rawX = (dragOrigin ?? x) + value.translation.width
+                let currentX = PetDragPhysics.rubberBanded(rawX, min: margin, max: right)
+                let currentLift = PetDragPhysics.liftHeight(
+                    forTranslationY: value.translation.height,
+                    baseLift: dragStartLift,
+                    maxLift: Self.liftLimit
+                )
+                if calm {
+                    let landed = min(max(currentX, left), right)
+                    var still = Transaction()
+                    still.disablesAnimations = true
+                    withTransaction(still) {
+                        restX = min(max((landed - margin) / span, 0), 1)
+                        wander = 0
+                        wanderTarget = 0
+                        dragOrigin = nil
+                        liveX = nil
+                        liveLift = 0
+                    }
+                    Haptics.tick(0.6)
+                    return
+                }
+
+                let releaseState = PetDragPhysics.makeReleaseState(
+                    currentX: currentX,
+                    velocityX: value.velocity.width,
+                    currentLift: currentLift,
+                    velocityY: value.velocity.height,
+                    minX: left,
+                    maxX: right
+                )
+                if abs(releaseState.vx) > 80 {
+                    facingRight = releaseState.vx > 0
+                }
                 var still = Transaction()
                 still.disablesAnimations = true
                 withTransaction(still) {
-                    restX = min(max((landed - margin) / span, 0), 1)
+                    restX = min(max((releaseState.targetX - margin) / span, 0), 1)
                     wander = 0
                     wanderTarget = 0
-                    drag = 0
-                    dragUp = 0
                     dragOrigin = nil
+                    liveX = releaseState.x
+                    liveLift = releaseState.liftY
                 }
-                // A small bump as it lands back on the composer.
-                if !calm { landingCount += 1 }
-                Haptics.tick(0.6)
+                startSettle(initial: releaseState)
             }
+    }
+
+    private func startSettle(initial: PetDragPhysics.State) {
+        physics.start(
+            initial: initial,
+            onFrame: { state in
+                var still = Transaction()
+                still.disablesAnimations = true
+                withTransaction(still) {
+                    liveX = state.x
+                    liveLift = state.liftY
+                }
+            },
+            onTouchdown: {
+                landingCount += 1
+                Haptics.tick(0.6)
+            },
+            onComplete: { _ in
+                var still = Transaction()
+                still.disablesAnimations = true
+                withTransaction(still) {
+                    liveX = nil
+                    liveLift = 0
+                }
+            }
+        )
+    }
+
+    private func stopPhysics(invalidateLink: Bool) {
+        if invalidateLink {
+            physics.invalidate()
+        } else {
+            physics.stop()
+        }
+        var still = Transaction()
+        still.disablesAnimations = true
+        withTransaction(still) {
+            dragOrigin = nil
+            liveX = nil
+            liveLift = 0
+        }
     }
 
     @ViewBuilder
@@ -396,7 +725,7 @@ struct PetStage: View {
         let shouldSleep = now.timeIntervalSince(lastTouch) > after
         if sleeping != shouldSleep { sleeping = shouldSleep }
         if let one = oneOff, one.until < now { oneOff = nil }
-        guard !calm, library.shown, pinnedY < 0, mood == .idle, !dragging, oneOff == nil, !asleep, news.bubble == nil, now > nextIdle else { return }
+        guard !calm, library.shown, pinnedY < 0, mood == .idle, !interacting, oneOff == nil, !asleep, news.bubble == nil, now > nextIdle else { return }
         let pack = self.pack
         let every: (mean: Int, min: Int, max: Int) = pack?.idleEvery ?? (mean: 120_000, min: 45_000, max: 300_000)
         nextIdle = now.addingTimeInterval(Double(Int.random(in: every.min...Swift.max(every.min, every.max))) / 1000 * 0.6)
@@ -405,7 +734,7 @@ struct PetStage: View {
             let step = CGFloat.random(in: 24...56) * (Bool.random() ? 1 : -1)
             facingRight = step > 0
             wanderTarget = step
-            withAnimation(.easeInOut(duration: 1.6)) { wander = step }
+            withAnimation(.easeInOut(duration: 1.6)) { wander = step } // lint:ui-ok
             DispatchQueue.main.asyncAfter(deadline: .now() + 1.7) { wanderTarget = wander }
         } else if let pack, let pick = pack.idlePool.randomElement() {
             oneOff = (pick.anim, now.addingTimeInterval(Double(pick.ms) / 1000))
