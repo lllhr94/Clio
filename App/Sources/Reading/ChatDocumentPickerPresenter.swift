@@ -3,11 +3,12 @@ import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
 
-/// Value describing a single user-initiated file pick from either Formal Chat or Casual Track.
+/// Value describing a single user-initiated file pick from Formal Chat, Casual Track, or Study.
 struct ChatFileImportRequest: Identifiable, Equatable, Sendable {
     enum Origin: String, Equatable, Sendable {
         case formal
         case casual
+        case study
     }
 
     let id: UUID
@@ -36,11 +37,16 @@ final class ChatDocumentPickerAnchorController: UIViewController {
     }
 }
 
-/// Lifecycle-stable UIKit coordinator presenting native `UIDocumentPickerViewController` (`asCopy: false`)
-/// directly from `ChatPage`'s top-level window scene so nested bottom-dock `UIHostingController` / `AnyView`
-/// updates can never drop picker callbacks or security-scoped URL leases.
+/// Lifecycle-stable UIKit coordinator presenting native `UIDocumentPickerViewController` (`asCopy: true`)
+/// directly from a stable top-level window presenter so nested bottom-dock `UIHostingController` / `AnyView`
+/// updates can never drop picker callbacks, and iOS copies local/iCloud/third-party provider files cleanly
+/// without stalling on in-place file-provider authorization.
 @MainActor
-final class ChatDocumentPickerCoordinator: NSObject, UIDocumentPickerDelegate, UIAdaptivePresentationControllerDelegate {
+final class ChatDocumentPickerCoordinator: NSObject, UIDocumentPickerDelegate {
+    /// Covers regular files (`public.data`), document content (`public.content`), and bundle documents (`com.apple.package`)
+    /// while excluding raw folders (`public.folder`) so folders navigate cleanly on tap in `asCopy: true` mode.
+    nonisolated static let importContentTypes: [UTType] = [.data, .content, .package]
+
     enum PickerError: LocalizedError {
         case noWindowPresenter
         case presenterBusy
@@ -61,32 +67,51 @@ final class ChatDocumentPickerCoordinator: NSObject, UIDocumentPickerDelegate, U
     var onFailed: ((ChatFileImportRequest, Error) -> Void)?
     var allowsAnimatedPresentation: Bool = true
 
+    private enum Phase {
+        case idle
+        case waitingTransition
+        case presented
+    }
+
     private(set) var activeRequest: ChatFileImportRequest?
     private(set) var handledRequestID: UUID?
     private(set) weak var presentedPicker: UIDocumentPickerViewController?
     private weak var pendingAnchor: UIViewController?
+    private var phase: Phase = .idle
+    private var silentlyDismissedRequestID: UUID?
     private var didDeliverOutcome = false
 
     func presentIfNeeded(_ request: ChatFileImportRequest, from anchor: UIViewController) {
-        if presentedPicker?.presentingViewController != nil, activeRequest?.id == request.id {
+        clearStalePresentationIfNeeded()
+        if silentlyDismissedRequestID == request.id {
+            onClearRequest?(request.id)
+            return
+        }
+        if phase == .presented, presentedPicker?.presentingViewController != nil, activeRequest?.id == request.id {
             return
         }
         guard handledRequestID != request.id else { return }
+        silentlyDismissedRequestID = nil
         handledRequestID = request.id
         activeRequest = request
         pendingAnchor = anchor
+        phase = .waitingTransition
         didDeliverOutcome = false
         attemptPresent(request, from: anchor, retryCount: 0)
     }
 
     func retryPendingIfAttached() {
-        guard let request = activeRequest, !didDeliverOutcome, presentedPicker == nil,
+        clearStalePresentationIfNeeded()
+        guard phase == .waitingTransition,
+              let request = activeRequest, !didDeliverOutcome, presentedPicker == nil,
               let anchor = pendingAnchor, anchor.view.window != nil else { return }
         attemptPresent(request, from: anchor, retryCount: 0)
     }
 
     func resetIfRequestCleared() {
-        if presentedPicker == nil {
+        clearStalePresentationIfNeeded()
+        silentlyDismissedRequestID = nil
+        if phase == .idle, presentedPicker == nil {
             activeRequest = nil
             handledRequestID = nil
             pendingAnchor = nil
@@ -102,12 +127,45 @@ final class ChatDocumentPickerCoordinator: NSObject, UIDocumentPickerDelegate, U
         activeRequest = nil
         handledRequestID = nil
         pendingAnchor = nil
+        silentlyDismissedRequestID = nil
+        phase = .idle
         didDeliverOutcome = true
     }
 
+    /// Detects when an already-presented picker vanished or was deallocated without delivering a delegate callback,
+    /// clearing both coordinator state and the caller's SwiftUI request binding atomically without re-presenting it.
+    private func clearStalePresentationIfNeeded() {
+        guard phase == .presented else { return }
+        let isStillLive: Bool = {
+            guard let picker = presentedPicker else { return false }
+            return picker.presentingViewController != nil || picker.isBeingPresented
+        }()
+        guard !isStillLive else { return }
+        let staleID = activeRequest?.id
+        presentedPicker = nil
+        activeRequest = nil
+        handledRequestID = nil
+        pendingAnchor = nil
+        phase = .idle
+        didDeliverOutcome = false
+        if let staleID {
+            silentlyDismissedRequestID = staleID
+            onClearRequest?(staleID)
+        }
+    }
+
+    private func diagSource(for origin: ChatFileImportRequest.Origin) -> FileImportDiag.Source {
+        switch origin {
+        case .formal: .formal
+        case .casual: .casual
+        case .study: .study
+        }
+    }
+
     private func attemptPresent(_ request: ChatFileImportRequest, from anchor: UIViewController, retryCount: Int) {
+        clearStalePresentationIfNeeded()
         guard activeRequest?.id == request.id, !didDeliverOutcome, presentedPicker == nil else { return }
-        let diagSource: FileImportDiag.Source = request.origin == .casual ? .casual : .formal
+        let diagSource = diagSource(for: request.origin)
 
         guard let host = resolvePresenter(from: anchor) else {
             FileImportDiag.logPresenter(opID: request.opID, source: diagSource, state: "noPresenter")
@@ -163,19 +221,26 @@ final class ChatDocumentPickerCoordinator: NSObject, UIDocumentPickerDelegate, U
             return
         }
 
-        let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.item], asCopy: false)
+        // Use `asCopy: true` so the system DocumentManager downloads iCloud / File Provider items and copies
+        // them directly into our temporary inbox, and leave `presentationController.delegate` untouched so
+        // UIKit's internal remote picker sheet lifecycle is never clobbered.
+        let picker = UIDocumentPickerViewController(forOpeningContentTypes: Self.importContentTypes, asCopy: true)
         picker.allowsMultipleSelection = true
         picker.shouldShowFileExtensions = true
         picker.delegate = self
-        picker.presentationController?.delegate = self
         presentedPicker = picker
+        phase = .presented
 
-        FileImportDiag.logPresenter(opID: request.opID, source: diagSource, state: "presenting")
+        FileImportDiag.logPresenter(opID: request.opID, source: diagSource, state: "presenting", detail: "asCopy=1")
         host.present(picker, animated: allowsAnimatedPresentation) { [weak self, weak picker] in
             guard let self, let picker, self.presentedPicker === picker, self.activeRequest?.id == request.id else {
                 return
             }
-            FileImportDiag.logPresenter(opID: request.opID, source: diagSource, state: "presented")
+            if picker.presentingViewController == nil {
+                self.clearStalePresentationIfNeeded()
+                return
+            }
+            FileImportDiag.logPresenter(opID: request.opID, source: diagSource, state: "presented", detail: "asCopy=1")
         }
     }
 
@@ -204,6 +269,7 @@ final class ChatDocumentPickerCoordinator: NSObject, UIDocumentPickerDelegate, U
         presentedPicker = nil
         handledRequestID = nil
         pendingAnchor = nil
+        phase = .idle
         onClearRequest?(request.id)
         onFailed?(request, error)
     }
@@ -214,12 +280,13 @@ final class ChatDocumentPickerCoordinator: NSObject, UIDocumentPickerDelegate, U
         guard controller === presentedPicker, let request = activeRequest, !didDeliverOutcome else { return }
         didDeliverOutcome = true
         // Acquire security-scoped resource leases synchronously inside the UIKit delegate callback
-        // before dispatching background coordination & copying.
-        let leases = urls.map(InboxImport.ScopedLease.init)
+        // and explicitly mark picker-delivered `asCopy: true` URLs for deterministic temporary cleanup.
+        let leases = urls.map { InboxImport.ScopedLease($0, ownsTemporaryCopy: true) }
         activeRequest = nil
         presentedPicker = nil
         handledRequestID = nil
         pendingAnchor = nil
+        phase = .idle
         onClearRequest?(request.id)
         onPicked?(request, leases)
     }
@@ -231,20 +298,7 @@ final class ChatDocumentPickerCoordinator: NSObject, UIDocumentPickerDelegate, U
         presentedPicker = nil
         handledRequestID = nil
         pendingAnchor = nil
-        onClearRequest?(request.id)
-        onCancelled?(request)
-    }
-
-    // MARK: - UIAdaptivePresentationControllerDelegate
-
-    func presentationControllerDidDismiss(_ presentationController: UIPresentationController) {
-        guard presentationController.presentedViewController === presentedPicker,
-              let request = activeRequest, !didDeliverOutcome else { return }
-        didDeliverOutcome = true
-        activeRequest = nil
-        presentedPicker = nil
-        handledRequestID = nil
-        pendingAnchor = nil
+        phase = .idle
         onClearRequest?(request.id)
         onCancelled?(request)
     }

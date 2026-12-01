@@ -328,7 +328,7 @@ struct StudyFolder: View {
     @State private var deleting: StudyPage.Item?
     @State private var unmounting: MountedFolder?
     @State private var reauthorizing: MountedFolder?
-    @State private var importing = false
+    @State private var studyImportRequest: ChatFileImportRequest?
     @State private var showingTrash = false
     @State private var pickingMount = false
     @State private var naming = false
@@ -391,16 +391,21 @@ struct StudyFolder: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar { toolbarItems }
         .background {
-            Color.clear
-                .fileImporter(
-                    isPresented: $importing,
-                    allowedContentTypes: [.item],
-                    allowsMultipleSelection: true,
-                    onCompletion: handleImport,
-                    onCancellation: {
-                        FileImportDiag.logCallbackCancelled(opID: FileImportDiag.newOpID(), source: .study)
-                    }
-                )
+            ChatDocumentPickerPresenter(
+                request: $studyImportRequest,
+                onPicked: { req, leases in
+                    handleImportPicked(request: req, leases: leases)
+                },
+                onCancelled: { req in
+                    handleImportCancelled(request: req)
+                },
+                onFailed: { req, error in
+                    handleImportFailed(request: req, error: error)
+                }
+            )
+            .frame(width: 0, height: 0)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
             Color.clear
                 .fileImporter(isPresented: $pickingMount, allowedContentTypes: [.folder], allowsMultipleSelection: false, onCompletion: handlePickMount)
             Color.clear
@@ -480,7 +485,16 @@ struct StudyFolder: View {
         if !mountBroken {
             ToolbarItem(placement: .topBarTrailing) {
                 Menu {
-                    Button(L.t("actions.importFromFiles"), systemImage: "square.and.arrow.down") { importing = true }
+                    Button(L.t("actions.importFromFiles"), systemImage: "square.and.arrow.down") {
+                        let opID = FileImportDiag.newOpID()
+                        FileImportDiag.logRequested(opID: opID, source: .study, chatKey: "study")
+                        studyImportRequest = ChatFileImportRequest(
+                            id: UUID(),
+                            opID: opID,
+                            origin: .study,
+                            targetChatKey: "study"
+                        )
+                    }
                     Button(L.t("actions.newFolder"), systemImage: "folder.badge.plus") { newFolder = ""; naming = true }
                     if top {
                         Divider()
@@ -632,83 +646,84 @@ struct StudyFolder: View {
         }
     }
 
-    private func handleImport(_ result: Result<[URL], Error>) {
-        let opID = FileImportDiag.newOpID()
-        switch result {
-        case .failure(let error):
-            FileImportDiag.logCallbackFailed(opID: opID, source: .study, error: error)
-            Haptics.lock()
-            ToastCenter.shared.show(
-                L.format("chat.fileImportFailed", InboxImport.describeError(error)),
-                symbol: "exclamationmark.triangle",
-                tint: Ink.stop,
-                duration: 4.0
-            )
-            return
-        case .success(let urls):
-            FileImportDiag.logCallbackPicked(opID: opID, source: .study, count: urls.count)
-            guard !urls.isEmpty else { return }
-            let leases = urls.map(InboxImport.ScopedLease.init)
-            let targetFolder = folder
-            let currentMount = mount
-            let fallbackRoot = mountRoot ?? Workspace.root
-            ToastCenter.shared.show(
-                L.format("files.importingCount", leases.count),
-                symbol: "arrow.down.doc",
-                tint: Ink.accent,
-                dedupeKey: "study.import.progress",
-                duration: 6.0
-            )
-            Task {
-                let outcome = await Task.detached(priority: .userInitiated) { () -> InboxImport.BatchOutcome in
-                    let opened = currentMount.flatMap { MountedFolders.openForUI($0) }
-                    defer { opened?.token.stop() }
-                    if currentMount != nil && opened == nil {
-                        leases.forEach { $0.release() }
-                        let failure = InboxImport.ImportFailure(
-                            displayName: currentMount?.name ?? "挂载文件夹",
-                            extCategory: "other",
-                            reason: "挂载文件夹授权已失效，请重新选择文件夹。",
-                            errorDomain: "MountedFolders",
-                            errorCode: 1,
-                            isTransient: false
-                        )
-                        return InboxImport.BatchOutcome(imported: [], failed: [failure])
-                    }
-                    let activeRoot = opened?.url ?? fallbackRoot
-                    return InboxImport.importBatch(
-                        leases: leases,
-                        into: targetFolder,
-                        boundaryRoot: activeRoot,
-                        relativeBase: activeRoot,
-                        relativePrefix: "",
-                        extractPDFSidecar: false,
-                        applyLocalDataProtection: currentMount == nil,
-                        opID: opID,
-                        source: .study
-                    )
-                }.value
+    private func handleImportCancelled(request: ChatFileImportRequest) {
+        FileImportDiag.logCallbackCancelled(opID: request.opID, source: .study)
+    }
 
-                if !outcome.imported.isEmpty {
-                    Haptics.thud()
-                    await load()
-                } else if !outcome.failed.isEmpty {
-                    Haptics.lock()
-                }
+    private func handleImportFailed(request: ChatFileImportRequest, error: Error) {
+        FileImportDiag.logCallbackFailed(opID: request.opID, source: .study, error: error)
+        Haptics.lock()
+        ToastCenter.shared.show(
+            L.format("chat.fileImportFailed", InboxImport.describeError(error)),
+            symbol: "exclamationmark.triangle",
+            tint: Ink.stop,
+            duration: 4.0
+        )
+    }
 
-                if let feedback = InboxImport.formatBatchFeedback(
-                    addedCount: outcome.imported.count,
-                    failed: outcome.failed,
-                    forStudy: true
-                ) {
-                    ToastCenter.shared.show(
-                        feedback.message,
-                        symbol: feedback.symbol,
-                        tint: feedback.isError ? Ink.stop : (feedback.isWarning ? Ink.warn : Ink.ok),
-                        dedupeKey: "study.import.progress",
-                        duration: (feedback.isError || feedback.isWarning) ? 4.4 : 2.6
+    private func handleImportPicked(request: ChatFileImportRequest, leases: [InboxImport.ScopedLease]) {
+        FileImportDiag.logCallbackPicked(opID: request.opID, source: .study, count: leases.count)
+        guard !leases.isEmpty else { return }
+        let targetFolder = folder
+        let currentMount = mount
+        let fallbackRoot = mountRoot ?? Workspace.root
+        let opID = request.opID
+        ToastCenter.shared.show(
+            L.format("files.importingCount", leases.count),
+            symbol: "arrow.down.doc",
+            tint: Ink.accent,
+            dedupeKey: "study.import.progress",
+            duration: 6.0
+        )
+        Task {
+            let outcome = await Task.detached(priority: .userInitiated) { () -> InboxImport.BatchOutcome in
+                let opened = currentMount.flatMap { MountedFolders.openForUI($0) }
+                defer { opened?.token.stop() }
+                if currentMount != nil && opened == nil {
+                    leases.forEach { $0.release() }
+                    let failure = InboxImport.ImportFailure(
+                        displayName: currentMount?.name ?? "挂载文件夹",
+                        extCategory: "other",
+                        reason: "挂载文件夹授权已失效，请重新选择文件夹。",
+                        errorDomain: "MountedFolders",
+                        errorCode: 1,
+                        isTransient: false
                     )
+                    return InboxImport.BatchOutcome(imported: [], failed: [failure])
                 }
+                let activeRoot = opened?.url ?? fallbackRoot
+                return InboxImport.importBatch(
+                    leases: leases,
+                    into: targetFolder,
+                    boundaryRoot: activeRoot,
+                    relativeBase: activeRoot,
+                    relativePrefix: "",
+                    extractPDFSidecar: false,
+                    applyLocalDataProtection: currentMount == nil,
+                    opID: opID,
+                    source: .study
+                )
+            }.value
+
+            if !outcome.imported.isEmpty {
+                Haptics.thud()
+                await load()
+            } else if !outcome.failed.isEmpty {
+                Haptics.lock()
+            }
+
+            if let feedback = InboxImport.formatBatchFeedback(
+                addedCount: outcome.imported.count,
+                failed: outcome.failed,
+                forStudy: true
+            ) {
+                ToastCenter.shared.show(
+                    feedback.message,
+                    symbol: feedback.symbol,
+                    tint: feedback.isError ? Ink.stop : (feedback.isWarning ? Ink.warn : Ink.ok),
+                    dedupeKey: "study.import.progress",
+                    duration: (feedback.isError || feedback.isWarning) ? 4.4 : 2.6
+                )
             }
         }
     }

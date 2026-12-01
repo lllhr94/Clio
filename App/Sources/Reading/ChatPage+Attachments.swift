@@ -70,14 +70,28 @@ enum InboxImport {
     final class ScopedLease: @unchecked Sendable {
         let url: URL
         let accessGranted: Bool
+        let ownsTemporaryCopy: Bool
+        private let tempRoot: URL
         private let lock = NSLock()
         private var active: Bool
+        private var pendingTemporaryCleanup: Bool
 
-        init(_ url: URL) {
+        convenience init(_ url: URL) {
+            self.init(url, ownsTemporaryCopy: false)
+        }
+
+        init(
+            _ url: URL,
+            ownsTemporaryCopy: Bool,
+            tempRoot: URL = FileManager.default.temporaryDirectory
+        ) {
             self.url = url
+            self.ownsTemporaryCopy = ownsTemporaryCopy
+            self.tempRoot = tempRoot
             let granted = url.startAccessingSecurityScopedResource()
             self.accessGranted = granted
             self.active = granted
+            self.pendingTemporaryCleanup = ownsTemporaryCopy
         }
 
         var isActive: Bool {
@@ -85,13 +99,18 @@ enum InboxImport {
         }
 
         func release() {
-            let shouldStop: Bool = lock.withLock {
-                guard active else { return false }
+            let (shouldStop, shouldCleanupTemp): (Bool, Bool) = lock.withLock {
+                let stop = active
                 active = false
-                return true
+                let cleanup = pendingTemporaryCleanup
+                pendingTemporaryCleanup = false
+                return (stop, cleanup)
             }
             if shouldStop {
                 url.stopAccessingSecurityScopedResource()
+            }
+            if shouldCleanupTemp, InboxImport.isSystemPickerInboxCopy(url, tempRoot: tempRoot) {
+                try? FileManager.default.removeItem(at: url)
             }
         }
 
@@ -222,7 +241,8 @@ enum InboxImport {
         guard stagedReady else {
             throw ImportError.unreadableSharedFile
         }
-        // Release external security scope as soon as our local sandbox staging copy is complete.
+        // Release external security scope (and clean up any picker-owned temporary `-Inbox` copy)
+        // as soon as our local sandbox staging copy is complete.
         lease.release()
 
         guard !Task.isCancelled else { throw CancellationError() }
@@ -428,6 +448,20 @@ enum InboxImport {
     }
 
     // MARK: - Private Copy & Security Helpers
+
+    /// Returns `true` strictly for files placed directly inside `<tempRoot>/<bundle-id>-Inbox/`
+    /// by `UIDocumentPickerViewController(..., asCopy: true)`, never matching arbitrary subdirectories.
+    nonisolated static func isSystemPickerInboxCopy(
+        _ url: URL,
+        tempRoot: URL = FileManager.default.temporaryDirectory
+    ) -> Bool {
+        guard Workspace.isInsideRealRoot(url, root: tempRoot) else { return false }
+        let resolvedTemp = tempRoot.resolvingSymlinksInPath().standardizedFileURL.pathComponents
+        let resolvedFile = url.resolvingSymlinksInPath().standardizedFileURL.pathComponents
+        guard resolvedFile.count >= resolvedTemp.count + 2 else { return false }
+        let inboxDirComponent = resolvedFile[resolvedTemp.count]
+        return inboxDirComponent.hasSuffix("-Inbox")
+    }
 
     nonisolated private static func isFileExistsError(_ error: NSError) -> Bool {
         if error.domain == NSCocoaErrorDomain && error.code == NSFileWriteFileExistsError {
@@ -786,7 +820,7 @@ extension ChatPage {
     func receive(_ urls: [URL]) {
         guard !urls.isEmpty else { return }
         let opID = FileImportDiag.newOpID()
-        let leases = urls.map(InboxImport.ScopedLease.init)
+        let leases = urls.map { InboxImport.ScopedLease($0) }
         FileImportDiag.logCallbackPicked(opID: opID, source: .formal, count: leases.count)
         receive(
             leases: leases,
