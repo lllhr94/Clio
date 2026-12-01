@@ -217,6 +217,20 @@ struct Endpoint: Codable, Identifiable, Equatable, Sendable {
             case .unknown(let raw): return "未知协议（\(raw)）"
             }
         }
+
+        var shortProtocolTitle: String {
+            switch self {
+            case .openai: return L.t("services.protoChat")
+            case .openaiResponses: return "Responses"
+            case .openaiCodex: return "Codex"
+            case .anthropic: return "Anthropic"
+            case .unknown: return L.t("services.inactive")
+            }
+        }
+
+        static var selectableKinds: [Endpoint.Kind] {
+            [.openai, .openaiResponses, .anthropic]
+        }
     }
 
     var id: String

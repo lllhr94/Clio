@@ -560,6 +560,39 @@ final class EndpointKeyBindingTests: XCTestCase {
         let exported = try JSONDecoder().decode([String: String].self, from: try XCTUnwrap(backup.keysPayload))
         XCTAssertEqual(exported, ["svc-ok": "sk-alpha-secret"])
     }
+
+    func testKeylessMagpieAllowsLocalCrossHostEditButProtectsRealSecret() {
+        let env = FakeServiceEnvironment()
+        env.seedBound(id: "magpie-local", baseURL: "http://127.0.0.1:3425/v1", key: "magpie")
+        let localOutcome = EndpointKeyCoordinator.applyEdit(
+            endpointID: "magpie-local",
+            currentBaseURL: "http://127.0.0.1:3425/v1",
+            newBaseURL: "http://192.168.1.8:3425/v1",
+            replacementKey: nil,
+            allowKeylessLocalReuse: true,
+            store: env.makeStore(for: "magpie-local")
+        )
+        if case .saved(let nextID, let normalizedURL, let keyUpdated) = localOutcome {
+            XCTAssertNotEqual(nextID, "magpie-local")
+            XCTAssertEqual(normalizedURL, "http://192.168.1.8:3425/v1")
+            XCTAssertFalse(keyUpdated)
+            XCTAssertEqual(env.activeKey(for: nextID), "magpie")
+        } else {
+            XCTFail("Expected local keyless Magpie LAN edit to succeed, got \(localOutcome)")
+        }
+
+        env.seedBound(id: "magpie-secret", baseURL: "http://127.0.0.1:3425/v1", key: "sk-real-magpie-secret")
+        let protectedOutcome = EndpointKeyCoordinator.applyEdit(
+            endpointID: "magpie-secret",
+            currentBaseURL: "http://127.0.0.1:3425/v1",
+            newBaseURL: "http://192.168.1.8:3425/v1",
+            replacementKey: nil,
+            allowKeylessLocalReuse: true,
+            store: env.makeStore(for: "magpie-secret")
+        )
+        XCTAssertEqual(protectedOutcome, .keyRequiredForNewHost)
+        XCTAssertEqual(env.activeKey(for: "magpie-secret"), "sk-real-magpie-secret")
+    }
 }
 
 final class DictationDraftMergerTests: XCTestCase {

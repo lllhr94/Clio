@@ -48,10 +48,14 @@ struct Service: Identifiable, Equatable {
     var modelHint: String?
     /// For 自定义: the address is typed in.
     var custom = false
+    /// Allows editing the gateway/server address while keeping preset identity and runtime brand icon (e.g. Magpie).
+    var editableAddress = false
     /// Several models at once, from many makers.
     var many = false
     /// Runs on the person's own computer: no key needed.
     var keyless = false
+    /// Default fallback token when `keyless` is true and the user leaves the key blank (e.g. `"magpie"`).
+    var defaultKey: String? = nil
 
     var category: Category { custom ? .customAndLocal : group }
     var group: Category = .recommended
@@ -59,6 +63,7 @@ struct Service: Identifiable, Equatable {
     var baseURL: String { addresses.first?.url ?? "" }
 
     private static let knownDomains: [String: String] = [
+        "magpie": "usemagpie.ai",
         "deepseek": "deepseek.com", "kimi": "kimi.com", "qwen": "tongyi.aliyun.com", "glm": "bigmodel.cn",
         "doubao": "doubao.com", "siliconflow": "siliconflow.cn", "minimax": "minimaxi.com", "openai": "openai.com",
         "claude": "claude.ai", "gemini": "gemini.google.com", "grok": "grok.com", "openrouter": "openrouter.ai",
@@ -75,12 +80,16 @@ struct Service: Identifiable, Equatable {
     var symbol: String? {
         switch id {
         case "local": "desktopcomputer"
-        case "custom", "custom-claude": "slider.horizontal.3"
+        case "custom", "custom-responses", "custom-claude": "slider.horizontal.3"
         default: nil
         }
     }
 
     static let catalog: [Service] = [
+        Service(id: "magpie", name: "Magpie（喜鹊）", note: "本地 / 自建统一 AI 网关，聚合多账号与协议", kind: .openai,
+                addresses: [Address(label: "默认端口", url: "http://127.0.0.1:3425/v1")],
+                keyPage: "https://usemagpie.ai", style: .effort,
+                suggested: [], editableAddress: true, many: true, keyless: true, defaultKey: "magpie"),
         Service(id: "deepseek", name: "DeepSeek", note: "国内直连，便宜。V4.1 Flash 能看图", kind: .openai,
                 addresses: [Address(label: "官方", url: "https://api.deepseek.com")],
                 keyPage: "https://platform.deepseek.com/api_keys", style: .deepseek,
@@ -166,6 +175,9 @@ struct Service: Identifiable, Equatable {
         Service(id: "custom", name: "自定义", note: "别的 OpenAI 兼容服务、中转站、自己搭的", kind: .openai,
                 addresses: [Address(label: "", url: "")], keyPage: nil, style: .effort,
                 suggested: [], custom: true),
+        Service(id: "custom-responses", name: "自定义（Responses 接口）", note: "OpenAI Responses 协议端点，支持推理深度", kind: .openaiResponses,
+                addresses: [Address(label: "", url: "")], keyPage: nil, style: .effort,
+                suggested: [], custom: true),
         Service(id: "custom-claude", name: "自定义（Claude 接口）", note: "说 Claude 那种接口的服务", kind: .anthropic,
                 addresses: [Address(label: "", url: "")], keyPage: nil, style: .none,
                 suggested: [], custom: true),
@@ -175,7 +187,7 @@ struct Service: Identifiable, Equatable {
 
     static let byHost: [String: Service] = {
         var map: [String: Service] = [:]
-        for service in catalog where !service.custom {
+        for service in catalog where !service.custom && !service.editableAddress {
             for address in service.addresses {
                 if let host = URL(string: address.url)?.host()?.lowercased(), !host.isEmpty, map[host] == nil {
                     map[host] = service
@@ -194,11 +206,22 @@ struct Service: Identifiable, Equatable {
     static func of(_ endpoint: Endpoint) -> Service? {
         if let known = named(endpoint.service) { return known }
         if let known = named(endpoint.id), !known.custom { return known }
-        guard let host = URL(string: endpoint.baseURL)?.host()?.lowercased(), !host.isEmpty else { return nil }
-        if host == "opencode.ai", URLComponents(string: endpoint.baseURL)?.path.hasPrefix("/inference/go/") != true {
-            return nil
+        if let url = URL(string: endpoint.baseURL) {
+            if url.port == 3425 { return byID["magpie"] }
+            if let host = url.host()?.lowercased(), !host.isEmpty {
+                if host == "usemagpie.ai" || host.hasSuffix(".usemagpie.ai") {
+                    return byID["magpie"]
+                }
+                if host == "opencode.ai", URLComponents(string: endpoint.baseURL)?.path.hasPrefix("/inference/go/") != true {
+                    return nil
+                }
+                if let matched = byHost[host] { return matched }
+            }
         }
-        return byHost[host]
+        if endpoint.name.localizedCaseInsensitiveContains("magpie") || endpoint.name.contains("喜鹊") {
+            return byID["magpie"]
+        }
+        return nil
     }
 
     /// Keeps the models worth showing from what a service listed.

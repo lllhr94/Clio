@@ -384,7 +384,7 @@ public enum EndpointKeyCoordinator {
             let isLocalTarget = URL(string: normalized).map(LocalAddress.isLocal) ?? false
             let isKeylessPlaceholder = allowKeylessLocalReuse
                 && isLocalTarget
-                && (currentKey == nil || currentKey == "" || currentKey == "local")
+                && (currentKey == nil || currentKey == "" || currentKey == "local" || currentKey == "magpie")
             if hasExistingKey && !isKeylessPlaceholder {
                 return .keyRequiredForNewHost
             }

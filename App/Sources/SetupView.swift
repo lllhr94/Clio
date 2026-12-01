@@ -16,13 +16,13 @@ private final class SetupDraft {
     var name = ""
     var modelName = ""
 
-    func secret(keyless: Bool) -> String {
+    func secret(for choice: Service) -> String {
         let typed = key.trimmingCharacters(in: .whitespacesAndNewlines)
-        return typed.isEmpty && keyless ? "local" : typed
+        return typed.isEmpty && choice.keyless ? (choice.defaultKey ?? "local") : typed
     }
 
     func address(for choice: Service, region: Int) -> String {
-        if choice.custom { return baseURL.trimmingCharacters(in: .whitespacesAndNewlines) }
+        if choice.custom || choice.editableAddress { return baseURL.trimmingCharacters(in: .whitespacesAndNewlines) }
         return choice.addresses[min(region, choice.addresses.count - 1)].url
     }
 }
@@ -38,13 +38,22 @@ struct SetupView: View {
     private let preset: Service?
     @State private var saveTask: Task<Void, Never>?
 
-    init(team: TeamModel, first: Bool = false, welcomeOnly: Bool = false, preset: Service? = nil, onDone: @escaping () -> Void) {
+    init(
+        team: TeamModel,
+        first: Bool = false,
+        welcomeOnly: Bool = false,
+        preset: Service? = nil,
+        initialKind: Endpoint.Kind? = nil,
+        onDone: @escaping () -> Void
+    ) {
         self.team = team
         self.first = first
         self.welcomeOnly = welcomeOnly
         self.preset = preset
         self.onDone = onDone
-        _choice = State(initialValue: preset ?? Service.catalog[0])
+        let initial = preset ?? Service.catalog[0]
+        _choice = State(initialValue: initial)
+        _selectedKind = State(initialValue: initialKind ?? initial.kind)
     }
 
     private enum Step { case welcome, service, done }
@@ -52,6 +61,7 @@ struct SetupView: View {
     @Environment(\.openURL) private var openURL
     @State private var step: Step = .service
     @State private var choice: Service
+    @State private var selectedKind: Endpoint.Kind
     @State private var region = 0
     @State private var draft = SetupDraft()
     @State private var busy = false
@@ -68,6 +78,13 @@ struct SetupView: View {
     @FocusState private var keyFocused: Bool
 
     private var custom: Bool { choice.custom }
+    private var showsEditableAddress: Bool { choice.custom || choice.editableAddress }
+    private var showsProtocolSwitch: Bool { choice.id == "magpie" || choice.custom }
+    private var effectiveChoice: Service {
+        var copy = choice
+        if showsProtocolSwitch { copy.kind = selectedKind }
+        return copy
+    }
 
     var body: some View {
         ZStack {
@@ -80,7 +97,10 @@ struct SetupView: View {
         }
         .onGeometryChange(for: CGSize.self) { $0.size } action: { onboardingSize = $0 }
         .animation(Ink.Motion.unfold, value: step)
-        .onAppear { step = first && !UserDefaults.standard.bool(forKey: Self.introSeen) ? .welcome : .service }
+        .onAppear {
+            step = first && !UserDefaults.standard.bool(forKey: Self.introSeen) ? .welcome : .service
+            seedAddressIfNeeded()
+        }
         .onDisappear { saveTask?.cancel() }
     }
 
@@ -202,7 +222,7 @@ struct SetupView: View {
             .background {
                 SetupFetchDriver(
                     draft: draft,
-                    choice: choice,
+                    choice: effectiveChoice,
                     region: region,
                     loadCatalog: { try await ServiceOnboardingEngine.loadCatalog(for: $0, secret: $1) },
                     onFetching: { fetching = $0 },
@@ -228,14 +248,14 @@ struct SetupView: View {
                 }
                 Group {
                     servicePicker
-                    SetupKeyField(draft: draft, choice: choice, keyFocused: $keyFocused, helpURL: helpURL) {
+                    SetupKeyField(draft: draft, choice: effectiveChoice, keyFocused: $keyFocused, helpURL: helpURL) {
                         openURL($0)
                     }
                     modelPicker
                 }
                 .disabled(busy)
                 adviceCard
-                SetupConnectButton(draft: draft, choice: choice, fetched: fetched, pickedCount: picked.count, busy: busy, connect: connect)
+                SetupConnectButton(draft: draft, choice: effectiveChoice, fetched: fetched, pickedCount: picked.count, busy: busy, connect: connect)
             }
             .padding(.horizontal, Ink.Space.page)
             .padding(.vertical, Ink.Space.xl)
@@ -246,6 +266,10 @@ struct SetupView: View {
         .scrollIndicators(.hidden)
         .onChange(of: draft.key) { clearCatalog() }
         .onChange(of: draft.baseURL) { clearCatalog() }
+        .onChange(of: selectedKind) { _, next in
+            adjustMagpieAddress(for: next)
+            clearCatalog()
+        }
     }
 
     private var serviceHeading: some View {
@@ -291,12 +315,26 @@ struct SetupView: View {
             .transition(.opacity)
         }
 
-        if custom {
-            SetupCustomAddressFields(draft: draft, choice: choice)
+        if showsProtocolSwitch {
+            VStack(alignment: .leading, spacing: Ink.Space.s) {
+                FieldTitle(text: L.t("settings.apiType"), note: effectiveChoice.kind.addressHint)
+                SlidingCapsuleControl(
+                    selection: $selectedKind,
+                    options: Endpoint.Kind.selectableKinds,
+                    compact: true
+                ) { kind in
+                    kind.shortProtocolTitle
+                }
+            }
+            .transition(.opacity)
+        }
+
+        if showsEditableAddress {
+            SetupCustomAddressFields(draft: draft, choice: effectiveChoice)
                 .transition(.opacity.combined(with: .move(edge: .top)))
         }
 
-        if custom || choice.asksModel {
+        if showsEditableAddress || choice.asksModel {
             SetupModelNameField(
                 draft: draft,
                 note: choice.asksModel ? "这家要你自己填" : "可以不填，会自动去拿列表",
@@ -353,7 +391,27 @@ struct SetupView: View {
 
     private var helpURL: URL? { choice.keyPage.flatMap { URL(string: $0) } }
 
-    private var address: String { draft.address(for: choice, region: region) }
+    private var address: String { draft.address(for: effectiveChoice, region: region) }
+
+    private func seedAddressIfNeeded() {
+        guard choice.editableAddress, draft.baseURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        draft.baseURL = choice.baseURL
+        adjustMagpieAddress(for: selectedKind)
+    }
+
+    private func adjustMagpieAddress(for kind: Endpoint.Kind) {
+        guard choice.id == "magpie" else { return }
+        var trimmed = draft.baseURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        while trimmed.hasSuffix("/") { trimmed.removeLast() }
+        if kind == .anthropic {
+            if trimmed.hasSuffix("/v1") {
+                draft.baseURL = String(trimmed.dropLast(3))
+            }
+        } else if !trimmed.hasSuffix("/v1") {
+            draft.baseURL = trimmed + "/v1"
+        }
+    }
 
     private func selectService(_ item: Service) {
         guard item.id != choice.id else { return }
@@ -362,7 +420,11 @@ struct SetupView: View {
             draft.key = ""
             draft.modelName = ""
             choice = item
+            selectedKind = item.kind
             region = 0
+            if item.editableAddress {
+                draft.baseURL = item.baseURL
+            }
             clearCatalog()
         }
     }
@@ -418,11 +480,12 @@ struct SetupView: View {
     // MARK: Connecting
 
     private func connect() {
-        let secret = draft.secret(keyless: choice.keyless)
+        let activeChoice = effectiveChoice
+        let secret = draft.secret(for: activeChoice)
         let typed = draft.modelName.trimmingCharacters(in: .whitespacesAndNewlines)
         let given = draft.name.trimmingCharacters(in: .whitespacesAndNewlines)
-        let service = custom ? nil : choice
-        let draftEndpoint = ServiceOnboardingEngine.endpoint(for: choice, address: address, name: given, in: team)
+        let service = activeChoice.custom ? nil : activeChoice
+        let draftEndpoint = ServiceOnboardingEngine.endpoint(for: activeChoice, address: address, name: given, in: team)
         let fetched = self.fetched
         let picked = self.picked
         let imageModels = fetchedImageModels
@@ -492,9 +555,16 @@ enum ServiceOnboardingEngine {
     }
 
     static func endpoint(for choice: Service, address: String, name: String, in team: TeamModel) -> Endpoint {
-        let id = choice.custom || team.settings.endpoints.contains(where: { $0.id == choice.id })
+        let id = choice.custom || choice.editableAddress || team.settings.endpoints.contains(where: { $0.id == choice.id })
             ? "\(choice.custom ? "custom" : choice.id)-\(UUID().uuidString.lowercased())" : choice.id
-        var title = choice.custom ? (name.isEmpty ? (URL(string: address)?.host ?? L.t("services.customName")) : name) : choice.name
+        var title: String
+        if choice.custom {
+            title = name.isEmpty ? (URL(string: address)?.host ?? L.t("services.customName")) : name
+        } else if choice.editableAddress {
+            title = name.isEmpty ? choice.name : name
+        } else {
+            title = choice.name
+        }
         if team.settings.endpoints.contains(where: { $0.name == title }) { title += " 2" }
         return Endpoint(id: id, name: title, kind: choice.kind, baseURL: address, models: [], service: choice.custom ? nil : choice.id)
     }
@@ -617,25 +687,59 @@ private struct SetupCustomAddressFields: View {
         return base + choice.kind.defaultRoutePath
     }
 
+    private var addressNote: String {
+        if choice.id == "magpie" {
+            return L.t("services.magpieAddressNote")
+        }
+        if choice.keyless {
+            return "电脑的局域网地址加端口：Ollama 是 http://电脑IP:11434/v1，LM Studio 是 http://电脑IP:1234/v1。Ollama 要先设 OLLAMA_HOST=0.0.0.0 才让手机连"
+        }
+        return choice.kind.addressHint
+    }
+
+    private var namePlaceholder: String {
+        if choice.id == "magpie" { return "Magpie（喜鹊）" }
+        return choice.keyless ? "称呼，比如 我的 4090" : "称呼，比如 我的中转站"
+    }
+
+    private var urlPlaceholder: String {
+        if choice.id == "magpie" {
+            return choice.kind == .anthropic ? "http://192.168.1.8:3425" : "http://192.168.1.8:3425/v1"
+        }
+        return choice.keyless ? "http://192.168.1.10:11434/v1" : "https://…"
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: Ink.Space.s) {
             FieldTitle(
                 text: L.t("settings.serviceAddress"),
-                note: choice.keyless
-                    ? "电脑的局域网地址加端口：Ollama 是 http://电脑IP:11434/v1，LM Studio 是 http://电脑IP:1234/v1。Ollama 要先设 OLLAMA_HOST=0.0.0.0 才让手机连"
-                    : choice.kind.addressHint
+                note: addressNote
             )
-            TextField(choice.keyless ? "称呼，比如 我的 4090" : "称呼，比如 我的中转站", text: $draft.name)
+            TextField(namePlaceholder, text: $draft.name)
                 .paperField()
-            TextField(choice.keyless ? "http://192.168.1.10:11434/v1" : "https://…", text: $draft.baseURL)
+            TextField(urlPlaceholder, text: $draft.baseURL)
                 .keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled()
                 .paperField()
             if draft.baseURL.hasPrefix("http") {
-                Text("实际请求：" + finalURL)
-                    .font(Ink.mono(Ink.Size.small)).foregroundStyle(Ink.inkFaint)
-                    .padding(.leading, Ink.Space.xs)
+                HStack(spacing: 0) {
+                    Text(baseTrimmed)
+                        .foregroundStyle(Ink.inkSoft)
+                    Text(choice.kind.defaultRoutePath)
+                        .foregroundStyle(Ink.accent)
+                }
+                .font(Ink.mono(Ink.Size.small))
+                .padding(.horizontal, Ink.Space.m)
+                .padding(.vertical, Ink.Space.xs)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(Ink.surfaceSubtle, in: RoundedRectangle(cornerRadius: Ink.Radius.small, style: .continuous))
             }
         }
+    }
+
+    private var baseTrimmed: String {
+        var base = address
+        while base.hasSuffix("/") { base.removeLast() }
+        return base
     }
 }
 
@@ -678,16 +782,21 @@ private struct SetupKeyField: View {
     var body: some View {
         VStack(alignment: .leading, spacing: Ink.Space.s) {
             HStack {
-                FieldTitle(text: L.t("settings.apiKey"), note: choice.keyless ? "本地的一般不用，空着就行" : "只存在这台手机的钥匙串里")
+                FieldTitle(
+                    text: L.t("settings.apiKey"),
+                    note: choice.id == "magpie"
+                        ? L.t("services.magpieKeyNote")
+                        : (choice.keyless ? "本地的一般不用，空着就行" : "只存在这台手机的钥匙串里")
+                )
                 Spacer()
                 if let helpURL {
-                    Button("去哪拿？") { openHelpURL(helpURL) }
+                    Button(choice.id == "magpie" ? L.t("services.officialSite") : "去哪拿？") { openHelpURL(helpURL) }
                         .font(.system(size: Ink.Size.small, weight: .semibold))
                         .foregroundStyle(Ink.accent)
                 }
             }
             HStack(spacing: Ink.Space.s) {
-                SecureField("sk-…", text: $draft.key)
+                SecureField(choice.defaultKey ?? "sk-…", text: $draft.key)
                     .font(Ink.mono(Ink.Size.body))
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
@@ -768,8 +877,8 @@ private struct SetupConnectButton: View {
     let connect: () -> Void
 
     private var canConnect: Bool {
-        guard !busy, !draft.secret(keyless: choice.keyless).isEmpty else { return false }
-        if choice.custom, !draft.baseURL.hasPrefix("http") { return false }
+        guard !busy, !draft.secret(for: choice).isEmpty else { return false }
+        if choice.custom || choice.editableAddress, !draft.baseURL.hasPrefix("http") { return false }
         if let fetched, !fetched.isEmpty { return pickedCount > 0 }
         if choice.asksModel, draft.modelName.trimmingCharacters(in: .whitespaces).isEmpty { return false }
         return true
@@ -810,8 +919,8 @@ private struct SetupFetchDriver: View {
     let onResult: (Result) -> Void
 
     private var address: String { draft.address(for: choice, region: region) }
-    private var secret: String { draft.secret(keyless: choice.keyless) }
-    private var fetchKey: String { "\(choice.id)|\(address)|\(draft.key.trimmingCharacters(in: .whitespacesAndNewlines))" }
+    private var secret: String { draft.secret(for: choice) }
+    private var fetchKey: String { "\(choice.id)|\(choice.kind.rawValue)|\(address)|\(draft.key.trimmingCharacters(in: .whitespacesAndNewlines))" }
 
     var body: some View {
         Color.clear
