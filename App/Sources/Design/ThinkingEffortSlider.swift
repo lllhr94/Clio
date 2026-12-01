@@ -298,11 +298,14 @@ struct ThinkingEffortSlider: View {
                 // Tactile paper-white thumb knob (shown when an explicit stop is active or dragging)
                 if let center = thumbCenterX {
                     Circle()
-                        .fill(colorScheme == .dark ? Ink.ink : Color.white)
-                        .shadow(color: Color.black.opacity(0.16), radius: 4, x: 0, y: 1.5)
+                        .fill(Color.white)
+                        .shadow(color: Color.black.opacity(colorScheme == .dark ? 0.30 : 0.16), radius: 4, x: 0, y: 1.5)
                         .frame(width: thumbDiameter, height: thumbDiameter)
                         .overlay(
-                            Circle().strokeBorder(Ink.rule.opacity(0.5), lineWidth: 0.75)
+                            Circle().strokeBorder(
+                                colorScheme == .dark ? Color.clear : Ink.rule.opacity(0.45),
+                                lineWidth: 0.75
+                            )
                         )
                         .position(x: center, y: trackHeight * 0.5)
                 }
@@ -461,9 +464,625 @@ struct ThinkingEffortSlider: View {
     private func dotColor(isSelected: Bool, isUnderFill: Bool) -> Color {
         if isSelected { return .clear }
         if isUnderFill {
-            return colorScheme == .dark ? Ink.paper.opacity(0.55) : Color.white.opacity(0.65)
+            return Color.white.opacity(0.48)
         }
-        return Ink.inkFaint.opacity(0.45)
+        return colorScheme == .dark ? Color.white.opacity(0.36) : Ink.inkSoft.opacity(0.58)
+    }
+
+    private func stepSelection(direction: AccessibilityAdjustmentDirection) {
+        guard !model.stops.isEmpty else { return }
+        switch direction {
+        case .increment:
+            if let current = model.activeIndex {
+                let next = min(model.stops.count - 1, current + 1)
+                if next != current {
+                    Haptics.tick(0.55)
+                    onSelect(model.stops[next])
+                }
+            } else {
+                Haptics.tick(0.55)
+                onSelect(model.stops[0])
+            }
+        case .decrement:
+            if let current = model.activeIndex {
+                if current > 0 {
+                    Haptics.tick(0.55)
+                    onSelect(model.stops[current - 1])
+                } else {
+                    Haptics.tick(0.45)
+                    onSelect(.inheritDefault)
+                }
+            }
+        @unknown default:
+            break
+        }
+    }
+}
+
+/// Pure indicator rules mapping a model's real offered thinking stops and saved choice into
+/// a clean speedometer-dial gauge state and needle angle for the composer button.
+enum ThinkingDepthIndicator {
+    enum GaugeState: Equatable, Sendable {
+        case off
+        case inheritDefault
+        case active(progress: Double)
+        case unfulfilled
+    }
+
+    nonisolated static func gaugeState(
+        offeredSelections: [ThinkingSelection],
+        savedSelection: ThinkingSelection
+    ) -> GaugeState {
+        let model = ThinkingSliderModel(offeredSelections: offeredSelections, savedSelection: savedSelection)
+        if model.isUnfulfilled { return .unfulfilled }
+        if savedSelection.isDefault { return .inheritDefault }
+        if savedSelection == .explicitOff { return .off }
+        let positiveStops = model.stops.filter { $0 != .explicitOff }
+        guard !positiveStops.isEmpty else { return .inheritDefault }
+        if positiveStops.count == 1 {
+            return .active(progress: 0.85)
+        }
+        let idx = positiveStops.firstIndex(of: savedSelection) ?? (positiveStops.count - 1)
+        let progress = Double(idx) / Double(positiveStops.count - 1)
+        return .active(progress: progress)
+    }
+
+    /// Polar needle angle in SwiftUI degrees (`0°` = 3 o'clock, `90°` = 6 o'clock, `270°` = 12 o'clock)
+    /// sweeping clockwise across the open-bottom 260° dial (`140°` ... `400°`).
+    nonisolated static func needleAngleDegrees(for state: GaugeState) -> Double {
+        switch state {
+        case .off:
+            return 148
+        case .inheritDefault:
+            return 270
+        case .active(let progress):
+            let clamped = min(1, max(0, progress))
+            return 195 + clamped * 197
+        case .unfulfilled:
+            return 270
+        }
+    }
+}
+
+private struct ThinkingGaugeArcShape: Shape {
+    func path(in rect: CGRect) -> Path {
+        let center = CGPoint(x: rect.midX, y: rect.midY + rect.height * 0.04)
+        let radius = min(rect.width, rect.height) * 0.43
+        var path = Path()
+        path.addArc(
+            center: center,
+            radius: radius,
+            startAngle: .degrees(138),
+            endAngle: .degrees(402),
+            clockwise: false
+        )
+        return path
+    }
+}
+
+private struct ThinkingGaugePivotShape: Shape {
+    func path(in rect: CGRect) -> Path {
+        let center = CGPoint(x: rect.midX, y: rect.midY + rect.height * 0.08)
+        let pivotR = min(rect.width, rect.height) * 0.115
+        let circleRect = CGRect(
+            x: center.x - pivotR,
+            y: center.y - pivotR,
+            width: pivotR * 2,
+            height: pivotR * 2
+        )
+        var path = Path()
+        path.addEllipse(in: circleRect)
+        return path
+    }
+}
+
+private struct ThinkingGaugeNeedleShape: Shape {
+    var angleDegrees: Double
+
+    var animatableData: Double {
+        get { angleDegrees }
+        set { angleDegrees = newValue }
+    }
+
+    func path(in rect: CGRect) -> Path {
+        let center = CGPoint(x: rect.midX, y: rect.midY + rect.height * 0.08)
+        let minSide = min(rect.width, rect.height)
+        let startR = minSide * 0.115
+        let endR = minSide * 0.34
+        let rad = angleDegrees * .pi / 180
+        let cosA = cos(rad)
+        let sinA = sin(rad)
+        var path = Path()
+        path.move(to: CGPoint(x: center.x + cosA * startR, y: center.y + sinA * startR))
+        path.addLine(to: CGPoint(x: center.x + cosA * endR, y: center.y + sinA * endR))
+        return path
+    }
+}
+
+/// Minimal speedometer-dial gauge icon for the composer bar (open-bottom arc + hollow center pivot + live needle).
+struct ThinkingGaugeGlyph: View {
+    let state: ThinkingDepthIndicator.GaugeState
+    var highlighted: Bool = false
+    var size: CGFloat = 20
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private var strokeColor: Color {
+        if state == .unfulfilled { return Ink.warn }
+        if highlighted { return Ink.accent }
+        switch state {
+        case .active:
+            return Ink.accent
+        case .inheritDefault:
+            return Ink.inkSoft
+        case .off:
+            return Ink.inkFaint.opacity(0.68)
+        case .unfulfilled:
+            return Ink.warn
+        }
+    }
+
+    var body: some View {
+        let angle = ThinkingDepthIndicator.needleAngleDegrees(for: state)
+        let strokeW = max(1.5, size * 0.095)
+        ZStack {
+            ThinkingGaugeArcShape()
+                .stroke(strokeColor, style: StrokeStyle(lineWidth: strokeW, lineCap: .round))
+            ThinkingGaugePivotShape()
+                .stroke(strokeColor, style: StrokeStyle(lineWidth: strokeW * 0.88))
+            ThinkingGaugeNeedleShape(angleDegrees: angle)
+                .stroke(strokeColor, style: StrokeStyle(lineWidth: strokeW * 0.92, lineCap: .round))
+        }
+        .frame(width: size, height: size)
+        .animation(reduceMotion ? nil : Ink.Motion.quick, value: angle)
+        .animation(reduceMotion ? nil : Ink.Motion.quick, value: strokeColor)
+    }
+}
+
+/// Floating frosted-backdrop horizontal capsule thinking-depth selector sitting cleanly above the keyboard/composer
+/// without dismissing keyboard focus or resizing the chat list.
+struct CodexThinkingSliderOverlay: View {
+    let model: ThinkingSliderModel
+    var modelLabel: String? = nil
+    var canProbeDisable: Bool = false
+    var isProbing: Bool = false
+    var probeNote: String? = nil
+    let onSelect: (ThinkingSelection) -> Void
+    var onProbeDisable: (() -> Void)? = nil
+    let onDismiss: () -> Void
+
+    private enum DragAxis {
+        case undecided
+        case horizontal
+        case verticalDismiss
+    }
+
+    @State private var dragIndex: Int?
+    @State private var dragProgress: CGFloat?
+    @State private var dragAxis: DragAxis = .undecided
+    @State private var pendingSelection: ThinkingSelection?
+    @State private var rubberBand: CGFloat = 0
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.colorScheme) private var colorScheme
+
+    private var displayedIndex: Int? {
+        if let dragIndex { return dragIndex }
+        if let pendingSelection {
+            if pendingSelection.isDefault { return nil }
+            if let idx = model.stops.firstIndex(of: pendingSelection) { return idx }
+        }
+        return model.activeIndex
+    }
+
+    private var displayedTitle: String {
+        if let idx = displayedIndex, idx >= 0, idx < model.stops.count {
+            return model.stops[idx].title
+        }
+        return model.headerTitle
+    }
+
+    private var isOffDisplayed: Bool {
+        if let idx = displayedIndex, idx >= 0, idx < model.stops.count {
+            return model.stops[idx] == .explicitOff
+        }
+        return false
+    }
+
+    private var outerHeight: CGFloat { 62 * UIScale.factor }
+    private var shellInset: CGFloat { 7 * UIScale.factor }
+    private var innerHeight: CGFloat { outerHeight - shellInset * 2 }
+    private var thumbDiameter: CGFloat { innerHeight - 8 * UIScale.factor }
+
+    var body: some View {
+        ZStack(alignment: .bottom) {
+            // Full-bleed frosted blur backdrop; tapping anywhere outside dismisses without touching keyboard focus.
+            ZStack {
+                Rectangle()
+                    .fill(.ultraThinMaterial)
+                colorScheme == .dark
+                    ? Color.black.opacity(0.36)
+                    : Ink.paper.opacity(0.36)
+            }
+            .ignoresSafeArea()
+            .contentShape(Rectangle())
+            .onTapGesture {
+                Haptics.light()
+                onDismiss()
+            }
+
+            VStack(spacing: Ink.Space.l) {
+                titleHeader
+                    .contentShape(Rectangle())
+                    .gesture(
+                        DragGesture(minimumDistance: 24, coordinateSpace: .local)
+                            .onEnded { value in
+                                if value.translation.height > 32 && abs(value.translation.height) > abs(value.translation.width) * 1.35 {
+                                    onDismiss()
+                                }
+                            }
+                    )
+                if model.hasAdjustableStops {
+                    VStack(spacing: Ink.Space.s) {
+                        doubleShellSlider
+                        stopLabelsRow
+                    }
+                }
+                if model.isUnfulfilled {
+                    unfulfilledBanner
+                }
+                if canProbeDisable || isProbing || probeNote != nil {
+                    probeRow
+                }
+            }
+            .padding(.horizontal, Ink.Space.page)
+            .padding(.bottom, 18 * UIScale.factor)
+            .transition(
+                (reduceMotion || ClioTransition.shouldSimplifyMotion)
+                    ? .opacity
+                    : .opacity.combined(with: .move(edge: .bottom))
+            )
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityAddTraits(.isModal)
+        .onChange(of: model.savedSelection) { _, _ in
+            pendingSelection = nil
+        }
+        .onChange(of: model.stops) { _, _ in
+            if let pending = pendingSelection, !pending.isDefault, !model.stops.contains(pending) {
+                pendingSelection = nil
+            }
+        }
+    }
+
+    private var titleHeader: some View {
+        ZStack {
+            VStack(spacing: 3 * UIScale.factor) {
+                Text(displayedTitle)
+                    .font(.system(size: Ink.Size.title, weight: .semibold))
+                    .foregroundStyle(model.isUnfulfilled && dragIndex == nil ? Ink.warn : Ink.ink)
+                    .contentTransition(.numericText())
+                    .animation(reduceMotion ? nil : Ink.Motion.quick, value: displayedTitle)
+                if let modelLabel, !modelLabel.isEmpty {
+                    Text(modelLabel)
+                        .font(Ink.mono(Ink.Size.micro, weight: .medium))
+                        .foregroundStyle(Ink.inkSoft)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                }
+            }
+            .padding(.horizontal, 44 * UIScale.factor)
+
+            if model.canResetToDefault {
+                HStack {
+                    Spacer(minLength: 0)
+                    Button {
+                        Haptics.tick(0.45)
+                        dragIndex = nil
+                        dragProgress = nil
+                        pendingSelection = model.savedSelection.isDefault ? nil : .inheritDefault
+                        onSelect(.inheritDefault)
+                    } label: {
+                        Image(systemName: "arrow.counterclockwise")
+                            .font(.system(size: Ink.Size.small, weight: .semibold))
+                            .foregroundStyle(Ink.inkSoft)
+                            .frame(width: 32 * UIScale.factor, height: 32 * UIScale.factor)
+                            .background(
+                                colorScheme == .dark ? Color.white.opacity(0.10) : Ink.paperRaised.opacity(0.90),
+                                in: Circle()
+                            )
+                            .overlay(
+                                Circle().strokeBorder(
+                                    colorScheme == .dark ? Color.white.opacity(0.14) : Ink.rule,
+                                    lineWidth: 0.75
+                                )
+                            )
+                    }
+                    .buttonStyle(PressStyle(haptic: false, grow: 6))
+                    .accessibilityLabel(L.t("thinking.resetDefault"))
+                }
+            }
+        }
+    }
+
+    private var doubleShellSlider: some View {
+        ZStack {
+            Capsule(style: .continuous)
+                .fill(colorScheme == .dark ? Color.white.opacity(0.08) : Ink.paperRaised.opacity(0.92))
+                .shadow(
+                    color: Color.black.opacity(colorScheme == .dark ? 0.36 : 0.10),
+                    radius: 18,
+                    x: 0,
+                    y: 6
+                )
+                .overlay(
+                    Capsule(style: .continuous)
+                        .strokeBorder(
+                            colorScheme == .dark ? Color.white.opacity(0.15) : Ink.rule,
+                            lineWidth: 1
+                        )
+                )
+
+            GeometryReader { geo in
+                let width = max(innerHeight, geo.size.width)
+                let pad = 4 * UIScale.factor
+                let minCenter = pad + thumbDiameter * 0.5
+                let maxCenter = max(minCenter, width - pad - thumbDiameter * 0.5)
+                let span = max(0, maxCenter - minCenter)
+                let count = model.stops.count
+                let activeNorm: CGFloat? = {
+                    if let dragProgress { return dragProgress }
+                    if let idx = displayedIndex {
+                        return ThinkingSliderModel.normalizedPosition(forIndex: idx, count: count)
+                    }
+                    return nil
+                }()
+                let thumbCenterX: CGFloat? = activeNorm.map { minCenter + span * $0 }
+                let fillWidth: CGFloat = {
+                    guard let center = thumbCenterX else { return 0 }
+                    return min(width, max(innerHeight, center + thumbDiameter * 0.5 + pad))
+                }()
+
+                ZStack(alignment: .leading) {
+                    Capsule(style: .continuous)
+                        .fill(colorScheme == .dark ? Color.white.opacity(0.06) : Ink.mine.opacity(0.92))
+
+                    if let activeNorm {
+                        Capsule(style: .continuous)
+                            .fill(overlayFillGradient(normalized: activeNorm, isOff: isOffDisplayed))
+                            .frame(width: fillWidth, height: innerHeight)
+                    }
+
+                    ForEach(Array(model.stops.enumerated()), id: \.offset) { idx, _ in
+                        let norm = ThinkingSliderModel.normalizedPosition(forIndex: idx, count: count)
+                        let dotX = minCenter + span * norm
+                        let isSelectedDot = displayedIndex == idx
+                        let isUnderFill = activeNorm.map { norm <= $0 + 0.001 } ?? false
+                        Circle()
+                            .fill(overlayDotColor(isSelected: isSelectedDot, isUnderFill: isUnderFill))
+                            .frame(width: 6.5 * UIScale.factor, height: 6.5 * UIScale.factor)
+                            .position(x: dotX, y: innerHeight * 0.5)
+                            .opacity(isSelectedDot ? 0 : 1)
+                    }
+
+                    if let center = thumbCenterX {
+                        Circle()
+                            .fill(Color.white)
+                            .shadow(
+                                color: Color.black.opacity(colorScheme == .dark ? 0.34 : 0.18),
+                                radius: 5,
+                                x: 0,
+                                y: 1.5
+                            )
+                            .frame(width: thumbDiameter, height: thumbDiameter)
+                            .overlay(
+                                Circle().strokeBorder(
+                                    colorScheme == .dark ? Color.clear : Ink.rule.opacity(0.35),
+                                    lineWidth: 0.75
+                                )
+                            )
+                            .position(x: center, y: innerHeight * 0.5)
+                    }
+                }
+                .contentShape(Capsule(style: .continuous))
+                .gesture(
+                    DragGesture(minimumDistance: 0)
+                        .onChanged { value in
+                            guard count > 0 else { return }
+                            let dx = abs(value.translation.width)
+                            let dy = value.translation.height
+                            if dragAxis == .undecided {
+                                if dy > 14 && dy > dx * 1.35 {
+                                    dragAxis = .verticalDismiss
+                                    dragIndex = nil
+                                    dragProgress = nil
+                                    rubberBand = 0
+                                    return
+                                }
+                                if dx > 6 && dx >= abs(dy) {
+                                    dragAxis = .horizontal
+                                } else if dy > 8 && dy > dx * 1.2 {
+                                    // Hold off mutating slider position while a downward swipe is forming.
+                                    return
+                                }
+                            }
+                            guard dragAxis != .verticalDismiss else { return }
+                            let rawX = value.location.x
+                            let norm: CGFloat = span > 0 ? min(1, max(0, (rawX - minCenter) / span)) : 1
+                            let snapped = ThinkingSliderModel.stopIndex(forNormalizedX: norm, count: count)
+                            let prev = dragIndex ?? model.activeIndex
+                            if prev != snapped {
+                                Haptics.tick(0.55)
+                            }
+                            dragIndex = snapped
+                            dragProgress = norm
+                            rubberBand = (reduceMotion || ClioTransition.shouldSimplifyMotion)
+                                ? 0
+                                : ThinkingSliderModel.rubberBandOffset(rawX: rawX, minX: minCenter, maxX: maxCenter)
+                        }
+                        .onEnded { value in
+                            defer { dragAxis = .undecided }
+                            guard count > 0 else { return }
+                            let dx = abs(value.translation.width)
+                            let dy = value.translation.height
+                            if dragAxis == .verticalDismiss || (dy > 32 && dy > dx * 1.35) {
+                                dragIndex = nil
+                                dragProgress = nil
+                                rubberBand = 0
+                                if dy > 32 {
+                                    Haptics.light()
+                                    onDismiss()
+                                }
+                                return
+                            }
+                            let rawX = value.location.x
+                            let norm: CGFloat = span > 0 ? min(1, max(0, (rawX - minCenter) / span)) : 1
+                            let snapped = ThinkingSliderModel.stopIndex(forNormalizedX: norm, count: count)
+                            let chosen = model.stops[snapped]
+                            let settleAnimation: Animation? = (reduceMotion || ClioTransition.shouldSimplifyMotion)
+                                ? nil
+                                : .spring(response: 0.26, dampingFraction: 0.82)
+                            pendingSelection = (chosen == model.savedSelection) ? nil : chosen
+                            withAnimation(settleAnimation) {
+                                dragIndex = nil
+                                dragProgress = nil
+                                rubberBand = 0
+                            }
+                            onSelect(chosen)
+                        }
+                )
+            }
+            .frame(height: innerHeight)
+            .padding(.horizontal, shellInset)
+        }
+        .frame(height: outerHeight)
+        .offset(x: rubberBand)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(L.t("chatHub.thinking"))
+        .accessibilityValue(displayedTitle)
+        .accessibilityAdjustableAction { direction in
+            stepSelection(direction: direction)
+        }
+    }
+
+    private var stopLabelsRow: some View {
+        HStack(spacing: 0) {
+            ForEach(Array(model.stops.enumerated()), id: \.offset) { idx, stop in
+                let isCurrent = displayedIndex == idx
+                let alignment: Alignment = {
+                    if model.stops.count == 1 { return .center }
+                    if idx == 0 { return .leading }
+                    if idx == model.stops.count - 1 { return .trailing }
+                    return .center
+                }()
+                Button {
+                    Haptics.tick(0.55)
+                    pendingSelection = (stop == model.savedSelection) ? nil : stop
+                    onSelect(stop)
+                } label: {
+                    Text(stop.title)
+                        .font(.system(size: Ink.Size.micro, weight: isCurrent ? .semibold : .regular))
+                        .foregroundStyle(isCurrent ? Ink.ink : Ink.inkSoft)
+                        .lineLimit(1)
+                        .frame(maxWidth: .infinity, alignment: alignment)
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(.horizontal, shellInset + 8 * UIScale.factor)
+    }
+
+    private var unfulfilledBanner: some View {
+        HStack(spacing: Ink.Space.s) {
+            Text("当前模型暂不支持「\(model.savedSelection.title)」，已保留原设定。")
+                .font(.system(size: Ink.Size.micro))
+                .foregroundStyle(Ink.warn)
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 0)
+            Button {
+                Haptics.light()
+                onSelect(.inheritDefault)
+            } label: {
+                Text(L.t("thinking.resetDefault"))
+                    .font(.system(size: Ink.Size.micro, weight: .semibold))
+                    .foregroundStyle(Ink.accent)
+                    .padding(.horizontal, Ink.Space.s)
+                    .padding(.vertical, Ink.Space.xs)
+                    .background(Ink.accentWash, in: Capsule(style: .continuous))
+            }
+            .buttonStyle(PressStyle(haptic: false))
+        }
+        .padding(.horizontal, Ink.Space.m)
+        .padding(.vertical, Ink.Space.s)
+        .background(
+            colorScheme == .dark ? Color.white.opacity(0.08) : Ink.paperRaised.opacity(0.90),
+            in: RoundedRectangle(cornerRadius: Ink.Radius.small, style: .continuous)
+        )
+    }
+
+    private var probeRow: some View {
+        VStack(spacing: Ink.Space.xs) {
+            if canProbeDisable, let onProbeDisable {
+                Button {
+                    Haptics.tick(0.45)
+                    onProbeDisable()
+                } label: {
+                    HStack(spacing: Ink.Space.xs) {
+                        if isProbing {
+                            ProgressView()
+                                .controlSize(.mini)
+                                .tint(Ink.accent)
+                        } else {
+                            Image(systemName: "wand.and.stars")
+                                .font(.system(size: Ink.Size.micro, weight: .semibold))
+                        }
+                        Text(isProbing ? L.t("thinking.probingDisable") : L.t("thinking.probeDisable"))
+                            .font(.system(size: Ink.Size.micro, weight: .medium))
+                            .lineLimit(1)
+                    }
+                    .foregroundStyle(Ink.accent)
+                    .padding(.horizontal, Ink.Space.m)
+                    .padding(.vertical, Ink.Space.xs + 2)
+                    .background(Ink.accentWash, in: Capsule(style: .continuous))
+                }
+                .buttonStyle(PressStyle(haptic: false))
+                .disabled(isProbing)
+            }
+            if let probeNote, !probeNote.isEmpty {
+                Text(probeNote)
+                    .font(.system(size: Ink.Size.micro))
+                    .foregroundStyle(Ink.inkSoft)
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+
+    private func overlayFillGradient(normalized: CGFloat, isOff: Bool) -> LinearGradient {
+        if isOff {
+            return LinearGradient(
+                colors: [Ink.inkFaint.opacity(0.32), Ink.inkFaint.opacity(0.45)],
+                startPoint: .leading,
+                endPoint: .trailing
+            )
+        }
+        let startOpacity = 0.72 + 0.14 * Double(normalized)
+        let endOpacity = 0.92 + 0.08 * Double(normalized)
+        return LinearGradient(
+            colors: [
+                Ink.accent.opacity(startOpacity),
+                Ink.accent.opacity(endOpacity),
+            ],
+            startPoint: .leading,
+            endPoint: .trailing
+        )
+    }
+
+    private func overlayDotColor(isSelected: Bool, isUnderFill: Bool) -> Color {
+        if isSelected { return .clear }
+        if isUnderFill {
+            return Color.white.opacity(0.45)
+        }
+        return colorScheme == .dark ? Color.white.opacity(0.42) : Ink.inkSoft.opacity(0.62)
     }
 
     private func stepSelection(direction: AccessibilityAdjustmentDirection) {

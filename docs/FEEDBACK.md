@@ -234,6 +234,7 @@
 | 4 | 主流基础设置与聊天操作缺失（单条删除、多选、导出 PDF/长图、模型测速与 Top-P/Extra Body、快捷提示词、云端 TTS） | ✅ 0.38（batch-0.38） | 已补齐单条删除与 5 秒撤销、多选浮底栏、Markdown/PDF/长图三格式导出、`/` 提示词库、`EndpointProbe` TTFT 测速、模型搜索收藏、`Top-P`/惩罚项/安全 `Extra Body` 与统一 `SpeechPlayer`（含云端 TTS） |
 | 5 | 长按复制无反馈且页面跳动、单行输入局促、思考深度挡位不贴合各模型真实档数（如 DeepSeek V4 Flash 4 档） | ✅ 0.38（batch-0.38） | 已修复制零跳动与 iOS 26 编辑菜单 Toast 放行；升级 1–6 行自增高原生输入栏；上线纸墨 `ThinkingEffortSlider` 动态按模型真实档位排点并补齐 DeepSeek V4.1 规则 |
 | 6 | 正文直接输出手机上好看易懂的可视化图表（KPI、折线/柱图、评分矩阵、排行、结构树、流程图等） | ✅ 0.38（batch-0.38） | 上线双层可扩展正文可视化（层一 120Hz 原生 SwiftUI + `Swift Charts` + 无框语义表格；层二 `CardStyleKit v2` + 离线 CSP 沙盒 + 内置 MIT `mermaid.min.js`，支持全屏交互与横屏，设置可控） |
-| 7 | 聊天输入栏「＋」→「添加文件」选完点「打开」后无附件、无提示、无报错（P0 文件导入失效） | ✅ 0.38（batch-0.38，待真机复测） | 将原生 `UIDocumentPickerViewController` 上移至 `ChatPage` 顶层宿主并同步申请安全作用域租约，统一正式/闲谈/书案/系统分享导入链路、私有暂存+软链审计+`RENAME_EXCL` 独占发布与隐私诊断，补齐导入中进度反馈、部分失败提示和冷启动草稿合并 |
-| 8 | 思考深度拉条拖完动画往回弹且占输入区大片位置，希望换成更紧凑的图示和位置 | ✅ 0.38（batch-0.38，待真机复测） | 修复 `team` 订阅与签名刷新导致的回弹，并改为发送键左侧 `32pt` 阶梯墨条圆形图标按钮，点开直接用原生竖向胶囊 `StopRuler` 调节 |
+| 7 | 聊天输入栏「＋」→「添加文件」选完点「打开」后无反应/无附件（P0 文件导入失效） | ✅ 0.38（batch-0.38，待真机复测） | 顶层托管 `ChatDocumentPickerPresenter` 并改用 `UIDocumentPickerViewController(forOpeningContentTypes: [.data, .content, .package], asCopy: true)`、移除覆盖系统 `presentationController.delegate`、补显式所有权 `-Inbox` 清理与静默消失状态机，并统一正式/闲谈/书案/系统分享导入管线与隐私诊断 |
+| 8 | 思考深度拉条不回弹，保留美观横向胶囊滑杆并改为 Codex 风格仪表盘图标与毛玻璃浮层 | ✅ 0.38（batch-0.38，待真机复测） | 修复 `team` 订阅与 `pendingSelection` 消除回弹；发送键旁改为无重圈 Codex 风格动态指针仪表盘 `ThinkingGaugeGlyph`，点击在键盘上方弹出全屏毛玻璃双层横向胶囊滑杆 `CodexThinkingSliderOverlay`（方向锁定防误触、不收键盘不挤列表） |
 | 9 | 自由复制正文时内容仍会整体往下跳一下 | ✅ 0.38（batch-0.38，待真机复测） | `ChatRichTextView` 精确计算并补偿 CoreText 瓦片与 TextKit 2 首行基线差，同时在进入/复制/退出选区全程冻结列表滚动偏移 |
+| 10 | 水墨风主题（「淡墨」）概念探索 | 📋 已留记（待主人点头排期） | 已产出可交互预览页原型并留存设计要点（保留极简留白与宣纸微肌理，克制顶底轻水墨不喧宾夺主），暂不动正式代码 |

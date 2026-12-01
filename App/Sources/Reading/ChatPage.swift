@@ -111,6 +111,9 @@ struct ChatPage: View {
     /// How full the next request will be; worked out when the page opens and after each turn, not on every word.
     @State var contextMetrics = ChatContextMetrics()
     @State var usageOpen = false
+    @State var thinkingOverlayOpen = false
+    @State var probingThinkingModelKeys: Set<String> = []
+    @State var thinkingProbeNotesByModelKey: [String: String] = [:]
     @State var idleMood = ChatIdleMood()
     @State var notice = ChatComposerNotice()
     @State var followState = ChatFollowState()
@@ -981,10 +984,11 @@ struct ChatPage: View {
             effectiveBottomOcclusion: effectiveBottomOcclusion,
             hostViewportHeight: hostViewportHeight,
             topBarHeight: topBarHeight,
-            coveredByPage: side.choosingFresh || petSettingsOpen || roaming || approving != nil || tuningOpen || scanning || takingPhoto,
+            coveredByPage: side.choosingFresh || petSettingsOpen || roaming || approving != nil || tuningOpen || scanning || takingPhoto || thinkingOverlayOpen,
             baseSheetOpen: attaching || usageOpen || abilities || outlining || quoting != nil || savingNote != nil,
             typing: focusBinding,
             usageOpen: $usageOpen,
+            thinkingOverlayOpen: $thinkingOverlayOpen,
             attaching: $attaching,
             dockOpen: $dockOpen,
             askingStop: $askingStop,
@@ -1269,6 +1273,26 @@ struct ChatPage: View {
                     }
             }
         }
+        .overlay {
+            ZStack {
+                if thinkingOverlayOpen && (isRoom || trackMode == .formal) {
+                    ChatThinkingSliderOverlayHost(
+                        chat: chat,
+                        team: team,
+                        bot: bot,
+                        isOpen: $thinkingOverlayOpen,
+                        probingModelKeys: $probingThinkingModelKeys,
+                        probeNotesByModelKey: $thinkingProbeNotesByModelKey
+                    )
+                    .transition(.opacity)
+                }
+            }
+            .animation(
+                (calmPetMotion || ClioTransition.shouldSimplifyMotion) ? nil : Ink.Motion.quick,
+                value: thinkingOverlayOpen
+            )
+            .zIndex(20)
+        }
         .background {
             observers
             chromeLockObserver
@@ -1323,6 +1347,7 @@ struct ChatPage: View {
                 fileImportTasks.removeAll()
                 fileImportCountsByTask.removeAll()
                 fileImportRequest = nil
+                thinkingOverlayOpen = false
                 casualDraftBox.text = ""
                 casualDraftBox.didHandoffToFormal = false
                 consumePendingCasualTrackIfNeeded()
@@ -1680,6 +1705,7 @@ struct ChatPage: View {
         fileImportTasks.removeAll()
         fileImportCountsByTask.removeAll()
         fileImportRequest = nil
+        thinkingOverlayOpen = false
         selecting.removeAll()
         dictationSlot.cancelIfActive()
         SpeechPlayer.shared.stop()

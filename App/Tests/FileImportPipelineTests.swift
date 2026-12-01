@@ -522,11 +522,24 @@ final class FileImportPipelineTests: XCTestCase {
             (rootVC.presentedViewController as? UIDocumentPickerViewController) ?? coordinator.presentedPicker,
             "Expected UIDocumentPickerViewController to be presented on active UIWindowScene"
         )
+        XCTAssertEqual(
+            ChatDocumentPickerCoordinator.importContentTypes,
+            [.data, .content, .package],
+            "Document picker must cover regular files, content, and package bundles while excluding raw folders"
+        )
+        XCTAssertFalse(ChatDocumentPickerCoordinator.importContentTypes.contains(.folder))
         XCTAssertTrue(picker1.allowsMultipleSelection)
         XCTAssertTrue(picker1.delegate === coordinator)
+        XCTAssertFalse(
+            picker1.presentationController?.delegate === coordinator,
+            "Coordinator must never overwrite UIDocumentPickerViewController's internal presentationController delegate"
+        )
 
         // Unrelated stale picker delegate events must be ignored while picker1 is active.
-        let stalePicker = UIDocumentPickerViewController(forOpeningContentTypes: [.item], asCopy: false)
+        let stalePicker = UIDocumentPickerViewController(
+            forOpeningContentTypes: ChatDocumentPickerCoordinator.importContentTypes,
+            asCopy: true
+        )
         coordinator.documentPickerWasCancelled(stalePicker)
         XCTAssertEqual(cancelledCount, 0)
         XCTAssertNotNil(coordinator.activeRequest)
@@ -556,8 +569,8 @@ final class FileImportPipelineTests: XCTestCase {
         let req2 = ChatFileImportRequest(
             id: UUID(),
             opID: "live02",
-            origin: .casual,
-            targetChatKey: "bot-test"
+            origin: .study,
+            targetChatKey: "study"
         )
         coordinator.presentIfNeeded(req2, from: secondHost)
         let picker2 = try XCTUnwrap(
@@ -567,7 +580,121 @@ final class FileImportPipelineTests: XCTestCase {
         coordinator.documentPickerWasCancelled(picker2)
         XCTAssertEqual(cancelledCount, 1)
         XCTAssertEqual(clearedIDs, [req1.id, req2.id])
-        secondHost.dismiss(animated: false)
+        // 3) Silent external dismissal (no delegate callback) must clear coordinator + binding and allow a new request.
+        let req3 = ChatFileImportRequest(
+            id: UUID(),
+            opID: "live03",
+            origin: .formal,
+            targetChatKey: "bot-test"
+        )
+        let thirdHost = ChatDocumentPickerAnchorController()
+        window.rootViewController = thirdHost
+        thirdHost.loadViewIfNeeded()
+        window.layoutIfNeeded()
+        try await Task.sleep(for: .milliseconds(50))
+
+        coordinator.presentIfNeeded(req3, from: thirdHost)
+        try await Task.sleep(for: .milliseconds(100))
+        _ = try XCTUnwrap(
+            (thirdHost.presentedViewController as? UIDocumentPickerViewController) ?? coordinator.presentedPicker,
+            "Expected third picker presentation"
+        )
+        thirdHost.dismiss(animated: false)
+        for _ in 0..<20 where thirdHost.presentedViewController != nil {
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        // Re-evaluating with the same silently-dismissed request must clear it instead of re-presenting it.
+        let staleHost = ChatDocumentPickerAnchorController()
+        window.rootViewController = staleHost
+        staleHost.loadViewIfNeeded()
+        window.layoutIfNeeded()
+        try await Task.sleep(for: .milliseconds(50))
+        coordinator.presentIfNeeded(req3, from: staleHost)
+        XCTAssertTrue(clearedIDs.contains(req3.id))
+        XCTAssertNil(coordinator.activeRequest)
+        XCTAssertNil(staleHost.presentedViewController)
+
+        // A brand-new request after silent dismissal must present cleanly.
+        let req4 = ChatFileImportRequest(
+            id: UUID(),
+            opID: "live04",
+            origin: .formal,
+            targetChatKey: "bot-test"
+        )
+        coordinator.presentIfNeeded(req4, from: staleHost)
+        let picker4 = try XCTUnwrap(
+            (staleHost.presentedViewController as? UIDocumentPickerViewController) ?? coordinator.presentedPicker,
+            "Expected fresh picker presentation after silent external dismissal recovery"
+        )
+        coordinator.documentPickerWasCancelled(picker4)
+        XCTAssertEqual(cancelledCount, 2)
+        XCTAssertTrue(clearedIDs.contains(req4.id))
+        staleHost.dismiss(animated: false)
+    }
+
+    func testSystemPickerInboxCopyCleanupGuardRequiresExplicitOwnershipAndTopLevelInbox() throws {
+        let isolatedTempRoot = tempRoot.appendingPathComponent("isolated-tmp", isDirectory: true)
+        try FileManager.default.createDirectory(at: isolatedTempRoot, withIntermediateDirectories: true)
+
+        // Nested subfolder ending with -Inbox (e.g. user/exports folder) MUST NEVER match.
+        let nestedDir = isolatedTempRoot.appendingPathComponent("exports/Report-Inbox", isDirectory: true)
+        try FileManager.default.createDirectory(at: nestedDir, withIntermediateDirectories: true)
+        let nestedFile = nestedDir.appendingPathComponent("keep.txt")
+        try Data("must keep".utf8).write(to: nestedFile)
+        XCTAssertFalse(
+            InboxImport.isSystemPickerInboxCopy(nestedFile, tempRoot: isolatedTempRoot),
+            "Nested subdirectories ending with -Inbox must never match system picker temp inbox copies"
+        )
+
+        // Direct top-level `<tmp>/<bundle>-Inbox/<file>` matches, but is ONLY removed when lease explicitly owns it.
+        let fakeInboxDir = isolatedTempRoot.appendingPathComponent("unit.test.bundle-Inbox", isDirectory: true)
+        try FileManager.default.createDirectory(at: fakeInboxDir, withIntermediateDirectories: true)
+
+        let unownedFile = fakeInboxDir.appendingPathComponent("unowned.txt")
+        try Data("from external url".utf8).write(to: unownedFile)
+        XCTAssertTrue(InboxImport.isSystemPickerInboxCopy(unownedFile, tempRoot: isolatedTempRoot))
+        let unownedLease = InboxImport.ScopedLease(unownedFile, ownsTemporaryCopy: false, tempRoot: isolatedTempRoot)
+        unownedLease.release()
+        XCTAssertTrue(
+            FileManager.default.fileExists(atPath: unownedFile.path),
+            "Non-picker lease must never delete the source URL even if it resides under an -Inbox directory"
+        )
+
+        let ownedSuccess = fakeInboxDir.appendingPathComponent("owned-ok.txt")
+        try Data("from asCopy".utf8).write(to: ownedSuccess)
+        let targetDir = tempRoot.appendingPathComponent("study-inbox-target", isDirectory: true)
+        let imported = try InboxImport.importFile(
+            InboxImport.ScopedLease(ownedSuccess, ownsTemporaryCopy: true, tempRoot: isolatedTempRoot),
+            into: targetDir,
+            boundaryRoot: tempRoot,
+            relativeBase: tempRoot,
+            extractPDFSidecar: false,
+            applyLocalDataProtection: false
+        )
+        XCTAssertEqual(imported.displayName, "owned-ok.txt")
+        XCTAssertFalse(
+            FileManager.default.fileExists(atPath: ownedSuccess.path),
+            "Picker-owned temporary -Inbox copy should be cleaned up after verified staging copy"
+        )
+
+        // Early failure (e.g. target outside boundary) must STILL clean up a picker-owned temporary copy.
+        let ownedFailure = fakeInboxDir.appendingPathComponent("owned-fail.txt")
+        try Data("from asCopy fail".utf8).write(to: ownedFailure)
+        let outsideBoundary = isolatedTempRoot.appendingPathComponent("outside", isDirectory: true)
+        XCTAssertThrowsError(
+            try InboxImport.importFile(
+                InboxImport.ScopedLease(ownedFailure, ownsTemporaryCopy: true, tempRoot: isolatedTempRoot),
+                into: outsideBoundary,
+                boundaryRoot: targetDir,
+                relativeBase: tempRoot,
+                extractPDFSidecar: false,
+                applyLocalDataProtection: false
+            )
+        )
+        XCTAssertFalse(
+            FileManager.default.fileExists(atPath: ownedFailure.path),
+            "Picker-owned temporary -Inbox copy must also be cleaned up when import fails early"
+        )
     }
 
     func testDocumentPickerCoordinatorFailsCleanlyWhenAnchorDetachedFromWindow() {
@@ -594,39 +721,40 @@ final class FileImportPipelineTests: XCTestCase {
         }
     }
 
-    // MARK: - 6. Thinking Depth Compact Indicator & Vertical StopRuler Ordering
+    // MARK: - 6. Thinking Depth Codex Gauge Indicator & Needle Angle Mapping
 
-    func testThinkingDepthIndicatorGlyphAndVerticalStopRulerOrdering() {
+    func testThinkingDepthIndicatorGaugeStateAndNeedleAngles() {
         let deepseekOffered: [ThinkingSelection] = [
             .inheritDefault, .explicitOff, .effort("low"), .effort("high"), .effort("max")
         ]
+        let offState = ThinkingDepthIndicator.gaugeState(offeredSelections: deepseekOffered, savedSelection: .explicitOff)
+        let defaultState = ThinkingDepthIndicator.gaugeState(offeredSelections: deepseekOffered, savedSelection: .inheritDefault)
+        let lowState = ThinkingDepthIndicator.gaugeState(offeredSelections: deepseekOffered, savedSelection: .effort("low"))
+        let highState = ThinkingDepthIndicator.gaugeState(offeredSelections: deepseekOffered, savedSelection: .effort("high"))
+        let maxState = ThinkingDepthIndicator.gaugeState(offeredSelections: deepseekOffered, savedSelection: .effort("max"))
+        let unfulfilledState = ThinkingDepthIndicator.gaugeState(offeredSelections: deepseekOffered, savedSelection: .effort("medium"))
+
+        XCTAssertEqual(offState, .off)
+        XCTAssertEqual(defaultState, .inheritDefault)
+        XCTAssertEqual(lowState, .active(progress: 0.0))
+        XCTAssertEqual(highState, .active(progress: 0.5))
+        XCTAssertEqual(maxState, .active(progress: 1.0))
+        XCTAssertEqual(unfulfilledState, .unfulfilled)
+
+        let offAngle = ThinkingDepthIndicator.needleAngleDegrees(for: offState)
+        let lowAngle = ThinkingDepthIndicator.needleAngleDegrees(for: lowState)
+        let highAngle = ThinkingDepthIndicator.needleAngleDegrees(for: highState)
+        let maxAngle = ThinkingDepthIndicator.needleAngleDegrees(for: maxState)
+        XCTAssertLessThan(offAngle, lowAngle)
+        XCTAssertLessThan(lowAngle, highAngle)
+        XCTAssertLessThan(highAngle, maxAngle)
+        XCTAssertGreaterThanOrEqual(offAngle, 140)
+        XCTAssertLessThanOrEqual(maxAngle, 400)
+
+        let binaryOffered: [ThinkingSelection] = [.inheritDefault, .explicitOff, .explicitOn(budget: nil)]
         XCTAssertEqual(
-            ThinkingDepthIndicator.rulerStops(from: deepseekOffered).map(\.value),
-            [.explicitOff, .inheritDefault, .effort("low"), .effort("high"), .effort("max")]
-        )
-        XCTAssertEqual(
-            ThinkingDepthIndicator.glyphState(offeredSelections: deepseekOffered, savedSelection: .explicitOff),
-            .off
-        )
-        XCTAssertEqual(
-            ThinkingDepthIndicator.glyphState(offeredSelections: deepseekOffered, savedSelection: .inheritDefault),
-            .inheritDefault
-        )
-        XCTAssertEqual(
-            ThinkingDepthIndicator.glyphState(offeredSelections: deepseekOffered, savedSelection: .effort("low")),
-            .level(filledBars: 1, totalBars: 4)
-        )
-        XCTAssertEqual(
-            ThinkingDepthIndicator.glyphState(offeredSelections: deepseekOffered, savedSelection: .effort("high")),
-            .level(filledBars: 3, totalBars: 4)
-        )
-        XCTAssertEqual(
-            ThinkingDepthIndicator.glyphState(offeredSelections: deepseekOffered, savedSelection: .effort("max")),
-            .level(filledBars: 4, totalBars: 4)
-        )
-        XCTAssertEqual(
-            ThinkingDepthIndicator.glyphState(offeredSelections: deepseekOffered, savedSelection: .effort("medium")),
-            .unfulfilled
+            ThinkingDepthIndicator.gaugeState(offeredSelections: binaryOffered, savedSelection: .explicitOn(budget: nil)),
+            .active(progress: 0.85)
         )
     }
 

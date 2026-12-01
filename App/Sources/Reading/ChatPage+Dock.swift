@@ -111,6 +111,7 @@ extension ChatPage {
             viewportMetrics: viewportMetrics,
             typing: $typing,
             usageOpen: $usageOpen,
+            thinkingOverlayOpen: $thinkingOverlayOpen,
             attaching: $attaching,
             dockOpen: $dockOpen,
             askingStop: $askingStop,
@@ -417,6 +418,7 @@ struct ChatBottomStackView<FindBar: View>: View {
     let typing: Binding<Bool>
 
     @Binding var usageOpen: Bool
+    @Binding var thinkingOverlayOpen: Bool
     @Binding var attaching: Bool
     @Binding var dockOpen: Bool
     @Binding var askingStop: Bool
@@ -540,6 +542,7 @@ struct ChatBottomStackView<FindBar: View>: View {
                             cardBudget: budget,
                             typing: typing,
                             usageOpen: $usageOpen,
+                            thinkingOverlayOpen: $thinkingOverlayOpen,
                             attaching: $attaching,
                             dockOpen: $dockOpen,
                             askingStop: $askingStop,
@@ -844,6 +847,7 @@ struct ChatComposerBarView: View {
     let typing: Binding<Bool>
 
     @Binding var usageOpen: Bool
+    @Binding var thinkingOverlayOpen: Bool
     @Binding var attaching: Bool
     @Binding var dockOpen: Bool
     @Binding var askingStop: Bool
@@ -901,6 +905,7 @@ struct ChatComposerBarView: View {
                 confirmStop: confirmStop,
                 typing: typing,
                 usageOpen: $usageOpen,
+                thinkingOverlayOpen: $thinkingOverlayOpen,
                 attaching: $attaching,
                 askingStop: $askingStop,
                 detailOpen: $detailOpen,
@@ -1228,6 +1233,7 @@ private struct ChatComposerMainCard: View {
     let typing: Binding<Bool>
 
     @Binding var usageOpen: Bool
+    @Binding var thinkingOverlayOpen: Bool
     @Binding var attaching: Bool
     @Binding var askingStop: Bool
     @Binding var detailOpen: Bool
@@ -1295,6 +1301,7 @@ private struct ChatComposerMainCard: View {
                 confirmStop: confirmStop,
                 typing: typing,
                 usageOpen: $usageOpen,
+                thinkingOverlayOpen: $thinkingOverlayOpen,
                 attaching: $attaching,
                 askingStop: $askingStop,
                 editing: $editing,
@@ -1564,6 +1571,7 @@ private struct ChatComposerAccessoryRow: View {
     let typing: Binding<Bool>
 
     @Binding var usageOpen: Bool
+    @Binding var thinkingOverlayOpen: Bool
     @Binding var attaching: Bool
     @Binding var askingStop: Bool
     @Binding var editing: String?
@@ -1595,6 +1603,7 @@ private struct ChatComposerAccessoryRow: View {
                 confirmStop: confirmStop,
                 typing: typing,
                 usageOpen: $usageOpen,
+                thinkingOverlayOpen: $thinkingOverlayOpen,
                 attaching: $attaching,
                 askingStop: $askingStop,
                 editing: $editing,
@@ -1624,6 +1633,7 @@ private struct ChatComposerAccessoryRow: View {
                 isDictating: false,
                 typing: typing,
                 usageOpen: $usageOpen,
+                thinkingOverlayOpen: $thinkingOverlayOpen,
                 attaching: $attaching,
                 askingStop: $askingStop,
                 editing: $editing,
@@ -1657,6 +1667,7 @@ private struct ChatActiveComposerAccessoryRow: View {
     let typing: Binding<Bool>
 
     @Binding var usageOpen: Bool
+    @Binding var thinkingOverlayOpen: Bool
     @Binding var attaching: Bool
     @Binding var askingStop: Bool
     @Binding var editing: String?
@@ -1687,6 +1698,7 @@ private struct ChatActiveComposerAccessoryRow: View {
             isDictating: dictation.listening || dictation.transcribing,
             typing: typing,
             usageOpen: $usageOpen,
+            thinkingOverlayOpen: $thinkingOverlayOpen,
             attaching: $attaching,
             askingStop: $askingStop,
             editing: $editing,
@@ -1720,6 +1732,7 @@ private struct ChatComposerAccessoryCore: View {
     let typing: Binding<Bool>
 
     @Binding var usageOpen: Bool
+    @Binding var thinkingOverlayOpen: Bool
     @Binding var attaching: Bool
     @Binding var askingStop: Bool
     @Binding var editing: String?
@@ -1773,6 +1786,7 @@ private struct ChatComposerAccessoryCore: View {
                 Button {
                     Haptics.light()
                     typing.wrappedValue = false
+                    thinkingOverlayOpen = false
                     attaching = true
                 } label: {
                     let lit = !photos.isEmpty || !files.isEmpty || importingFileCount > 0
@@ -1790,7 +1804,7 @@ private struct ChatComposerAccessoryCore: View {
                 }
             }
 
-            HStack(spacing: Ink.Space.s) {
+            HStack(spacing: Ink.Space.xs) {
                 let ringShare = contextMetrics.estimate?.share ?? 0
                 if ringShare >= 0.5 {
                     ChatContextRingButton(
@@ -1799,11 +1813,17 @@ private struct ChatComposerAccessoryCore: View {
                     ) {
                         Haptics.light()
                         typing.wrappedValue = false
+                        thinkingOverlayOpen = false
                         usageOpen = true
                     }
                     .transition(.opacity.combined(with: .scale(scale: 0.8)))
                 }
-                ChatThinkingDepthButton(chat: chat, team: team, bot: bot)
+                ChatThinkingGaugeButton(
+                    chat: chat,
+                    team: team,
+                    bot: bot,
+                    overlayOpen: $thinkingOverlayOpen
+                )
                 ChatActionButtonView(
                     chat: chat,
                     team: team,
@@ -1828,101 +1848,13 @@ private struct ChatComposerAccessoryCore: View {
     }
 }
 
-/// Pure indicator & stop-ordering rules for the compact stepped-bar thinking button and vertical `StopRuler` popover.
-enum ThinkingDepthIndicator {
-    enum GlyphState: Equatable, Sendable {
-        case off
-        case inheritDefault
-        case level(filledBars: Int, totalBars: Int)
-        case unfulfilled
-    }
-
-    nonisolated static func glyphState(
-        offeredSelections: [ThinkingSelection],
-        savedSelection: ThinkingSelection
-    ) -> GlyphState {
-        let model = ThinkingSliderModel(offeredSelections: offeredSelections, savedSelection: savedSelection)
-        if model.isUnfulfilled { return .unfulfilled }
-        if savedSelection.isDefault { return .inheritDefault }
-        if savedSelection == .explicitOff { return .off }
-        let positiveStops = model.stops.filter { $0 != .explicitOff }
-        guard !positiveStops.isEmpty else { return .inheritDefault }
-        if positiveStops.count == 1 {
-            return .level(filledBars: 4, totalBars: 4)
-        }
-        let idx = positiveStops.firstIndex(of: savedSelection) ?? (positiveStops.count - 1)
-        let ratio = Double(idx) / Double(positiveStops.count - 1)
-        let filled = min(4, max(1, Int((ratio * 3.0).rounded()) + 1))
-        return .level(filledBars: filled, totalBars: 4)
-    }
-
-    /// Orders vertical `StopRuler` stops bottom-to-top: `[关闭?] → 默认 → 低/中/高/极高/最高 (or 开启)`.
-    nonisolated static func rulerStops(from offeredSelections: [ThinkingSelection]) -> [Stop<ThinkingSelection>] {
-        var ordered: [ThinkingSelection] = []
-        if offeredSelections.contains(.explicitOff) {
-            ordered.append(.explicitOff)
-        }
-        ordered.append(.inheritDefault)
-        for sel in offeredSelections where !sel.isDefault && sel != .explicitOff {
-            if !ordered.contains(sel) {
-                ordered.append(sel)
-            }
-        }
-        return ordered.map { Stop(value: $0, name: $0.title) }
-    }
-}
-
-/// 4-bar ascending ink-step icon encoding off / default / intensity 1..4 inside a compact 32pt circle.
-private struct ThinkingDepthGlyph: View {
-    let state: ThinkingDepthIndicator.GlyphState
-
-    private let barHeights: [CGFloat] = [5.5, 8.5, 11.5, 14.5]
-
-    var body: some View {
-        let scale = max(1, UIScale.factor)
-        let barW = 2.3 * scale
-        let gap = 2.0 * scale
-        ZStack {
-            HStack(alignment: .bottom, spacing: gap) {
-                ForEach(0..<4, id: \.self) { idx in
-                    Capsule(style: .continuous)
-                        .fill(barColor(for: idx))
-                        .frame(width: barW, height: barHeights[idx] * scale)
-                }
-            }
-            if state == .off {
-                Capsule(style: .continuous)
-                    .fill(Ink.inkFaint)
-                    .frame(width: 18 * scale, height: 1.6 * scale)
-                    .rotationEffect(.degrees(-42))
-            }
-        }
-    }
-
-    private func barColor(for index: Int) -> Color {
-        switch state {
-        case .off:
-            return Ink.inkFaint.opacity(0.32)
-        case .inheritDefault:
-            return index < 2 ? Ink.inkSoft.opacity(0.75) : Ink.inkFaint.opacity(0.35)
-        case .level(let filled, _):
-            return index < filled ? Ink.accent : Ink.inkFaint.opacity(0.28)
-        case .unfulfilled:
-            return Ink.warn.opacity(index < 2 ? 0.9 : 0.35)
-        }
-    }
-}
-
-/// Compact 32pt circular thinking-depth trigger placed directly left of the send/mic button,
-/// opening Clio's native vertical `StopRuler` popover with live reactive binding (zero bounce-back).
-private struct ChatThinkingDepthButton: View {
+/// Minimal speedometer-dial thinking trigger sitting directly left of the send/mic button,
+/// toggling `ChatPage`'s full-bleed frosted horizontal capsule slider without dismissing the keyboard.
+private struct ChatThinkingGaugeButton: View {
     let chat: ChatModel
     @ObservedObject var team: TeamModel
     let bot: BotInfo
-
-    @State private var popoverOpen = false
-    @State private var probingDisable = false
-    @State private var probeNote: String?
+    @Binding var overlayOpen: Bool
 
     private var offered: [ThinkingSelection] {
         ChatPage.offeredThinkingSelections(in: chat, team: team, fallback: bot)
@@ -1936,16 +1868,64 @@ private struct ChatThinkingDepthButton: View {
         ThinkingSliderModel(offeredSelections: offered, savedSelection: savedSelection)
     }
 
-    private var glyphState: ThinkingDepthIndicator.GlyphState {
-        ThinkingDepthIndicator.glyphState(offeredSelections: offered, savedSelection: savedSelection)
+    private var gaugeState: ThinkingDepthIndicator.GaugeState {
+        ThinkingDepthIndicator.gaugeState(offeredSelections: offered, savedSelection: savedSelection)
     }
 
-    private var rulerStops: [Stop<ThinkingSelection>] {
-        ThinkingDepthIndicator.rulerStops(from: offered)
+    var body: some View {
+        if model.hasAdjustableStops || model.isUnfulfilled {
+            let buttonSize = ChatBarMetrics.controlHeight
+            Button {
+                Haptics.tick(0.45)
+                overlayOpen.toggle()
+            } label: {
+                ThinkingGaugeGlyph(
+                    state: gaugeState,
+                    highlighted: overlayOpen,
+                    size: 20 * ChatBarMetrics.scale
+                )
+                .frame(width: buttonSize, height: buttonSize)
+                .contentShape(Circle())
+            }
+            .buttonStyle(PressStyle(haptic: false, grow: max(0, (44 - buttonSize) / 2)))
+            .accessibilityLabel(L.t("thinking.composerButton"))
+            .accessibilityValue(model.headerTitle)
+        }
+    }
+}
+
+/// Top-level `ChatPage` overlay host connecting `TeamModel`'s live per-chat thinking state to
+/// `CodexThinkingSliderOverlay` (zero bounce-back, live model stops, and page-scoped deduplicated disable probe).
+struct ChatThinkingSliderOverlayHost: View {
+    let chat: ChatModel
+    @ObservedObject var team: TeamModel
+    let bot: BotInfo
+    @Binding var isOpen: Bool
+    @Binding var probingModelKeys: Set<String>
+    @Binding var probeNotesByModelKey: [String: String]
+
+    private var offered: [ThinkingSelection] {
+        ChatPage.offeredThinkingSelections(in: chat, team: team, fallback: bot)
+    }
+
+    private var savedSelection: ThinkingSelection {
+        team.options(chat.key).effectiveThinkingSelection
+    }
+
+    private var model: ThinkingSliderModel {
+        ThinkingSliderModel(offeredSelections: offered, savedSelection: savedSelection)
     }
 
     private var canProbeDisable: Bool {
         team.canProbeThinkingDisable(in: chat.key, roomId: chat.roomId, fallback: bot)
+    }
+
+    private var activeModelKey: String {
+        let speaker = ChatPage.speakerForModel(in: chat, team: team, fallback: bot)
+        if let current = team.current(chat.key, bot: speaker) {
+            return "\(current.endpoint.id)|\(current.model)"
+        }
+        return chat.key
     }
 
     private var activeModelLabel: String {
@@ -1956,156 +1936,50 @@ private struct ChatThinkingDepthButton: View {
         return L.t("settings.models")
     }
 
-    private var selectionBinding: Binding<ThinkingSelection> {
-        Binding(
-            get: { team.options(chat.key).effectiveThinkingSelection },
-            set: { next in team.setThinkingSelection(next, in: chat.key) }
-        )
+    private var isProbingActiveModel: Bool {
+        probingModelKeys.contains(activeModelKey)
+    }
+
+    private var activeProbeNote: String? {
+        probeNotesByModelKey[activeModelKey]
     }
 
     var body: some View {
         if model.hasAdjustableStops || model.isUnfulfilled {
-            let buttonSize = 32 * ChatBarMetrics.scale
-            let isHighlighted = popoverOpen || (!model.isDefault && savedSelection != .explicitOff)
-            Button {
-                Haptics.tick(0.45)
-                popoverOpen.toggle()
-            } label: {
-                ThinkingDepthGlyph(state: glyphState)
-                    .frame(width: buttonSize, height: buttonSize)
-                    .background(
-                        isHighlighted ? Ink.accentWash : Ink.surfaceSubtle,
-                        in: Circle()
-                    )
-                    .overlay {
-                        Circle()
-                            .strokeBorder(
-                                model.isUnfulfilled
-                                    ? Ink.warn.opacity(0.45)
-                                    : (isHighlighted ? Ink.accent.opacity(0.35) : Ink.rule.opacity(0.75)),
-                                lineWidth: 0.75
-                            )
-                    }
-            }
-            .buttonStyle(PressStyle(haptic: false, grow: max(0, (44 - buttonSize) / 2)))
-            .accessibilityLabel(L.t("thinking.composerButton"))
-            .accessibilityValue(model.headerTitle)
-            .popover(isPresented: $popoverOpen, attachmentAnchor: .rect(.bounds), arrowEdge: .bottom) {
-                popoverContent
-                    .presentationCompactAdaptation(.popover)
-            }
-            .onChange(of: chat.key) { _, _ in
-                popoverOpen = false
-                probeNote = nil
-            }
-            .onChange(of: activeModelLabel) { _, _ in
-                probeNote = nil
-            }
-        }
-    }
-
-    private var popoverContent: some View {
-        VStack(alignment: .trailing, spacing: Ink.Space.xs) {
-            Text(activeModelLabel)
-                .font(Ink.mono(Ink.Size.micro, weight: .medium))
-                .foregroundStyle(Ink.inkFaint)
-                .lineLimit(1)
-                .truncationMode(.middle)
-                .frame(maxWidth: 168 * UIScale.factor, alignment: .trailing)
-                .padding(.top, Ink.Space.m)
-                .padding(.horizontal, Ink.Space.l)
-
-            ViewThatFits(in: .vertical) {
-                StopRuler(
-                    title: L.t("chat.thinking"),
-                    value: selectionBinding,
-                    stops: rulerStops,
-                    defaultValue: .inheritDefault
-                )
-                .fixedSize()
-                ScrollView(.vertical, showsIndicators: false) {
-                    StopRuler(
-                        title: L.t("chat.thinking"),
-                        value: selectionBinding,
-                        stops: rulerStops,
-                        defaultValue: .inheritDefault
-                    )
+            CodexThinkingSliderOverlay(
+                model: model,
+                modelLabel: activeModelLabel,
+                canProbeDisable: canProbeDisable,
+                isProbing: isProbingActiveModel,
+                probeNote: activeProbeNote,
+                onSelect: { next in
+                    team.setThinkingSelection(next, in: chat.key)
+                },
+                onProbeDisable: runDisableProbe,
+                onDismiss: {
+                    isOpen = false
                 }
-                .frame(maxHeight: 320 * UIScale.factor)
-            }
-
-            if model.isUnfulfilled {
-                HStack(spacing: Ink.Space.s) {
-                    Text("暂不支持「\(savedSelection.title)」")
-                        .font(.system(size: Ink.Size.micro))
-                        .foregroundStyle(Ink.warn)
-                        .lineLimit(1)
-                    Button {
-                        Haptics.light()
-                        team.setThinkingSelection(.inheritDefault, in: chat.key)
-                    } label: {
-                        Text(L.t("thinking.resetDefault"))
-                            .font(.system(size: Ink.Size.micro, weight: .semibold))
-                            .foregroundStyle(Ink.accent)
-                    }
-                    .buttonStyle(.plain)
-                }
-                .padding(.horizontal, Ink.Space.l)
-                .padding(.bottom, Ink.Space.s)
-            }
-
-            if canProbeDisable || probingDisable || probeNote != nil {
-                VStack(alignment: .trailing, spacing: Ink.Space.xs) {
-                    if canProbeDisable {
-                        Button {
-                            runDisableProbe()
-                        } label: {
-                            HStack(spacing: Ink.Space.xs) {
-                                if probingDisable {
-                                    ProgressView()
-                                        .controlSize(.mini)
-                                        .tint(Ink.accent)
-                                } else {
-                                    Image(systemName: "wand.and.stars")
-                                        .font(.system(size: Ink.Size.micro, weight: .semibold))
-                                }
-                                Text(probingDisable ? L.t("thinking.probingDisable") : L.t("thinking.probeDisable"))
-                                    .font(.system(size: Ink.Size.micro, weight: .medium))
-                                    .lineLimit(1)
-                            }
-                            .foregroundStyle(Ink.accent)
-                            .padding(.horizontal, Ink.Space.m)
-                            .padding(.vertical, Ink.Space.xs)
-                            .background(Ink.accentWash, in: Capsule(style: .continuous))
-                        }
-                        .buttonStyle(PressStyle(haptic: false))
-                        .disabled(probingDisable)
-                    }
-                    if let probeNote, !probeNote.isEmpty {
-                        Text(probeNote)
-                            .font(.system(size: Ink.Size.micro))
-                            .foregroundStyle(Ink.inkSoft)
-                            .multilineTextAlignment(.trailing)
-                            .frame(maxWidth: 168 * UIScale.factor, alignment: .trailing)
-                    }
-                }
-                .padding(.horizontal, Ink.Space.l)
-                .padding(.bottom, Ink.Space.m)
-            }
+            )
+        } else {
+            Color.clear
+                .onAppear { isOpen = false }
         }
     }
 
     private func runDisableProbe() {
-        guard !probingDisable else { return }
-        probingDisable = true
-        probeNote = nil
+        let modelKey = activeModelKey
+        guard !probingModelKeys.contains(modelKey) else { return }
+        probingModelKeys.insert(modelKey)
+        probeNotesByModelKey.removeValue(forKey: modelKey)
         let chatKey = chat.key
         let roomId = chat.roomId
         let fallbackBot = bot
-        Task {
+        let probingBinding = $probingModelKeys
+        let notesBinding = $probeNotesByModelKey
+        Task { @MainActor in
             let outcome = await team.probeDisableThinking(in: chatKey, roomId: roomId, fallback: fallbackBot)
-            probingDisable = false
-            probeNote = outcome.note
+            probingBinding.wrappedValue.remove(modelKey)
+            notesBinding.wrappedValue[modelKey] = outcome.note
             if outcome.unlocked { Haptics.grab() }
         }
     }
