@@ -918,12 +918,18 @@ final class FileImportPipelineTests: XCTestCase {
         try FileManager.default.createDirectory(at: packDir, withIntermediateDirectories: true)
         defer { PetSheets.forget(packID) }
 
-        // Create a shared sheet where frame 0 (top-left) is visible orange and frame 1 (top-right) is fully transparent.
-        let sheetRenderer = UIGraphicsImageRenderer(size: CGSize(width: 64, height: 32))
+        // Create a true 64x32-pixel shared sheet (`scale = 1`, `opaque = false`) where frame 0 (0..32) is
+        // visible orange and frame 1 (32..64) is fully transparent regardless of device display scale.
+        let sheetFormat = UIGraphicsImageRendererFormat()
+        sheetFormat.scale = 1
+        sheetFormat.opaque = false
+        let sheetRenderer = UIGraphicsImageRenderer(size: CGSize(width: 64, height: 32), format: sheetFormat)
         let sheetImage = sheetRenderer.image { ctx in
             UIColor.systemOrange.setFill()
             ctx.fill(CGRect(x: 0, y: 0, width: 32, height: 32))
         }
+        XCTAssertEqual(sheetImage.cgImage?.width, 64)
+        XCTAssertEqual(sheetImage.cgImage?.height, 32)
         let sheetData = try XCTUnwrap(sheetImage.pngData())
         try sheetData.write(to: packDir.appendingPathComponent("shared.png"))
 
