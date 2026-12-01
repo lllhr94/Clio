@@ -68,10 +68,10 @@ struct HillsPage: View {
                                     .textSelection(.enabled)
                                     .lineLimit(3)
                                 Button {
-                                    UIPasteboard.general.string = publicKey
-                                    Haptics.tick(0.6)
-                                    copied = true
-                                    ToastCenter.shared.show(L.t("actions.copied"), symbol: "checkmark.circle.fill", tint: Ink.ok)
+                                    if let publicKey {
+                                        ClipboardFeedback.copy(publicKey)
+                                        copied = true
+                                    }
                                 } label: {
                                     Label(copied ? "复制好了" : "复制公钥", systemImage: copied ? "checkmark" : "doc.on.doc")
                                         .font(.system(size: Ink.Size.sub, weight: .medium))
@@ -559,9 +559,7 @@ private struct ServerEditor: View {
                             .font(Ink.mono(Ink.Size.small))
                             .textSelection(.enabled)
                         Button("复制这条命令", systemImage: "doc.on.doc") {
-                            UIPasteboard.general.string = Hills.browserCommand
-                            Haptics.tick(0.5)
-                            ToastCenter.shared.show(L.t("actions.copied"), symbol: "checkmark.circle.fill", tint: Ink.ok)
+                            ClipboardFeedback.copy(Hills.browserCommand)
                         }
                     } header: { Text(L.t("remote.startBrowser")) } footer: {
                         Text(Words.t("在那台电脑上跑这条命令（要先装 Node.js 18 以上），浏览器就只在它自己的 8931 端口上听。也可以回到远山页点那台主机的「装浏览器」，一键装好、开机自启。"))

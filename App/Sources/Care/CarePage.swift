@@ -651,8 +651,7 @@ struct CarePage: View {
                 lines += trail
             }
             if let hitchReport { lines.append(hitchReport) }
-            UIPasteboard.general.string = lines.joined(separator: "\n")
-            Haptics.tick(0.6)
+            ClipboardFeedback.copy(lines.joined(separator: "\n"), showToast: false)
             copied = true
         }
     }
@@ -1543,9 +1542,8 @@ private struct HitchSettings: View {
                     Text(row.line).font(Ink.mono(Ink.Size.small)).foregroundStyle(row.severe ? Ink.stop : Ink.inkSoft)
                 }
                 Button(hitchesCopied ? "复制好了，贴给我就行" : "复制掉帧记录（\(totalCount) 条）") {
-                    UIPasteboard.general.string = Hitches.shared.report
+                    ClipboardFeedback.copy(Hitches.shared.report, showToast: false)
                     hitchesCopied = true
-                    Haptics.tick(0.6)
                 }
                 Button("清空掉帧记录", role: .destructive) {
                     Hitches.shared.clear()

@@ -265,7 +265,7 @@ enum Phone {
             },
             DeskTool(name: "clipboard_write", description: "把一段文字放进用户剪贴板，方便用户粘贴。", parameters: ["type": "object", "properties": ["text": ["type": "string"]], "required": ["text"]], label: { _ in "剪贴板：写" }) { arguments in
                 let text = arguments["text"]?.string ?? ""
-                await MainActor.run { UIPasteboard.general.string = text }
+                await MainActor.run { UIPasteboard.general.string = text } // lint:ui-ok
                 return ToolOutput("放进剪贴板了（\(text.count) 字）。")
             },
             DeskTool(name: "open_link", description: "替用户打开一个链接：网页会在 Safari 打开；也可以是 maps://、tel:、mailto:、sms:，或别的 app 的链接。打开后用户就离开 Clio 了，只在用户想要时用。", parameters: ["type": "object", "properties": ["url": ["type": "string"]], "required": ["url"]], label: { "打开：\(($0["url"]?.string ?? "").prefix(40))" }, approval: { arguments in

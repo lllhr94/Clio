@@ -367,12 +367,14 @@ struct ConnectorDetail: View {
                     }
                     Spacer(minLength: 0)
                     Button {
-                        UIPasteboard.general.string = connector.url
-                        Haptics.tick(0.5)
+                        ClipboardFeedback.copy(connector.url)
                     } label: {
-                        Image(systemName: "doc.on.doc").font(.system(size: Ink.Size.sub)).foregroundStyle(Ink.inkSoft).frame(width: 32, height: 32)
+                        Image(systemName: "doc.on.doc")
+                            .font(.system(size: Ink.Size.sub))
+                            .foregroundStyle(Ink.inkSoft)
+                            .frame(width: 32, height: 32)
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(PressStyle(haptic: false, grow: 6))
                     .accessibilityLabel(L.t("actions.copyAddress"))
                 }
                 .padding(Ink.Space.l)

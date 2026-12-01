@@ -277,11 +277,7 @@ final class ChatCodeBlockView: UIView {
 
     private func performCopy() {
         guard let raw = currentSlice?.rawText else { return }
-        UIPasteboard.general.string = raw
-            .replacingOccurrences(of: "\u{00A0}", with: " ")
-            .replacingOccurrences(of: "\u{200B}", with: "")
-            .replacingOccurrences(of: "\u{FEFF}", with: "")
-        Haptics.tick(0.5)
+        ClipboardFeedback.copy(raw, normalizeSpaces: true, showToast: false)
         isCopied = true
         updateCopyButtonAppearance()
         copiedWork?.cancel()

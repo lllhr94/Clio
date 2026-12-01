@@ -107,7 +107,9 @@ struct SecretsPage: View {
                 copySecret(for: item)
             }
             if !item.user.isEmpty {
-                Button(L.t("actions.copyUserName"), systemImage: "person") { UIPasteboard.general.string = item.user }
+                Button(L.t("actions.copyUserName"), systemImage: "person") {
+                    ClipboardFeedback.copy(item.user, stripInvisible: false, localOnly: true)
+                }
             }
             Button(L.t("actions.edit"), systemImage: "pencil") {
                 Task {
@@ -159,11 +161,14 @@ struct SecretsPage: View {
                 Secrets.secret(id)
             }.value
             guard let secret else { return }
-            UIPasteboard.general.setItems(
-                [[UIPasteboard.typeAutomatic: secret]],
-                options: [.expirationDate: Date().addingTimeInterval(90), .localOnly: true]
+            ClipboardFeedback.copy(
+                secret,
+                stripInvisible: false,
+                toast: L.t("actions.copied"),
+                showToast: true,
+                localOnly: true,
+                expireAfter: 90
             )
-            Haptics.tick(0.6)
         }
     }
 }

@@ -1478,11 +1478,7 @@ private struct CodeBlock: View {
             Spacer(minLength: Ink.Space.s)
             Button {
                 // As plain code: no-break and zero-width spaces some models write would break a pasted command.
-                UIPasteboard.general.string = text
-                    .replacingOccurrences(of: "\u{00A0}", with: " ")
-                    .replacingOccurrences(of: "\u{200B}", with: "")
-                    .replacingOccurrences(of: "\u{FEFF}", with: "")
-                Haptics.tick(0.5)
+                ClipboardFeedback.copy(text, normalizeSpaces: true, showToast: false)
                 withAnimation(Ink.Motion.settle) { copied = true }
                 DispatchQueue.main.asyncAfter(deadline: .now() + 1.4) { withAnimation(Ink.Motion.settle) { copied = false } }
             } label: {
@@ -1540,7 +1536,7 @@ private struct CodeBlock: View {
         }
         .overlay(alignment: .trailing) {
             if overflows {
-                LinearGradient(colors: [Ink.paperRaised.opacity(0), Ink.paperRaised], startPoint: .leading, endPoint: .trailing)
+                Ink.easedFadeGradient(color: Ink.paperRaised, from: 0, to: 1, startPoint: .leading, endPoint: .trailing)
                     .frame(width: Ink.Space.xl)
                     .allowsHitTesting(false)
             }
@@ -1757,7 +1753,7 @@ private struct TableBlock: View {
         }
         .overlay(alignment: .trailing) {
             if overflows {
-                LinearGradient(colors: [Ink.paperRaised.opacity(0), Ink.paperRaised], startPoint: .leading, endPoint: .trailing)
+                Ink.easedFadeGradient(color: Ink.paperRaised, from: 0, to: 1, startPoint: .leading, endPoint: .trailing)
                     .frame(width: Ink.Space.xl)
                     .allowsHitTesting(false)
             }

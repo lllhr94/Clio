@@ -22,6 +22,22 @@ enum ClipboardFeedback {
         return result
     }
 
+    /// Builds `UIPasteboard` write options for privacy-sensitive copies (e.g. local-only or auto-expiring secrets).
+    nonisolated static func pasteboardOptions(
+        localOnly: Bool,
+        expireAfter: TimeInterval?,
+        now: Date = Date()
+    ) -> [UIPasteboard.OptionsKey: Any] {
+        var options: [UIPasteboard.OptionsKey: Any] = [:]
+        if localOnly {
+            options[.localOnly] = true
+        }
+        if let expireAfter, expireAfter > 0 {
+            options[.expirationDate] = now.addingTimeInterval(expireAfter)
+        }
+        return options
+    }
+
     @MainActor
     @discardableResult
     static func copy(
@@ -29,11 +45,21 @@ enum ClipboardFeedback {
         stripInvisible: Bool = true,
         normalizeSpaces: Bool = false,
         toast: String? = nil,
-        showToast: Bool = true
+        showToast: Bool = true,
+        localOnly: Bool = false,
+        expireAfter: TimeInterval? = nil,
+        haptic: Bool = true
     ) -> String {
         let cleaned = cleanedText(raw, stripInvisible: stripInvisible, normalizeSpaces: normalizeSpaces)
-        UIPasteboard.general.string = cleaned
-        Haptics.tick(0.5)
+        let options = pasteboardOptions(localOnly: localOnly, expireAfter: expireAfter)
+        if options.isEmpty {
+            UIPasteboard.general.string = cleaned
+        } else {
+            UIPasteboard.general.setItems([[UIPasteboard.typeAutomatic: cleaned]], options: options)
+        }
+        if haptic {
+            Haptics.tick(0.5)
+        }
         if showToast {
             ToastCenter.shared.show(toast ?? L.t("actions.copied"), symbol: "doc.on.doc", tint: Ink.ok)
         }

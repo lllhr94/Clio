@@ -142,9 +142,7 @@ struct SourcesSheet: View {
                         .buttonStyle(PressStyle(haptic: false))
                         .contextMenu {
                             Button("复制链接", systemImage: "doc.on.doc") {
-                                UIPasteboard.general.string = url.absoluteString
-                                Haptics.tick(0.5)
-                                ToastCenter.shared.show(L.t("actions.copied"), symbol: "doc.on.doc")
+                                ClipboardFeedback.copy(url.absoluteString)
                             }
                             ShareLink(item: url) { Label("分享", systemImage: "square.and.arrow.up") }
                         }

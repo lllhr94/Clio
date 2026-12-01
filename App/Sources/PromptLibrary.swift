@@ -22,6 +22,12 @@ private struct PromptLibraryEnvelope: Codable, Sendable {
     var items: [SavedPrompt]
 }
 
+/// Snapshot of a deleted prompt so the user can restore it in place via an undo toast.
+struct DeletedPromptSnapshot: Equatable, Sendable {
+    let item: SavedPrompt
+    let index: Int
+}
+
 /// Lightweight local store for reusable prompts integrated directly into `/` slash suggestions.
 @MainActor @Observable
 final class PromptLibrary {
@@ -88,10 +94,21 @@ final class PromptLibrary {
         persist()
     }
 
-    func delete(id: String) {
-        guard prompts.contains(where: { $0.id == id }) else { return }
-        prompts.removeAll { $0.id == id }
+    @discardableResult
+    func delete(id: String) -> DeletedPromptSnapshot? {
+        guard let idx = prompts.firstIndex(where: { $0.id == id }) else { return nil }
+        let removed = prompts.remove(at: idx)
         persist()
+        return DeletedPromptSnapshot(item: removed, index: idx)
+    }
+
+    @discardableResult
+    func restore(_ snapshot: DeletedPromptSnapshot) -> Bool {
+        guard !prompts.contains(where: { $0.id == snapshot.item.id }) else { return false }
+        let target = min(max(0, snapshot.index), prompts.count)
+        prompts.insert(snapshot.item, at: target)
+        persist()
+        return true
     }
 
     func matching(_ query: String) -> [SavedPrompt] {
@@ -234,15 +251,27 @@ struct PromptLibrarySheet: View {
                 }
                 Button(L.t("actions.delete"), systemImage: "trash", role: .destructive) {
                     Haptics.tick(0.4)
-                    library.delete(id: item.id)
+                    if let snapshot = library.delete(id: item.id) {
+                        ToastCenter.shared.show(
+                            L.format("prompts.deletedToast", snapshot.item.title),
+                            symbol: "trash",
+                            tint: Ink.inkSoft,
+                            actionTitle: L.t("actions.undo"),
+                            dedupeKey: "prompt-delete-\(snapshot.item.id)",
+                            duration: 5.0
+                        ) {
+                            _ = PromptLibrary.shared.restore(snapshot)
+                        }
+                    }
                 }
             } label: {
                 Image(systemName: "ellipsis")
                     .font(.system(size: Ink.Size.sub))
                     .foregroundStyle(Ink.inkFaint)
-                    .frame(width: 32, height: 32)
+                    .frame(width: 44, height: 44)
                     .contentShape(Rectangle())
             }
+            .accessibilityLabel(L.t("prompts.moreActions"))
         }
         .padding(.horizontal, Ink.Space.l)
         .padding(.vertical, Ink.Space.m)

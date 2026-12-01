@@ -1856,8 +1856,7 @@ private struct CommandSheet: View {
                 Spacer()
                 if let copyText, !copyText.isEmpty {
                     Button {
-                        UIPasteboard.general.string = copyText
-                        Haptics.tick(0.5)
+                        ClipboardFeedback.copy(copyText, showToast: false)
                         withAnimation(Ink.Motion.settle) { copiedField = key }
                         DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
                             if copiedField == key {

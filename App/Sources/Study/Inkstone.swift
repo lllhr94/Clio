@@ -240,7 +240,11 @@ private struct TerminalHost: UIViewRepresentable {
         }
         func bell(source: TerminalView) { Haptics.tick(0.4) }
         func clipboardCopy(source: TerminalView, content: Data) {
-            if let text = String(data: content, encoding: .utf8) { UIPasteboard.general.string = text }
+            if let text = String(data: content, encoding: .utf8) {
+                Task { @MainActor in
+                    ClipboardFeedback.copy(text, stripInvisible: false, showToast: false, haptic: false)
+                }
+            }
         }
         func rangeChanged(source: TerminalView, startY: Int, endY: Int) {}
     }

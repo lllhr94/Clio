@@ -585,8 +585,7 @@ struct ChatBotFooterRow: View {
         HStack(spacing: Ink.Space.xs) {
             HStack(spacing: Ink.Space.xs) {
                 iconButton("doc.on.doc", "复制") {
-                    UIPasteboard.general.string = line.text
-                    Haptics.tick(0.5)
+                    ClipboardFeedback.copy(line.text, showToast: false)
                     bridge.onSay("复制好了。")
                 }
                 if newest {

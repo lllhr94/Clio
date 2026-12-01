@@ -441,8 +441,10 @@ struct NetworkSettingsPage: View {
 
                     if !diagnosticItems.isEmpty {
                         Button {
-                            Haptics.light()
-                            UIPasteboard.general.string = runtime.formattedDiagnosticReport(items: diagnosticItems)
+                            ClipboardFeedback.copy(
+                                runtime.formattedDiagnosticReport(items: diagnosticItems),
+                                showToast: false
+                            )
                             copiedReport = true
                             Task {
                                 try? await Task.sleep(for: .seconds(2))

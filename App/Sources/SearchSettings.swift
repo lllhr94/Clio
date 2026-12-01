@@ -743,31 +743,33 @@ struct SearchSettingsPage: View {
                     .foregroundStyle(status.tint)
             }
             Spacer(minLength: Ink.Space.xs)
-            Button {
-                moveFallbackProvider(at: index, offset: -1)
-            } label: {
-                Image(systemName: "chevron.up")
-                    .font(.system(size: Ink.Size.small, weight: .medium))
-                    .foregroundStyle(index > 0 ? Ink.inkSoft : Ink.inkFaint.opacity(0.45))
-                    .frame(width: 28, height: 28)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(TapStyle())
-            .disabled(index == 0)
-            .accessibilityLabel(L.t("searchSettings.fallbackMoveUp"))
+            HStack(spacing: Ink.Space.xs) {
+                Button {
+                    moveFallbackProvider(at: index, offset: -1)
+                } label: {
+                    Image(systemName: "chevron.up")
+                        .font(.system(size: Ink.Size.small, weight: .medium))
+                        .foregroundStyle(index > 0 ? Ink.inkSoft : Ink.inkFaint.opacity(0.45))
+                        .frame(width: 36, height: 36)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(PressStyle(haptic: false, grow: 4))
+                .disabled(index == 0)
+                .accessibilityLabel(L.t("searchSettings.fallbackMoveUp"))
 
-            Button {
-                moveFallbackProvider(at: index, offset: 1)
-            } label: {
-                Image(systemName: "chevron.down")
-                    .font(.system(size: Ink.Size.small, weight: .medium))
-                    .foregroundStyle(index + 1 < total ? Ink.inkSoft : Ink.inkFaint.opacity(0.45))
-                    .frame(width: 28, height: 28)
-                    .contentShape(Rectangle())
+                Button {
+                    moveFallbackProvider(at: index, offset: 1)
+                } label: {
+                    Image(systemName: "chevron.down")
+                        .font(.system(size: Ink.Size.small, weight: .medium))
+                        .foregroundStyle(index + 1 < total ? Ink.inkSoft : Ink.inkFaint.opacity(0.45))
+                        .frame(width: 36, height: 36)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(PressStyle(haptic: false, grow: 4))
+                .disabled(index + 1 >= total)
+                .accessibilityLabel(L.t("searchSettings.fallbackMoveDown"))
             }
-            .buttonStyle(TapStyle())
-            .disabled(index + 1 >= total)
-            .accessibilityLabel(L.t("searchSettings.fallbackMoveDown"))
 
             Button {
                 removeFallbackProvider(provider)
@@ -775,10 +777,11 @@ struct SearchSettingsPage: View {
                 Image(systemName: "xmark.circle.fill")
                     .font(.system(size: Ink.Size.sub))
                     .foregroundStyle(Ink.inkFaint)
-                    .frame(width: 28, height: 28)
+                    .frame(width: 36, height: 36)
                     .contentShape(Rectangle())
             }
-            .buttonStyle(TapStyle())
+            .buttonStyle(PressStyle(haptic: false, grow: 4))
+            .padding(.leading, Ink.Space.xs)
             .accessibilityLabel(L.t("searchSettings.fallbackRemove"))
         }
         .padding(.horizontal, Ink.Space.m)
