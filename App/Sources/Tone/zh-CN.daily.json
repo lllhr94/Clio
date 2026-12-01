@@ -1029,6 +1029,7 @@
     "searxngKeyRequiresHTTPS": "当前实例使用 http://（仅用于局域网免密访问）；为保护密钥安全，只有 https:// 实例支持填写 Bearer 令牌。",
     "fallbackAndTestSection": "兜底与测试",
     "fallbackOrderTitle": "备用搜索源（按顺序尝试）",
+    "fallbackDragHint": "按住右侧手柄可上下拖动排序",
     "fallbackOrderEmpty": "尚未添加备用搜索源；可按需添加多个，主搜索源失败或无结果时将依次尝试。",
     "fallbackAddTitle": "添加备用源",
     "fallbackChainSummary": "当前顺序：%@",

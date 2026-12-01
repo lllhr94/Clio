@@ -201,8 +201,87 @@ enum SearchEngine {
     }
 }
 
+/// Pure, coordinate-space-invariant math for handle-based vertical drag reordering in a `VStack`.
+/// Hysteresis prevents oscillation around slot boundaries; rubber-band clamping keeps the dragged row inside its card.
+enum FallbackReorderMath {
+    nonisolated static let defaultRowHeight: CGFloat = 56
+    nonisolated static let defaultHysteresis: CGFloat = 0.12
+
+    nonisolated static func rowPitch(rowHeight: CGFloat, spacing: CGFloat) -> CGFloat {
+        max(1, (rowHeight > 0 ? rowHeight : defaultRowHeight) + max(0, spacing))
+    }
+
+    nonisolated static func targetIndex(
+        initialIndex: Int,
+        currentIndex: Int,
+        totalDeltaY: CGFloat,
+        itemCount: Int,
+        rowPitch: CGFloat,
+        hysteresis: CGFloat = defaultHysteresis
+    ) -> Int {
+        guard itemCount > 1, rowPitch > 0 else {
+            return max(0, min(currentIndex, max(0, itemCount - 1)))
+        }
+        let clampedCurrent = max(0, min(currentIndex, itemCount - 1))
+        let clampedHysteresis = max(0, min(hysteresis, 0.45))
+        let offsetFromCurrent = totalDeltaY - CGFloat(clampedCurrent - initialIndex) * rowPitch
+        let threshold = rowPitch * (0.5 + clampedHysteresis)
+
+        if offsetFromCurrent >= threshold {
+            let steps = Int(floor((offsetFromCurrent + (0.5 - clampedHysteresis) * rowPitch) / rowPitch))
+            return min(itemCount - 1, clampedCurrent + max(1, steps))
+        }
+        if offsetFromCurrent <= -threshold {
+            let steps = Int(floor((-offsetFromCurrent + (0.5 - clampedHysteresis) * rowPitch) / rowPitch))
+            return max(0, clampedCurrent - max(1, steps))
+        }
+        return clampedCurrent
+    }
+
+    nonisolated static func visualOffsetY(
+        initialIndex: Int,
+        currentIndex: Int,
+        totalDeltaY: CGFloat,
+        itemCount: Int,
+        rowPitch: CGFloat,
+        overshootLimit: CGFloat = 12
+    ) -> CGFloat {
+        guard itemCount > 1, rowPitch > 0 else { return 0 }
+        let clampedCurrent = max(0, min(currentIndex, itemCount - 1))
+        let rawOffset = totalDeltaY - CGFloat(clampedCurrent - initialIndex) * rowPitch
+        let minBound = -CGFloat(clampedCurrent) * rowPitch
+        let maxBound = CGFloat(itemCount - 1 - clampedCurrent) * rowPitch
+        let limit = max(0, overshootLimit)
+        guard limit > 0 else { return max(minBound, min(maxBound, rawOffset)) }
+        if rawOffset < minBound {
+            let over = minBound - rawOffset
+            return minBound - (over * limit * 0.55) / (limit + 0.55 * over)
+        }
+        if rawOffset > maxBound {
+            let over = rawOffset - maxBound
+            return maxBound + (over * limit * 0.55) / (limit + 0.55 * over)
+        }
+        return rawOffset
+    }
+
+    nonisolated static func reordered<T>(_ items: [T], from sourceIndex: Int, to destinationIndex: Int) -> [T] {
+        guard items.indices.contains(sourceIndex),
+              items.indices.contains(destinationIndex),
+              sourceIndex != destinationIndex else {
+            return items
+        }
+        var copy = items
+        let moved = copy.remove(at: sourceIndex)
+        copy.insert(moved, at: destinationIndex)
+        return copy
+    }
+}
+
 /// Settings page for choosing the web search backend (built-in Bing/DDG by default, or opt-in AnySearch, Tavily, Exa, Brave, SearXNG).
 struct SearchSettingsPage: View {
+    private let previewFallbackOrder: [WebSearchProvider]?
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @AppStorage(SearchEngine.providerKey) private var providerRaw = WebSearchProvider.builtin.rawValue
     @AppStorage(SearchEngine.fallbackKey) private var fallbackToBuiltin = true
     @AppStorage(SearchEngine.searxngURLKey) private var savedSearxngURL = ""
@@ -211,7 +290,13 @@ struct SearchSettingsPage: View {
     @State private var searxngNotice: String?
     @State private var activeSearxngOrigin: String? = SearXNGEndpoint.originKey(forBaseURL: SearchEngine.searxngURL)
     @State private var originVersion = UUID()
-    @State private var fallbackOrder: [WebSearchProvider] = SearchEngine.fallbackOrder
+    @State private var fallbackOrder: [WebSearchProvider]
+    @State private var draggingFallback: WebSearchProvider?
+    @State private var dragInitialIndex: Int?
+    @State private var dragStartY: CGFloat = 0
+    @State private var dragTotalDeltaY: CGFloat = 0
+    @State private var fallbackRowHeight: CGFloat = FallbackReorderMath.defaultRowHeight
+    @GestureState private var fallbackDragActive = false
     @State private var keyedProviders: Set<WebSearchProvider> = []
     @State private var loadedInitialKeys = false
     @State private var savedMasked = ""
@@ -223,6 +308,11 @@ struct SearchSettingsPage: View {
     @State private var selectionVersion = UUID()
     @State private var probeVersion = UUID()
     @State private var probeTask: Task<Void, Never>?
+
+    init(previewFallbackOrder: [WebSearchProvider]? = nil) {
+        self.previewFallbackOrder = previewFallbackOrder
+        _fallbackOrder = State(initialValue: previewFallbackOrder ?? SearchEngine.fallbackOrder)
+    }
 
     private var selected: WebSearchProvider {
         WebSearchProvider(rawValue: providerRaw) ?? .builtin
@@ -289,19 +379,27 @@ struct SearchSettingsPage: View {
     }
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: Ink.Space.xl) {
-                providerSection
-                if showsSearxngSection {
-                    searxngSection
+        ScrollViewReader { proxy in
+            ScrollView {
+                VStack(alignment: .leading, spacing: Ink.Space.xl) {
+                    providerSection
+                    if showsSearxngSection {
+                        searxngSection
+                    }
+                    if selected.supportsKey {
+                        keySection
+                    }
+                    fallbackAndTestSection
+                        .id("fallbackAndTestSection")
                 }
-                if selected.supportsKey {
-                    keySection
-                }
-                fallbackAndTestSection
+                .padding(.horizontal, Ink.Space.page)
+                .padding(.vertical, Ink.Space.l)
             }
-            .padding(.horizontal, Ink.Space.page)
-            .padding(.vertical, Ink.Space.l)
+            .onAppear {
+                if previewFallbackOrder != nil {
+                    proxy.scrollTo("fallbackAndTestSection", anchor: .top)
+                }
+            }
         }
         .background(Ink.paper.ignoresSafeArea())
         .scrollIndicators(.hidden)
@@ -321,7 +419,19 @@ struct SearchSettingsPage: View {
                 searxngNotice = nil
             }
         }
-        .onDisappear { probeTask?.cancel() }
+        .onChange(of: providerRaw) { _, _ in
+            finishFallbackDrag(persist: false)
+        }
+        .onChange(of: fallbackDragActive) { _, active in
+            // If iOS cancels the drag gesture mid-flight, settle and persist the current order cleanly.
+            if !active, draggingFallback != nil {
+                finishFallbackDrag(persist: true)
+            }
+        }
+        .onDisappear {
+            probeTask?.cancel()
+            finishFallbackDrag(persist: false)
+        }
     }
 
     // MARK: Provider picker
@@ -673,9 +783,16 @@ struct SearchSettingsPage: View {
 
     private var fallbackOrderBlock: some View {
         VStack(alignment: .leading, spacing: Ink.Space.m) {
-            Text(L.t("searchSettings.fallbackOrderTitle"))
-                .font(.system(size: Ink.Size.sub, weight: .medium))
-                .foregroundStyle(Ink.ink)
+            VStack(alignment: .leading, spacing: Ink.Space.xs / 2) {
+                Text(L.t("searchSettings.fallbackOrderTitle"))
+                    .font(.system(size: Ink.Size.sub, weight: .medium))
+                    .foregroundStyle(Ink.ink)
+                if activeFallbackOrder.count > 1 {
+                    Text(L.t("searchSettings.fallbackDragHint"))
+                        .font(.system(size: Ink.Size.micro))
+                        .foregroundStyle(Ink.inkFaint)
+                }
+            }
             if activeFallbackOrder.isEmpty {
                 Text(L.t("searchSettings.fallbackOrderEmpty"))
                     .font(.system(size: Ink.Size.small))
@@ -687,6 +804,7 @@ struct SearchSettingsPage: View {
                         fallbackOrderRow(provider: provider, index: index, total: activeFallbackOrder.count)
                     }
                 }
+                .coordinateSpace(name: "fallbackOrderList")
             }
             if !availableFallbackProviders.isEmpty {
                 VStack(alignment: .leading, spacing: Ink.Space.xs) {
@@ -742,49 +860,40 @@ struct SearchSettingsPage: View {
 
     private func fallbackOrderRow(provider: WebSearchProvider, index: Int, total: Int) -> some View {
         let status = fallbackStatus(for: provider)
+        let isDragged = draggingFallback == provider
+        let pitch = FallbackReorderMath.rowPitch(rowHeight: fallbackRowHeight, spacing: Ink.Space.s)
+        let visualOffset = isDragged
+            ? FallbackReorderMath.visualOffsetY(
+                initialIndex: dragInitialIndex ?? index,
+                currentIndex: index,
+                totalDeltaY: dragTotalDeltaY,
+                itemCount: total,
+                rowPitch: pitch
+            )
+            : 0
+        let shape = RoundedRectangle(cornerRadius: Ink.Radius.small, style: .continuous)
+
         return HStack(spacing: Ink.Space.s) {
-            Text("\(index + 1)")
-                .font(.system(size: Ink.Size.micro, weight: .semibold).monospacedDigit())
-                .foregroundStyle(Ink.accent)
-                .frame(width: 22, height: 22)
-                .background(Ink.accentWash, in: .capsule)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(provider.shortName)
-                    .font(.system(size: Ink.Size.sub, weight: .medium))
-                    .foregroundStyle(Ink.ink)
-                Text(status.text)
-                    .font(.system(size: Ink.Size.micro))
-                    .foregroundStyle(status.tint)
+            HStack(spacing: Ink.Space.s) {
+                Text("\(index + 1)")
+                    .font(.system(size: Ink.Size.micro, weight: .semibold).monospacedDigit())
+                    .foregroundStyle(Ink.accent)
+                    .frame(width: 22, height: 22)
+                    .background(Ink.accentWash, in: .capsule)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(provider.shortName)
+                        .font(.system(size: Ink.Size.sub, weight: .medium))
+                        .foregroundStyle(Ink.ink)
+                    Text(status.text)
+                        .font(.system(size: Ink.Size.micro))
+                        .foregroundStyle(status.tint)
+                }
             }
+            .layoutPriority(1)
+            .accessibilityElement(children: .combine)
+            .accessibilityLabel("\(index + 1). \(provider.shortName)，\(status.text)")
+
             Spacer(minLength: Ink.Space.xs)
-            HStack(spacing: Ink.Space.xs) {
-                Button {
-                    moveFallbackProvider(at: index, offset: -1)
-                } label: {
-                    Image(systemName: "chevron.up")
-                        .font(.system(size: Ink.Size.small, weight: .medium))
-                        .foregroundStyle(index > 0 ? Ink.inkSoft : Ink.inkFaint.opacity(0.45))
-                        .frame(width: 36, height: 36)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(PressStyle(haptic: false, grow: 4))
-                .disabled(index == 0)
-                .accessibilityLabel(L.t("searchSettings.fallbackMoveUp"))
-
-                Button {
-                    moveFallbackProvider(at: index, offset: 1)
-                } label: {
-                    Image(systemName: "chevron.down")
-                        .font(.system(size: Ink.Size.small, weight: .medium))
-                        .foregroundStyle(index + 1 < total ? Ink.inkSoft : Ink.inkFaint.opacity(0.45))
-                        .frame(width: 36, height: 36)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(PressStyle(haptic: false, grow: 4))
-                .disabled(index + 1 >= total)
-                .accessibilityLabel(L.t("searchSettings.fallbackMoveDown"))
-            }
-
             Button {
                 removeFallbackProvider(provider)
             } label: {
@@ -795,12 +904,126 @@ struct SearchSettingsPage: View {
                     .contentShape(Rectangle())
             }
             .buttonStyle(PressStyle(haptic: false, grow: 4))
-            .padding(.leading, Ink.Space.xs)
-            .accessibilityLabel(L.t("searchSettings.fallbackRemove"))
+            .accessibilityLabel("\(L.t("searchSettings.fallbackRemove")) \(provider.shortName)")
+
+            if total > 1 {
+                fallbackDragHandle(provider: provider, index: index, total: total, isDragged: isDragged)
+            }
         }
-        .padding(.horizontal, Ink.Space.m)
+        .padding(.leading, Ink.Space.m)
+        .padding(.trailing, total > 1 ? Ink.Space.xs : Ink.Space.s)
         .padding(.vertical, Ink.Space.s)
-        .background(Ink.paper, in: .rect(cornerRadius: Ink.Radius.small, style: .continuous))
+        .background {
+            shape
+                .fill(Ink.paper)
+                .shadow(color: .black.opacity(isDragged ? 0.12 : 0), radius: isDragged ? 10 : 0, y: isDragged ? 4 : 0)
+        }
+        .overlay(shape.strokeBorder(isDragged ? Ink.accent.opacity(0.35) : .clear, lineWidth: 1))
+        .scaleEffect(isDragged && !reduceMotion ? 1.02 : 1)
+        .offset(y: visualOffset)
+        .zIndex(isDragged ? 10 : 0)
+        .animation(reduceMotion ? nil : Ink.Motion.quick, value: isDragged)
+        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
+            if height > 0, draggingFallback == nil {
+                fallbackRowHeight = height
+            }
+        }
+    }
+
+    private func fallbackDragHandle(provider: WebSearchProvider, index: Int, total: Int, isDragged: Bool) -> some View {
+        Image(systemName: "line.3.horizontal")
+            .font(.system(size: Ink.Size.sub, weight: .medium))
+            .foregroundStyle(isDragged ? Ink.accent : Ink.inkSoft)
+            .frame(width: 44, height: 44)
+            .contentShape(Rectangle())
+            .highPriorityGesture(fallbackDragGesture(provider: provider))
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("\(provider.shortName) \(L.t("searchSettings.fallbackDragHint"))")
+            .accessibilityValue("\(index + 1) / \(total)")
+            .accessibilityAdjustableAction { direction in
+                switch direction {
+                case .increment:
+                    guard index > 0 else { return }
+                    moveFallbackProvider(at: index, offset: -1)
+                case .decrement:
+                    guard index + 1 < total else { return }
+                    moveFallbackProvider(at: index, offset: 1)
+                @unknown default:
+                    break
+                }
+            }
+            .accessibilityAction(named: L.t("searchSettings.fallbackMoveUp")) {
+                guard index > 0 else { return }
+                moveFallbackProvider(at: index, offset: -1)
+            }
+            .accessibilityAction(named: L.t("searchSettings.fallbackMoveDown")) {
+                guard index + 1 < total else { return }
+                moveFallbackProvider(at: index, offset: 1)
+            }
+    }
+
+    private func fallbackDragGesture(provider: WebSearchProvider) -> some Gesture {
+        DragGesture(minimumDistance: 2, coordinateSpace: .named("fallbackOrderList"))
+            .updating($fallbackDragActive) { _, active, _ in
+                active = true
+            }
+            .onChanged { value in
+                let visible = activeFallbackOrder
+                guard let currentIndex = visible.firstIndex(of: provider) else { return }
+                if draggingFallback != provider {
+                    draggingFallback = provider
+                    dragInitialIndex = currentIndex
+                    dragStartY = value.startLocation.y
+                    dragTotalDeltaY = 0
+                    Haptics.tick(0.35)
+                }
+                let totalDeltaY = value.location.y - dragStartY
+                dragTotalDeltaY = totalDeltaY
+                let pitch = FallbackReorderMath.rowPitch(rowHeight: fallbackRowHeight, spacing: Ink.Space.s)
+                let initialIndex = dragInitialIndex ?? currentIndex
+                let target = FallbackReorderMath.targetIndex(
+                    initialIndex: initialIndex,
+                    currentIndex: currentIndex,
+                    totalDeltaY: totalDeltaY,
+                    itemCount: visible.count,
+                    rowPitch: pitch
+                )
+                if target != currentIndex {
+                    if reduceMotion {
+                        reorderFallbackProvider(from: currentIndex, to: target, persist: false)
+                    } else {
+                        withAnimation(Ink.Motion.quick) {
+                            reorderFallbackProvider(from: currentIndex, to: target, persist: false)
+                        }
+                    }
+                    Haptics.tick(0.45)
+                }
+            }
+            .onEnded { _ in
+                finishFallbackDrag(persist: true)
+            }
+    }
+
+    private func finishFallbackDrag(persist: Bool) {
+        let wasDragging = draggingFallback != nil
+        if persist && wasDragging && previewFallbackOrder == nil {
+            SearchEngine.fallbackOrder = fallbackOrder
+        }
+        guard wasDragging || dragInitialIndex != nil || dragTotalDeltaY != 0 else { return }
+        if reduceMotion {
+            draggingFallback = nil
+            dragInitialIndex = nil
+            dragTotalDeltaY = 0
+        } else {
+            withAnimation(Ink.Motion.quick) {
+                draggingFallback = nil
+                dragInitialIndex = nil
+                dragTotalDeltaY = 0
+            }
+        }
+        if persist && wasDragging {
+            Haptics.tick(0.35)
+        }
     }
 
     private func fallbackStatus(for provider: WebSearchProvider) -> (text: String, tint: Color) {
@@ -820,10 +1043,7 @@ struct SearchSettingsPage: View {
                     .font(.system(size: Ink.Size.sub))
                     .submitLabel(.search)
                     .onSubmit { runProbe() }
-                if testing {
-                    ProgressView()
-                        .controlSize(.small)
-                }
+                DelayedProgressView(active: testing, controlSize: .small)
             }
             Button(testing ? L.t("searchSettings.testing") : L.t("searchSettings.runTest")) { runProbe() }
                 .buttonStyle(WideButtonStyle())
@@ -977,28 +1197,55 @@ struct SearchSettingsPage: View {
         var next = fallbackOrder
         next.append(provider)
         fallbackOrder = next
-        SearchEngine.fallbackOrder = next
+        if previewFallbackOrder == nil {
+            SearchEngine.fallbackOrder = next
+        }
         Haptics.tick(0.5)
     }
 
     private func moveFallbackProvider(at index: Int, offset: Int) {
-        let visible = activeFallbackOrder
         let dest = index + offset
-        guard visible.indices.contains(index), visible.indices.contains(dest) else { return }
-        let first = visible[index]
-        let second = visible[dest]
-        var next = fallbackOrder
-        guard let iFirst = next.firstIndex(of: first), let iSecond = next.firstIndex(of: second) else { return }
-        next.swapAt(iFirst, iSecond)
-        fallbackOrder = next
-        SearchEngine.fallbackOrder = next
+        if reduceMotion {
+            reorderFallbackProvider(from: index, to: dest, persist: true)
+        } else {
+            withAnimation(Ink.Motion.quick) {
+                reorderFallbackProvider(from: index, to: dest, persist: true)
+            }
+        }
         Haptics.tick(0.4)
     }
 
+    private func reorderFallbackProvider(from sourceIndex: Int, to destinationIndex: Int, persist: Bool) {
+        let visible = activeFallbackOrder
+        guard visible.indices.contains(sourceIndex),
+              visible.indices.contains(destinationIndex),
+              sourceIndex != destinationIndex else { return }
+        let reorderedVisible = FallbackReorderMath.reordered(visible, from: sourceIndex, to: destinationIndex)
+        var next: [WebSearchProvider] = []
+        var visibleIterator = reorderedVisible.makeIterator()
+        for item in fallbackOrder {
+            if item == selected {
+                next.append(item)
+            } else if let nextVisible = visibleIterator.next() {
+                next.append(nextVisible)
+            }
+        }
+        while let remaining = visibleIterator.next() {
+            next.append(remaining)
+        }
+        fallbackOrder = next
+        if persist && previewFallbackOrder == nil {
+            SearchEngine.fallbackOrder = next
+        }
+    }
+
     private func removeFallbackProvider(_ provider: WebSearchProvider) {
+        finishFallbackDrag(persist: false)
         let next = fallbackOrder.filter { $0 != provider }
         fallbackOrder = next
-        SearchEngine.fallbackOrder = next
+        if previewFallbackOrder == nil {
+            SearchEngine.fallbackOrder = next
+        }
         Haptics.tick(0.4)
     }
 

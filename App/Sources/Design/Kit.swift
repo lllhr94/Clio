@@ -386,3 +386,83 @@ struct Inscription: View {
         }
     }
 }
+
+/// Pure timing policy preventing 1-frame loading spinner flicker on fast (<220ms) operations.
+enum DelayedLoadingPolicy {
+    nonisolated static let defaultDelay: TimeInterval = 0.22
+
+    nonisolated static func shouldShowIndicator(
+        isActive: Bool,
+        elapsed: TimeInterval,
+        delay: TimeInterval = defaultDelay
+    ) -> Bool {
+        isActive && elapsed >= max(0, delay)
+    }
+}
+
+/// Shows a `ProgressView` only after `active` remains true past `delay` seconds (default 220ms),
+/// eliminating jarring 1-frame spinner flashes on fast local or cached responses.
+struct DelayedProgressView<Idle: View>: View {
+    let active: Bool
+    var delay: TimeInterval = DelayedLoadingPolicy.defaultDelay
+    var controlSize: ControlSize = .small
+    var label: String? = nil
+    @ViewBuilder var idle: () -> Idle
+
+    @State private var visible = false
+
+    init(
+        active: Bool,
+        delay: TimeInterval = DelayedLoadingPolicy.defaultDelay,
+        controlSize: ControlSize = .small,
+        label: String? = nil,
+        @ViewBuilder idle: @escaping () -> Idle
+    ) {
+        self.active = active
+        self.delay = delay
+        self.controlSize = controlSize
+        self.label = label
+        self.idle = idle
+    }
+
+    var body: some View {
+        Group {
+            if visible {
+                if let label {
+                    ProgressView(label)
+                        .controlSize(controlSize)
+                } else {
+                    ProgressView()
+                        .controlSize(controlSize)
+                }
+            } else {
+                idle()
+            }
+        }
+        .task(id: active) {
+            guard active else {
+                visible = false
+                return
+            }
+            let wait = max(0, delay)
+            if wait > 0 {
+                try? await Task.sleep(for: .seconds(wait))
+            }
+            guard !Task.isCancelled, active else { return }
+            visible = true
+        }
+    }
+}
+
+extension DelayedProgressView where Idle == EmptyView {
+    init(
+        active: Bool,
+        delay: TimeInterval = DelayedLoadingPolicy.defaultDelay,
+        controlSize: ControlSize = .small,
+        label: String? = nil
+    ) {
+        self.init(active: active, delay: delay, controlSize: controlSize, label: label) {
+            EmptyView()
+        }
+    }
+}

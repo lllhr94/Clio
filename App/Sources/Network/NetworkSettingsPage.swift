@@ -424,9 +424,7 @@ struct NetworkSettingsPage: View {
                         }
                     } label: {
                         HStack(spacing: Ink.Space.s) {
-                            if diagnosing {
-                                ProgressView().controlSize(.small)
-                            } else {
+                            DelayedProgressView(active: diagnosing, controlSize: .small) {
                                 Image(systemName: "stethoscope")
                             }
                             Text(diagnosing ? L.t("network.diagnosing") : L.t("network.runDiagnostics"))

@@ -814,9 +814,7 @@ private struct ManageModelsSheet: View {
                             Haptics.light()
                             refresh(endpoint)
                         } label: {
-                            if refreshing {
-                                ProgressView()
-                            } else {
+                            DelayedProgressView(active: refreshing, controlSize: .regular) {
                                 Image(systemName: "arrow.clockwise")
                             }
                         }
