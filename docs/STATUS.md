@@ -1,14 +1,15 @@
 # 现状与交接
 
-## UI 精修第 2 波（12-01，独立分支 `antigravity/ui-craft-wave2`，基于 `antigravity/ui-craft-wave1`）
+## UI 精修第 2 波（12-01，已合入 `batch-0.38`）
 
 - **已落地内容（D + F + 防闪烁加载）**：
   - **桌面宠物惯性滑行、边缘橡皮筋回弹与触地同步物理（`PetStage.swift`）**：抽出纯函数物理核心 `PetDragPhysics`（越界 0.55 橡皮筋阻尼、上提阻尼严守 `liftLimit = 28` 红线、松手短距离速度投射、临界阻尼水平回位防越界压住跳转键、重力下落精确触地判定）与复用 `SharedFrameDriver` 120Hz 空闲零耗电时钟的 `PetPhysicsRunner`；每帧通过 `Transaction(disablesAnimations: true)` 同步更新位置与 `perch.bodyHit` 点击热区并保持 `aligned()` 像素对齐，支持飞行中随时再抓起零跳变中断、触地瞬间同步触发挤压弹性动画与轻震、`@GestureState` 兜底系统打断手势、减少动态效果直接安静落位。
   - **备用搜索源右侧手柄拖拽排序（`SearchSettings.swift`）**：抽出坐标空间无关的纯数学引擎 `FallbackReorderMath`（`0.12` 迟滞防边界来回震荡、列表首尾橡皮筋防飞出卡片、精确插入重排）；移除原每行 `↑ / ↓` 按钮，改为 `44×44` 右侧排序手柄（`highPriorityGesture` 隔离垂直拖拽与 `ScrollView` 滚动冲突，拖拽抬起缩放/微阴影/跨行轻震，系统取消手势自动收尾）；VoiceOver 拆分为「行摘要 + 独立移除按钮 + 可调排序手柄（`accessibilityAdjustableAction` 上下滑动调序）」，杜绝双击误删；双语词典对称新增 `searchSettings.fallbackDragHint`。
   - **通用 220ms 防闪烁加载组件（`Kit.swift`）**：新增 `DelayedLoadingPolicy` 与 `DelayedProgressView`，操作短于 220ms 自动取消不闪转圈，接入搜索引擎在线测试（`SearchSettings.swift`）、模型目录刷新（`ServicePage.swift`）与网络诊断（`NetworkSettingsPage.swift`）。
   - **测试与预览**：新增 `App/Tests/UICraftWave2Tests.swift`（7 项物理/迟滞/延迟加载单测），在 `Shots.swift` 新增 `#if DEBUG` 预览场景 `search-fallback` 用于真机检查备用源排序行排版。
+- **验证结果**：对齐最新 `batch-0.38` 后本地 `check` + `test-build` + iPhone 17 Pro 真机实拍（`search-fallback` / `chat-long` / `pet` / `network`）全部通过。
 
-## UI 精修第 1 波（12-01，独立分支 `antigravity/ui-craft-wave1`，基于 `batch-0.38`）
+## UI 精修第 1 波（12-01，已合入 `batch-0.38`）
 
 - **已落地内容（A + B + C + E）**：
   - **剪贴板安全统一与热区/撤销补齐**：扩展 `ClipboardFeedback.copy` 支持 `localOnly` / `expireAfter` / `haptic` 参数，把 `SecretsPage`（90 秒自动过期 + 仅本机）、`ConnectorsPage`、`HillsPage`、`CarePage`、`NetworkSettingsPage`、`Inkstone`、`ChatBlockViews`、`ProseView`、`ChatSources`、`ChatTrace`、`ChatPage+Rows` 统一迁入（AI 工具 `Phone.swift` 显式保留 `// lint:ui-ok`）；补齐顶栏旅伴浮卡 `hubActionIcon`、连接器复制、提示词 `⋯` 菜单与搜索备选顺序行（`SearchSettings`）的 44pt 触控热区；`PromptLibrary` 删除改为返回 `DeletedPromptSnapshot` 并接入 5 秒可撤销 Toast（双语词典对称新增 `prompts.deletedToast` / `prompts.moreActions`）。
