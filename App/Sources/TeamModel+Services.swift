@@ -23,7 +23,15 @@ extension TeamModel {
     }
 
     nonisolated static func resolveEndpointKey(for endpoint: Endpoint) -> String? {
-        EndpointKeyCoordinator.resolveBoundKey(
+        if ProviderOAuthStore.isOAuthEndpoint(endpoint.id) {
+            guard let session = ProviderOAuthStore.loadSession(for: endpoint.id),
+                  !session.needsReauth,
+                  !session.accessToken.isEmpty else {
+                return nil
+            }
+            return session.accessToken
+        }
+        return EndpointKeyCoordinator.resolveBoundKey(
             endpointID: endpoint.credentialID,
             requestURL: endpoint.baseURL,
             readBoundRecord: { Vault.load(Data.self, key: $0) },
@@ -33,7 +41,8 @@ extension TeamModel {
     }
 
     nonisolated static func exportBackupKeys(endpoints: [Endpoint], allowedIDs: [String]) -> [String: String] {
-        let snapshots = endpoints.map { Self.credentialSnapshot($0) }
+        let nonOAuth = endpoints.filter { !ProviderOAuthStore.isOAuthEndpoint($0.id) }
+        let snapshots = nonOAuth.map { Self.credentialSnapshot($0) }
         return EndpointKeyCoordinator.exportBackupKeys(
             endpoints: snapshots,
             allowedIDs: Set(allowedIDs),
@@ -103,9 +112,23 @@ extension TeamModel {
     }
 
     func readAPIKey(for endpoint: Endpoint) async -> String? {
-        await Task.detached(priority: .userInitiated) {
+        if ProviderOAuthStore.isOAuthEndpoint(endpoint.id) {
+            if let token = await ProviderPKCEOAuth.freshAccessToken(for: endpoint) {
+                return token
+            }
+            return nil
+        }
+        return await Task.detached(priority: .userInitiated) {
             Self.resolveEndpointKey(for: endpoint)
         }.value
+    }
+
+    func signOutOAuth(for endpointID: String) {
+        ProviderOAuthStore.clear(for: endpointID)
+        if let endpoint = settings.endpoints.first(where: { $0.id == endpointID }) {
+            Self.discardCredential(Self.credentialSnapshot(endpoint))
+        }
+        objectWillChange.send()
     }
 
     func readAPIKey(for endpointID: String) async -> String? {
@@ -148,6 +171,38 @@ extension TeamModel {
         }
     }
 
+    /// Adds a new OAuth-backed service, keeping OAuth tokens exclusively in `ProviderOAuthStore`
+    /// (never duplicating them into static `EndpointKeyCoordinator` credential slots or backups).
+    func addOAuthEndpointAsync(_ endpoint: Endpoint, session: ProviderOAuthSession) async {
+        await EndpointMutationGate.run(on: self) {
+            await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+                Self.endpointEditQueue.async {
+                    Self.discardCredential(Self.credentialSnapshot(endpoint))
+                    _ = Self.writeAndVerifyBool(EndpointKeyCoordinator.boundMarkerSlot(for: endpoint.credentialID), true)
+                    ProviderOAuthStore.save(session, for: endpoint.id)
+                    continuation.resume()
+                }
+            }
+            self.applyAddedEndpoint(endpoint)
+        }
+    }
+
+    /// Attaches or refreshes an OAuth session on an existing endpoint, discarding any prior static API key.
+    func attachOAuthSession(_ session: ProviderOAuthSession, to endpointID: String) async {
+        await EndpointMutationGate.run(on: self) {
+            guard let endpoint = self.settings.endpoints.first(where: { $0.id == endpointID }) else { return }
+            await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+                Self.endpointEditQueue.async {
+                    Self.discardCredential(Self.credentialSnapshot(endpoint))
+                    _ = Self.writeAndVerifyBool(EndpointKeyCoordinator.boundMarkerSlot(for: endpoint.credentialID), true)
+                    ProviderOAuthStore.save(session, for: endpoint.id)
+                    continuation.resume()
+                }
+            }
+            self.objectWillChange.send()
+        }
+    }
+
     private func applyAddedEndpoint(_ endpoint: Endpoint) {
         settings.endpoints.removeAll { $0.id == endpoint.id }
         settings.pruneOutboundConsents()
@@ -163,6 +218,7 @@ extension TeamModel {
     func removeEndpoint(_ id: String) {
         let removed = settings.endpoints.filter { $0.id == id }
         let remaining = settings.endpoints.filter { $0.id != id }
+        ProviderOAuthStore.clear(for: id)
         Self.discardCredentials(from: removed, keeping: remaining)
         applyRemovedEndpoint(id)
     }
@@ -212,6 +268,7 @@ extension TeamModel {
             let remaining = self.settings.endpoints
             await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
                 Self.endpointEditQueue.async {
+                    ProviderOAuthStore.clear(for: id)
                     Self.discardCredentials(from: removed, keeping: remaining)
                     continuation.resume()
                 }
@@ -473,7 +530,8 @@ extension TeamModel {
         givenName: String,
         targetCredentialID: String,
         nextURL: String,
-        style: ThinkingStyle?
+        style: ThinkingStyle?,
+        kind: Endpoint.Kind? = nil
     ) -> (settings: TeamSettings, targetID: String)? {
         guard let idx = base.endpoints.firstIndex(where: { $0.id == id }) else { return nil }
         var candidate = base
@@ -484,9 +542,13 @@ extension TeamModel {
         if !givenName.isEmpty { candidate.endpoints[idx].name = givenName }
         let oldURL = candidate.endpoints[idx].baseURL
         let oldStyle = candidate.endpoints[idx].style
+        let oldKind = candidate.endpoints[idx].kind
         candidate.endpoints[idx].baseURL = nextURL
         candidate.endpoints[idx].style = style
-        if candidate.endpoints[idx].baseURL != oldURL || candidate.endpoints[idx].style != oldStyle {
+        if let kind, kind.isSupportedProtocol {
+            candidate.endpoints[idx].kind = kind
+        }
+        if candidate.endpoints[idx].baseURL != oldURL || candidate.endpoints[idx].style != oldStyle || candidate.endpoints[idx].kind != oldKind {
             candidate.endpoints[idx].revalidateManualThinkingRules()
             if var overrides = candidate.endpoints[idx].overrides {
                 for (model, var custom) in overrides where custom.levels != nil {
@@ -522,11 +584,26 @@ extension TeamModel {
     /// require a new key, write independent credentials under a new endpoint ID first, commit
     /// settings atomically, and defer cleanup of old slots.
     @discardableResult
-    func editEndpoint(_ id: String, name: String, baseURL: String, style: ThinkingStyle?, key: String? = nil) -> EndpointKeyEditOutcome {
+    func editEndpoint(
+        _ id: String,
+        name: String,
+        baseURL: String,
+        style: ThinkingStyle?,
+        key: String? = nil,
+        kind: Endpoint.Kind? = nil
+    ) -> EndpointKeyEditOutcome {
         guard let index = settings.endpoints.firstIndex(where: { $0.id == id }) else { return .invalidAddress }
         let original = settings.endpoints[index]
         let given = name.trimmingCharacters(in: .whitespacesAndNewlines)
         let allowKeyless = Service.of(original)?.keyless == true
+        let trimmedKey = key?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let hasReplacementKey = (trimmedKey?.isEmpty == false)
+        if ProviderOAuthStore.isOAuthEndpoint(id), !hasReplacementKey {
+            guard let normalized = EndpointAddressPolicy.normalize(baseURL) else { return .invalidAddress }
+            if !EndpointAddressPolicy.isSameOrigin(original.baseURL, normalized) {
+                return .keyRequiredForNewHost
+            }
+        }
 
         let store = EndpointKeyCoordinator.Store(
             readBoundRecord: { Vault.load(Data.self, key: $0) },
@@ -546,7 +623,8 @@ extension TeamModel {
                         givenName: given,
                         targetCredentialID: targetCredentialID,
                         nextURL: nextURL,
-                        style: style
+                        style: style,
+                        kind: kind
                     ) else { return false }
                     if self.keeping {
                         do {
@@ -573,7 +651,10 @@ extension TeamModel {
             store: store
         )
         if case .saved(let credentialID, let normalizedURL, let keyUpdated) = outcome {
-            if keyUpdated { objectWillChange.send() }
+            if keyUpdated {
+                ProviderOAuthStore.clear(for: id)
+                objectWillChange.send()
+            }
             let endpointID = credentialID == original.credentialID ? id : credentialID
             return .saved(endpointID: endpointID, normalizedURL: normalizedURL, keyUpdated: keyUpdated)
         }
@@ -586,13 +667,22 @@ extension TeamModel {
         name: String,
         baseURL: String,
         style: ThinkingStyle?,
-        key: String? = nil
+        key: String? = nil,
+        kind: Endpoint.Kind? = nil
     ) async -> EndpointKeyEditOutcome {
         await EndpointMutationGate.run(on: self) {
             guard let index = self.settings.endpoints.firstIndex(where: { $0.id == id }) else { return .invalidAddress }
             let original = self.settings.endpoints[index]
             let given = name.trimmingCharacters(in: .whitespacesAndNewlines)
             let allowKeyless = Service.of(original)?.keyless == true
+            let trimmedKey = key?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let hasReplacementKey = (trimmedKey?.isEmpty == false)
+            if ProviderOAuthStore.isOAuthEndpoint(id), !hasReplacementKey {
+                guard let normalized = EndpointAddressPolicy.normalize(baseURL) else { return .invalidAddress }
+                if !EndpointAddressPolicy.isSameOrigin(original.baseURL, normalized) {
+                    return .keyRequiredForNewHost
+                }
+            }
 
             let outcome: EndpointKeyEditOutcome = await withCheckedContinuation { continuation in
                 Self.endpointEditQueue.async {
@@ -620,7 +710,8 @@ extension TeamModel {
                                       givenName: given,
                                       targetCredentialID: targetCredentialID,
                                       nextURL: nextURL,
-                                      style: style
+                                      style: style,
+                                      kind: kind
                                   ) else {
                                 return false
                             }
@@ -642,7 +733,8 @@ extension TeamModel {
                                         givenName: given,
                                         targetCredentialID: targetCredentialID,
                                         nextURL: nextURL,
-                                        style: style
+                                        style: style,
+                                        kind: kind
                                     ) {
                                         self.settings = merged.settings
                                         self.saveSettings()
@@ -671,7 +763,10 @@ extension TeamModel {
             }
 
             if case .saved(let credentialID, let normalizedURL, let keyUpdated) = outcome {
-                if keyUpdated { self.objectWillChange.send() }
+                if keyUpdated {
+                    ProviderOAuthStore.clear(for: id)
+                    self.objectWillChange.send()
+                }
                 let endpointID = credentialID == original.credentialID ? id : credentialID
                 return .saved(endpointID: endpointID, normalizedURL: normalizedURL, keyUpdated: keyUpdated)
             }
@@ -753,6 +848,7 @@ extension TeamModel {
 
     func replaceKey(_ id: String, _ key: String) {
         guard let endpoint = settings.endpoints.first(where: { $0.id == id }) else { return }
+        ProviderOAuthStore.clear(for: id)
         if let origin = EndpointAddressPolicy.rawOrigin(endpoint.baseURL) {
             _ = EndpointKeyCoordinator.saveBoundCredential(
                 endpointID: endpoint.credentialID,

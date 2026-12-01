@@ -3120,9 +3120,14 @@ private struct LazyKeyModelProvider: ModelProvider {
 
     private func resolveProvider() async throws -> ModelProvider {
         let targetEndpoint = endpoint
-        let key = await Task.detached(priority: .userInitiated) {
-            TeamModel.resolveEndpointKey(for: targetEndpoint)
-        }.value
+        let key: String?
+        if ProviderOAuthStore.isOAuthEndpoint(targetEndpoint.id) {
+            key = await ProviderPKCEOAuth.freshAccessToken(for: targetEndpoint)
+        } else {
+            key = await Task.detached(priority: .userInitiated) {
+                TeamModel.resolveEndpointKey(for: targetEndpoint)
+            }.value
+        }
         guard let key, !key.isEmpty else {
             throw ProviderError("还没有能用的模型密钥。")
         }
