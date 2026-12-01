@@ -849,4 +849,161 @@ final class FileImportPipelineTests: XCTestCase {
         }
         XCTAssertEqual(collection.contentOffset.y, 500, accuracy: 0.5)
     }
+
+    // MARK: - 8. Top-Bar Companion Avatar Retention Across Cache Eviction & State Changes
+
+    func testAvatarsSurviveSecondaryNSCachePurgeAndHonorMemoryPressureAndENOENT() async {
+        let renderer = UIGraphicsImageRenderer(size: CGSize(width: 64, height: 64))
+        let sample = renderer.image { ctx in
+            UIColor.systemTeal.setFill()
+            ctx.fill(CGRect(x: 0, y: 0, width: 64, height: 64))
+        }
+        let ids = (0..<5).map { "avatar-retain-test-\($0)-\(UUID().uuidString)" }
+        defer {
+            for id in ids { Avatars.forget(id) }
+            Avatars.handleForegroundOrDataAvailable()
+        }
+
+        for id in ids {
+            XCTAssertTrue(Avatars.save(sample, for: id))
+            XCTAssertNotNil(Avatars.cachedImage(id))
+        }
+
+        // Simulating iOS purging NSCache on backgrounding must never drop pinned companion photos.
+        Avatars.evictSecondaryCacheForTesting()
+        for id in ids {
+            XCTAssertNotNil(
+                Avatars.cachedImage(id),
+                "Pinned companion avatar must survive NSCache purge so top bar never blanks out"
+            )
+        }
+
+        // Touch ids[1...4] so ids[0] becomes LRU, then simulate memory pressure (limit 4).
+        for id in ids.dropFirst() {
+            _ = Avatars.cachedImage(id)
+        }
+        let revBeforeTrim = Avatars.revision
+        Avatars.trimForMemoryPressure(limit: 4)
+        XCTAssertGreaterThan(Avatars.revision, revBeforeTrim)
+        for id in ids.dropFirst() {
+            XCTAssertNotNil(Avatars.cachedImage(id), "Most-recent 4 avatars must stay pinned under memory pressure")
+        }
+        XCTAssertNil(Avatars.cachedImage(ids[0]), "Oldest avatar beyond pressure limit should evict cleanly")
+        XCTAssertFalse(Avatars.isKnownMissing(ids[0]), "Evicted avatar must not be marked missing")
+
+        // Restoring foreground limit allows reloading evicted avatars without evicting active ones.
+        Avatars.handleForegroundOrDataAvailable()
+        let revBeforeReload = Avatars.revision
+        await Avatars.loadAsync(ids[0])
+        XCTAssertNotNil(Avatars.cachedImage(ids[0]))
+        XCTAssertGreaterThan(Avatars.revision, revBeforeReload)
+
+        // Error classification must distinguish confirmed ENOENT from transient permission/lock errors.
+        XCTAssertTrue(Avatars.isFileNotFoundError(NSError(domain: NSCocoaErrorDomain, code: NSFileReadNoSuchFileError)))
+        XCTAssertTrue(Avatars.isFileNotFoundError(NSError(domain: NSPOSIXErrorDomain, code: Int(ENOENT))))
+        XCTAssertFalse(Avatars.isFileNotFoundError(NSError(domain: NSCocoaErrorDomain, code: NSFileReadNoPermissionError)))
+        XCTAssertFalse(Avatars.isFileNotFoundError(NSError(domain: NSPOSIXErrorDomain, code: Int(EACCES))))
+
+        // Explicit forget bumps photoGeneration, removes disk file + caches, and marks missing.
+        let genBeforeForget = Avatars.photoGeneration(for: ids[1])
+        Avatars.forget(ids[1])
+        XCTAssertGreaterThan(Avatars.photoGeneration(for: ids[1]), genBeforeForget)
+        XCTAssertNil(Avatars.cachedImage(ids[1]))
+        XCTAssertTrue(Avatars.isKnownMissing(ids[1]))
+    }
+
+    func testPetSheetsRetainsVisibleFallbackStillSeparatesGridKeysAndTracksContentGeneration() throws {
+        let packID = "test-pet-fallback-\(UUID().uuidString)"
+        let packDir = tempRoot.appendingPathComponent(packID, isDirectory: true)
+        try FileManager.default.createDirectory(at: packDir, withIntermediateDirectories: true)
+        defer { PetSheets.forget(packID) }
+
+        // Create a shared sheet where frame 0 (top-left) is visible orange and frame 1 (top-right) is fully transparent.
+        let sheetRenderer = UIGraphicsImageRenderer(size: CGSize(width: 64, height: 32))
+        let sheetImage = sheetRenderer.image { ctx in
+            UIColor.systemOrange.setFill()
+            ctx.fill(CGRect(x: 0, y: 0, width: 32, height: 32))
+        }
+        let sheetData = try XCTUnwrap(sheetImage.pngData())
+        try sheetData.write(to: packDir.appendingPathComponent("shared.png"))
+
+        let idleAnim = PetPack.Anim(
+            sheet: "shared.png",
+            frameW: 32,
+            frameH: 32,
+            cols: 2,
+            box: PetPack.Box(x: 0, y: 0, w: 1, h: 1),
+            loop: true,
+            frames: [(i: 0, ms: 200), (i: 1, ms: 200)]
+        )
+        let altGridAnim = PetPack.Anim(
+            sheet: "shared.png",
+            frameW: 16,
+            frameH: 16,
+            cols: 4,
+            box: PetPack.Box(x: 0, y: 0, w: 1, h: 1),
+            loop: true,
+            frames: [(i: 0, ms: 200)]
+        )
+        let pack = PetPack(
+            id: packID,
+            dir: packDir,
+            name: "TestPet",
+            author: "lllhr94",
+            license: "GPL-3.0",
+            source: "test",
+            pixelArt: false,
+            scale: 1,
+            canvasW: 1,
+            canvasH: 1,
+            anchorX: 0.5,
+            baseline: 1,
+            content: PetPack.Box(x: 0, y: 0, w: 1, h: 1),
+            animations: ["idle": idleAnim, "alt": altGridAnim],
+            states: ["idle": ["idle"]],
+            tiers: [:],
+            minDisplay: [:],
+            autoReturn: [:],
+            wakeMs: 0,
+            reactions: [:],
+            idleEvery: (120_000, 45_000, 300_000),
+            idlePool: [],
+            roamAnim: nil,
+            faces: "front",
+            sleepAfter: 60_000
+        )
+
+        // Two animations sharing a PNG with different source grids must produce distinct frame cache keys even at identical output dimensions.
+        let keyA = PetSheets.frameCacheKey(packID: packID, anim: idleAnim, index: 0, targetWidth: 89, targetHeight: 89)
+        let keyB = PetSheets.frameCacheKey(packID: packID, anim: altGridAnim, index: 0, targetWidth: 89, targetHeight: 89)
+        XCTAssertNotEqual(keyA, keyB)
+
+        let visibleCell = try XCTUnwrap(
+            PetSheets.cell(pack, idleAnim, 0, maxPixelSize: 89, forPlayback: false, deferLargeSheet: true)
+        )
+        XCTAssertTrue(PetSheets.hasVisiblePixels(visibleCell))
+        XCTAssertNotNil(PetSheets.fallbackStill(for: packID))
+
+        let transparentCell = try XCTUnwrap(
+            PetSheets.cell(pack, idleAnim, 1, maxPixelSize: 89, forPlayback: false, deferLargeSheet: true)
+        )
+        XCTAssertFalse(PetSheets.hasVisiblePixels(transparentCell))
+        // Transparent frame must NOT replace the visible fallback still.
+        let fallbackAfterTransparent = try XCTUnwrap(PetSheets.fallbackStill(for: packID))
+        XCTAssertTrue(PetSheets.hasVisiblePixels(fallbackAfterTransparent.image))
+
+        // Background transient purge and memory pressure purge must keep the tiny pack fallback still available.
+        PetSheets.purgeTransient()
+        XCTAssertNotNil(PetSheets.fallbackStill(for: packID))
+        PetSheets.purgeAll()
+        XCTAssertNotNil(PetSheets.fallbackStill(for: packID))
+
+        // Reinstall/forget must bump both contentGeneration and signal revision, and drop fallback still.
+        let genBefore = PetSheets.contentGeneration(for: packID)
+        let revBefore = PetSheets.revision
+        PetSheets.forget(packID)
+        XCTAssertGreaterThan(PetSheets.contentGeneration(for: packID), genBefore)
+        XCTAssertGreaterThan(PetSheets.revision, revBefore)
+        XCTAssertNil(PetSheets.fallbackStill(for: packID))
+    }
 }

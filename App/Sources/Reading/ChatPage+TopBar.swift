@@ -1456,63 +1456,44 @@ private struct ChatTopBarPetFace: View {
     let bot: BotInfo
     var size: CGFloat = 36 * UIScale.factor
 
-    var body: some View {
-        if let dictation = dictationSlot.instance {
-            ChatActiveTopBarPetFace(
-                dictation: dictation,
-                waiting: waiting,
-                hasStreaming: hasStreaming,
-                doing: doing,
-                working: working,
-                typing: typing,
-                cheering: cheering,
-                dozing: dozing,
-                isRoom: isRoom,
-                bot: bot,
-                size: size
-            )
-        } else {
-            let state = ChatPage.companionPetState(
-                waiting: waiting,
-                hasStreaming: hasStreaming,
-                doing: doing,
-                working: working,
-                typing: typing,
-                listening: false,
-                cheering: cheering,
-                dozing: dozing
-            )
-            CompanionAvatar(size: size, state: state, bot: isRoom ? nil : bot)
-                .breathing(working, tint: Ink.accent)
-        }
-    }
-}
-
-private struct ChatActiveTopBarPetFace: View {
-    @ObservedObject var dictation: Dictation
-    let waiting: Approval?
-    let hasStreaming: Bool
-    let doing: String?
-    let working: Bool
-    let typing: Bool
-    let cheering: Bool
-    let dozing: Bool
-    let isRoom: Bool
-    let bot: BotInfo
-    var size: CGFloat = 36 * UIScale.factor
+    @State private var listening = false
 
     var body: some View {
+        let activeListening = dictationSlot.instance != nil && listening
         let state = ChatPage.companionPetState(
             waiting: waiting,
             hasStreaming: hasStreaming,
             doing: doing,
             working: working,
             typing: typing,
-            listening: dictation.listening,
+            listening: activeListening,
             cheering: cheering,
             dozing: dozing
         )
         CompanionAvatar(size: size, state: state, bot: isRoom ? nil : bot)
             .breathing(working, tint: Ink.accent)
+            .background {
+                if let dictation = dictationSlot.instance {
+                    ChatDictationListeningObserver(dictation: dictation, listening: $listening)
+                }
+            }
+    }
+}
+
+private struct ChatDictationListeningObserver: View {
+    @ObservedObject var dictation: Dictation
+    @Binding var listening: Bool
+
+    var body: some View {
+        Color.clear
+            .frame(width: 0, height: 0)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+            .onChange(of: dictation.listening, initial: true) { _, next in
+                if listening != next { listening = next }
+            }
+            .onDisappear {
+                if listening { listening = false }
+            }
     }
 }

@@ -204,6 +204,7 @@ struct PetPack: Identifiable, Sendable {
 private enum PetAtlasGenerations {
     private static let lock = NSLock()
     nonisolated(unsafe) private static var map: [String: UInt64] = [:]
+    nonisolated(unsafe) private static var contentMap: [String: UInt64] = [:]
 
     static func current(for id: String) -> UInt64 {
         lock.withLock { map[id, default: 0] }
@@ -223,6 +224,14 @@ private enum PetAtlasGenerations {
                 map[key, default: 0] &+= 1
             }
         }
+    }
+
+    static func contentCurrent(for id: String) -> UInt64 {
+        lock.withLock { contentMap[id, default: 0] }
+    }
+
+    static func bumpContent(for id: String) {
+        lock.withLock { contentMap[id, default: 0] &+= 1 }
     }
 }
 
@@ -263,6 +272,12 @@ enum PetSheets {
         let image: CGImage
     }
 
+    private struct PackStillEntry {
+        let image: CGImage
+        let ratio: CGFloat
+        var lastUsed: UInt64
+    }
+
     private static let maxActiveSheetBytes = 8 * 1024 * 1024
     private static let maxRetainedSingleSheetBytes = 4 * 1024 * 1024
     private static let maxActiveSheets = 2
@@ -270,8 +285,11 @@ enum PetSheets {
     private static let maxActiveFramePixels = 512
     private static let maxAtlasBatchBytes = 6 * 1024 * 1024
     private static let maxPlaceholders = 12
+    private static let maxPackFallbackStills = 16
+    private static let maxMemoryPressureFallbackStills = 4
 
     private static let signal = PetAtlasSignal()
+    static var revision: UInt64 { signal.revision }
     private static let atlasDecodeQueue: OperationQueue = {
         let queue = OperationQueue()
         queue.name = "clio.pet-atlas-decode"
@@ -288,6 +306,9 @@ enum PetSheets {
     private static var inFlightAtlases: Set<String> = []
     private static var failedAtlases: Set<String> = []
     private static var placeholders: [String: PlaceholderEntry] = [:]
+    /// Lightweight pack-level last-known visible still retained across state transitions, backgrounding,
+    /// and `.conserve` budget trims so top-bar `PetStill` avatars never flash blank while decoding.
+    private static var packFallbackStills: [String: PackStillEntry] = [:]
 
     private static let activeCells: NSCache<NSString, ImageBox> = {
         let cache = NSCache<NSString, ImageBox>()
@@ -325,6 +346,10 @@ enum PetSheets {
         return true
     }()
 
+    nonisolated static func contentGeneration(for id: String) -> UInt64 {
+        PetAtlasGenerations.contentCurrent(for: id)
+    }
+
     nonisolated private static func currentGeneration(for id: String) -> UInt64 {
         PetAtlasGenerations.current(for: id)
     }
@@ -337,14 +362,11 @@ enum PetSheets {
         PetAtlasGenerations.bumpAll()
     }
 
-    /// Sets the user's selected pack as primary and evicts decoded animation caches for inactive packs.
+    /// Sets the user's selected pack as primary and evicts decoded animation caches for inactive packs
+    /// without invalidating pack content generations (so in-flight companion avatar decodes still commit).
     static func activate(_ id: String) {
         _ = observersInstalled
         guard primaryPackID != id else { return }
-        if let previous = primaryPackID {
-            bumpGeneration(for: previous)
-        }
-        bumpGeneration(for: id)
         primaryPackID = id
         if let playing = playbackPackID, playing != id {
             playbackPackID = nil
@@ -360,7 +382,8 @@ enum PetSheets {
         inactiveStills.removeAllObjects()
     }
 
-    /// Drops every decoded sheet and frame on memory pressure.
+    /// Drops every decoded sheet and frame on memory pressure while preserving a tiny bounded set
+    /// of recent pack stills so visible top-bar avatars do not vanish into empty circles.
     static func purgeAll() {
         bumpAllGenerations()
         clearSheets()
@@ -369,6 +392,60 @@ enum PetSheets {
         placeholders.removeAll()
         failedAtlases.removeAll()
         sheetByteEstimates.removeAll()
+        trimPackFallbackStills(limit: maxMemoryPressureFallbackStills)
+    }
+
+    static func fallbackStill(for packID: String) -> (image: CGImage, ratio: CGFloat)? {
+        guard var hit = packFallbackStills[packID] else { return nil }
+        hit.lastUsed = nextTick()
+        packFallbackStills[packID] = hit
+        return (hit.image, hit.ratio)
+    }
+
+    /// Fast alpha visibility check so fully transparent frames (e.g., blank lead frames in custom packs)
+    /// never overwrite a visible avatar fallback still.
+    nonisolated static func hasVisiblePixels(_ image: CGImage) -> Bool {
+        let alphaInfo = image.alphaInfo
+        if alphaInfo == .none || alphaInfo == .noneSkipFirst || alphaInfo == .noneSkipLast {
+            return image.width > 0 && image.height > 0
+        }
+        let w = image.width
+        let h = image.height
+        guard w > 0, h > 0 else { return false }
+        let sampleW = min(32, w)
+        let sampleH = min(32, h)
+        var pixels = [UInt8](repeating: 0, count: sampleW * sampleH * 4)
+        guard let ctx = CGContext(
+            data: &pixels,
+            width: sampleW,
+            height: sampleH,
+            bitsPerComponent: 8,
+            bytesPerRow: sampleW * 4,
+            space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) else { return true }
+        ctx.interpolationQuality = .low
+        ctx.draw(image, in: CGRect(x: 0, y: 0, width: sampleW, height: sampleH))
+        var idx = 3
+        while idx < pixels.count {
+            if pixels[idx] > 8 { return true }
+            idx += 4
+        }
+        return false
+    }
+
+    private static func recordPackFallbackStill(_ image: CGImage, ratio: CGFloat, for packID: String) {
+        guard hasVisiblePixels(image) else { return }
+        let safeRatio = ratio.isFinite && ratio > 0 ? ratio : 1
+        packFallbackStills[packID] = PackStillEntry(image: image, ratio: safeRatio, lastUsed: nextTick())
+        trimPackFallbackStills(limit: maxPackFallbackStills)
+    }
+
+    private static func trimPackFallbackStills(limit: Int) {
+        while packFallbackStills.count > limit {
+            guard let oldest = packFallbackStills.min(by: { $0.value.lastUsed < $1.value.lastUsed })?.key else { break }
+            packFallbackStills.removeValue(forKey: oldest)
+        }
     }
 
     private static var activeIDs: Set<String> {
@@ -471,8 +548,22 @@ enum PetSheets {
         cell(pack, anim, index, maxPixelSize: nil, forPlayback: false, deferLargeSheet: false)
     }
 
+    nonisolated static func gridTag(for anim: PetPack.Anim) -> String {
+        "\(anim.frameW)x\(anim.frameH)c\(anim.cols)"
+    }
+
+    nonisolated static func frameCacheKey(
+        packID: String,
+        anim: PetPack.Anim,
+        index: Int,
+        targetWidth: Int,
+        targetHeight: Int
+    ) -> String {
+        "\(packID)/\(anim.sheet)[\(gridTag(for: anim))]#\(index)@\(targetWidth)x\(targetHeight)"
+    }
+
     static func isDecodingLargeSheet(_ pack: PetPack, _ anim: PetPack.Anim) -> Bool {
-        let prefix = "\(pack.id)/\(anim.sheet)@"
+        let prefix = "\(pack.id)/\(anim.sheet)[\(gridTag(for: anim))]@"
         return inFlightAtlases.contains { $0.hasPrefix(prefix) }
     }
 
@@ -504,11 +595,27 @@ enum PetSheets {
             pixelArt: pack.pixelArt,
             maxPixelSize: targetLimit
         )
-        let key = "\(pack.id)/\(anim.sheet)#\(index)@\(targetDims.width)x\(targetDims.height)" as NSString
+        let key = frameCacheKey(
+            packID: pack.id,
+            anim: anim,
+            index: index,
+            targetWidth: targetDims.width,
+            targetHeight: targetDims.height
+        ) as NSString
 
         if active {
-            if let hit = activeCells.object(forKey: key) { return hit.image }
+            if let hit = activeCells.object(forKey: key) {
+                if packFallbackStills[pack.id] == nil {
+                    let ratio = anim.box.h > 0 ? CGFloat(anim.box.w / anim.box.h) : 1
+                    recordPackFallbackStill(hit.image, ratio: ratio, for: pack.id)
+                }
+                return hit.image
+            }
         } else if let hit = inactiveStills.object(forKey: key) {
+            if packFallbackStills[pack.id] == nil {
+                let ratio = anim.box.h > 0 ? CGFloat(anim.box.w / anim.box.h) : 1
+                recordPackFallbackStill(hit.image, ratio: ratio, for: pack.id)
+            }
             return hit.image
         }
 
@@ -518,7 +625,7 @@ enum PetSheets {
         // Non-SwiftUI synchronous callers (e.g. LiveFace / UIKit accessories) keep `deferLargeSheet == false`.
         if (forPlayback || deferLargeSheet), sheets[sheetKey] == nil && isOversizedSheet(pack, anim.sheet) {
             _ = signal.revision
-            let placeholderKey = "\(sheetKey)@\(targetDims.width)x\(targetDims.height)"
+            let placeholderKey = "\(sheetKey)[\(gridTag(for: anim))]@\(targetDims.width)x\(targetDims.height)"
             scheduleLargeAtlasBatch(
                 pack: pack,
                 anim: anim,
@@ -526,6 +633,7 @@ enum PetSheets {
                 targetWidth: targetDims.width,
                 targetHeight: targetDims.height,
                 active: active,
+                forPlayback: forPlayback,
                 placeholderKey: placeholderKey
             )
             return nearestCachedCell(pack: pack, anim: anim, requestedIndex: index, targetDims: targetDims, active: active, placeholderKey: placeholderKey)
@@ -557,6 +665,8 @@ enum PetSheets {
         } else {
             inactiveStills.setObject(box, forKey: key, cost: box.bytes)
         }
+        let ratio = anim.box.h > 0 ? CGFloat(anim.box.w / anim.box.h) : 1
+        recordPackFallbackStill(built, ratio: ratio, for: pack.id)
         return built
     }
 
@@ -572,7 +682,13 @@ enum PetSheets {
             var bestDistance = Int.max
             var bestImage: CGImage?
             for frame in anim.frames {
-                let candidateKey = "\(pack.id)/\(anim.sheet)#\(frame.i)@\(targetDims.width)x\(targetDims.height)" as NSString
+                let candidateKey = frameCacheKey(
+                    packID: pack.id,
+                    anim: anim,
+                    index: frame.i,
+                    targetWidth: targetDims.width,
+                    targetHeight: targetDims.height
+                ) as NSString
                 if let hit = activeCells.object(forKey: candidateKey) {
                     let distance = abs(frame.i - requestedIndex)
                     if distance < bestDistance {
@@ -593,35 +709,49 @@ enum PetSheets {
         targetWidth: Int,
         targetHeight: Int,
         active: Bool,
+        forPlayback: Bool,
         placeholderKey: String
     ) {
         let packID = pack.id
         let gen = currentGeneration(for: packID)
-        let batchKey = "\(placeholderKey)#\(active ? 1 : 0)#g\(gen)"
+        let batchKey = "\(placeholderKey)#\(forPlayback ? "play" : "still")\(active ? 1 : 0)#i\(requestedIndex)#g\(gen)"
         guard !failedAtlases.contains(batchKey), !inFlightAtlases.contains(batchKey) else { return }
         inFlightAtlases.insert(batchKey)
 
         var indices: [Int] = [requestedIndex]
-        if active {
+        // Only slice full animation batches for live playback; still avatars slice just the single
+        // requested frame so top-bar avatars materialize in milliseconds instead of waiting for 40 frames.
+        if forPlayback && active {
             var seen: Set<Int> = [requestedIndex]
             for candidate in anim.frames where !seen.contains(candidate.i) {
                 seen.insert(candidate.i)
-                let key = "\(pack.id)/\(anim.sheet)#\(candidate.i)@\(targetWidth)x\(targetHeight)" as NSString
+                let key = frameCacheKey(
+                    packID: pack.id,
+                    anim: anim,
+                    index: candidate.i,
+                    targetWidth: targetWidth,
+                    targetHeight: targetHeight
+                ) as NSString
                 if activeCells.object(forKey: key) == nil { indices.append(candidate.i) }
             }
             for other in pack.animations.values where other.sheet == anim.sheet && other.frameW == anim.frameW && other.frameH == anim.frameH && other.cols == anim.cols {
                 for candidate in other.frames where !seen.contains(candidate.i) {
                     seen.insert(candidate.i)
-                    let key = "\(pack.id)/\(anim.sheet)#\(candidate.i)@\(targetWidth)x\(targetHeight)" as NSString
+                    let key = frameCacheKey(
+                        packID: pack.id,
+                        anim: anim,
+                        index: candidate.i,
+                        targetWidth: targetWidth,
+                        targetHeight: targetHeight
+                    ) as NSString
                     if activeCells.object(forKey: key) == nil { indices.append(candidate.i) }
                 }
             }
         }
         let url = pack.dir.appendingPathComponent(anim.sheet)
-        let sheetName = anim.sheet
         let pixelArt = pack.pixelArt
         let frameOrder = indices
-        let batchByteLimit = active ? maxAtlasBatchBytes : 512 * 1024
+        let batchByteLimit = (forPlayback && active) ? maxAtlasBatchBytes : 512 * 1024
 
         atlasDecodeQueue.addOperation {
             guard PetAtlasGenerations.matches(packID, expected: gen) else {
@@ -667,21 +797,30 @@ enum PetSheets {
                     PetSheets.signal.revision &+= 1
                     return
                 }
-                if active && !PetSheets.isActivePack(packID) { return }
-                for item in sliced {
-                    let itemKey = "\(packID)/\(sheetName)#\(item.index)@\(targetWidth)x\(targetHeight)" as NSString
+                let stillActive = active && PetSheets.isActivePack(packID)
+                let itemsToStore = stillActive ? sliced : Array(sliced.prefix(1))
+                for item in itemsToStore {
+                    let itemKey = frameCacheKey(
+                        packID: packID,
+                        anim: anim,
+                        index: item.index,
+                        targetWidth: targetWidth,
+                        targetHeight: targetHeight
+                    ) as NSString
                     let box = ImageBox(item.image)
-                    if active {
+                    if stillActive {
                         PetSheets.activeCells.setObject(box, forKey: itemKey, cost: item.bytes)
                     } else {
                         PetSheets.inactiveStills.setObject(box, forKey: itemKey, cost: item.bytes)
                     }
                 }
-                if let first = sliced.first {
+                if let first = itemsToStore.first {
                     if PetSheets.placeholders.count >= PetSheets.maxPlaceholders {
                         PetSheets.placeholders.removeAll(keepingCapacity: true)
                     }
                     PetSheets.placeholders[placeholderKey] = PlaceholderEntry(index: first.index, image: first.image)
+                    let ratio = anim.box.h > 0 ? CGFloat(anim.box.w / anim.box.h) : 1
+                    PetSheets.recordPackFallbackStill(first.image, ratio: ratio, for: packID)
                 }
                 PetSheets.signal.revision &+= 1
             }
@@ -745,6 +884,7 @@ enum PetSheets {
 
     static func forget(_ id: String) {
         bumpGeneration(for: id)
+        PetAtlasGenerations.bumpContent(for: id)
         let prefix = id + "/"
         for key in Array(sheets.keys) where key.hasPrefix(prefix) {
             if let removed = sheets.removeValue(forKey: key) {
@@ -757,11 +897,13 @@ enum PetSheets {
         for key in Array(placeholders.keys) where key.hasPrefix(prefix) {
             placeholders.removeValue(forKey: key)
         }
+        packFallbackStills.removeValue(forKey: id)
         if isActivePack(id) {
             activeCells.removeAllObjects()
         }
         inactiveStills.removeAllObjects()
         if playbackPackID == id { playbackPackID = nil }
+        signal.revision &+= 1
     }
 }
 

@@ -569,7 +569,11 @@ struct BotEditor: View {
             do {
                 // A photo is kept under the companion's id, so a new one is saved first to learn it.
                 let chosen = face
-                if chosen == "photo", let photo, let known = bot?.id { Avatars.save(photo, for: known) }
+                if chosen == "photo", let photo, let known = bot?.id {
+                    guard Avatars.save(photo, for: known) else {
+                        throw NSError(domain: "Clio.Avatars", code: 1, userInfo: [NSLocalizedDescriptionKey: "头像写入磁盘失败，请检查存储空间后重试。"])
+                    }
+                }
                 let id = try await team.saveBot(id: bot?.id, name: trimmed, role: role.trimmingCharacters(in: .whitespacesAndNewlines), color: tint, model: model,
                                                 instructions: instructions.trimmingCharacters(in: .whitespacesAndNewlines), avatar: chosen ?? "",
                                                 temper: temper.rawValue, style: style.rawValue, seal: seal.trimmingCharacters(in: .whitespaces),
@@ -580,7 +584,11 @@ struct BotEditor: View {
                                                 expertiseBoundary: expertiseBoundary,
                                                 privateNotes: privateNotes,
                                                 publicAgentsCard: publicAgentsCard)
-                if chosen == "photo", let photo, bot == nil { Avatars.save(photo, for: id) }
+                if chosen == "photo", let photo, bot == nil {
+                    guard Avatars.save(photo, for: id) else {
+                        throw NSError(domain: "Clio.Avatars", code: 1, userInfo: [NSLocalizedDescriptionKey: "头像写入磁盘失败，请检查存储空间后重试。"])
+                    }
+                }
                 if chosen != "photo", bot?.avatar == "photo" { Avatars.forget(id) }
                 Haptics.thud()
                 dismiss()
