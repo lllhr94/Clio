@@ -43,7 +43,7 @@ struct ShotSettingsPage: View {
         "prompts",
         "selftest", "v038-native-dark", "v038-native-light", "v038-canvas-dark", "v038-canvas-light",
         "connectors-audit", "connector-login-live", "connectors-nondcr",
-        "stress-dirty", "stress-dirty-dark", "stress-dirty-large",
+        "stress-dirty", "stress-dirty-dark", "stress-dirty-large", "search-fallback",
     ]
 
     var body: some View {
@@ -104,6 +104,8 @@ struct ShotSettingsPage: View {
         case "stress-dirty-large":
             NavigationStack { StressDirtyAuditPage() }
                 .environment(\.dynamicTypeSize, .accessibility2)
+        case "search-fallback":
+            NavigationStack { SearchSettingsPage(previewFallbackOrder: [.tavily, .exa, .brave]) }
         #endif
         default: EmptyView()
         }

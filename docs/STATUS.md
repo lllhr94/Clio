@@ -1,14 +1,21 @@
 # 现状与交接
 
+## UI 精修第 2 波（12-01，独立分支 `antigravity/ui-craft-wave2`，基于 `antigravity/ui-craft-wave1`）
+
+- **已落地内容（D + F + 防闪烁加载）**：
+  - **桌面宠物惯性滑行、边缘橡皮筋回弹与触地同步物理（`PetStage.swift`）**：抽出纯函数物理核心 `PetDragPhysics`（越界 0.55 橡皮筋阻尼、上提阻尼严守 `liftLimit = 28` 红线、松手短距离速度投射、临界阻尼水平回位防越界压住跳转键、重力下落精确触地判定）与复用 `SharedFrameDriver` 120Hz 空闲零耗电时钟的 `PetPhysicsRunner`；每帧通过 `Transaction(disablesAnimations: true)` 同步更新位置与 `perch.bodyHit` 点击热区并保持 `aligned()` 像素对齐，支持飞行中随时再抓起零跳变中断、触地瞬间同步触发挤压弹性动画与轻震、`@GestureState` 兜底系统打断手势、减少动态效果直接安静落位。
+  - **备用搜索源右侧手柄拖拽排序（`SearchSettings.swift`）**：抽出坐标空间无关的纯数学引擎 `FallbackReorderMath`（`0.12` 迟滞防边界来回震荡、列表首尾橡皮筋防飞出卡片、精确插入重排）；移除原每行 `↑ / ↓` 按钮，改为 `44×44` 右侧排序手柄（`highPriorityGesture` 隔离垂直拖拽与 `ScrollView` 滚动冲突，拖拽抬起缩放/微阴影/跨行轻震，系统取消手势自动收尾）；VoiceOver 拆分为「行摘要 + 独立移除按钮 + 可调排序手柄（`accessibilityAdjustableAction` 上下滑动调序）」，杜绝双击误删；双语词典对称新增 `searchSettings.fallbackDragHint`。
+  - **通用 220ms 防闪烁加载组件（`Kit.swift`）**：新增 `DelayedLoadingPolicy` 与 `DelayedProgressView`，操作短于 220ms 自动取消不闪转圈，接入搜索引擎在线测试（`SearchSettings.swift`）、模型目录刷新（`ServicePage.swift`）与网络诊断（`NetworkSettingsPage.swift`）。
+  - **测试与预览**：新增 `App/Tests/UICraftWave2Tests.swift`（7 项物理/迟滞/延迟加载单测），在 `Shots.swift` 新增 `#if DEBUG` 预览场景 `search-fallback` 用于真机检查备用源排序行排版。
+
 ## UI 精修第 1 波（12-01，独立分支 `antigravity/ui-craft-wave1`，基于 `batch-0.38`）
 
 - **已落地内容（A + B + C + E）**：
   - **剪贴板安全统一与热区/撤销补齐**：扩展 `ClipboardFeedback.copy` 支持 `localOnly` / `expireAfter` / `haptic` 参数，把 `SecretsPage`（90 秒自动过期 + 仅本机）、`ConnectorsPage`、`HillsPage`、`CarePage`、`NetworkSettingsPage`、`Inkstone`、`ChatBlockViews`、`ProseView`、`ChatSources`、`ChatTrace`、`ChatPage+Rows` 统一迁入（AI 工具 `Phone.swift` 显式保留 `// lint:ui-ok`）；补齐顶栏旅伴浮卡 `hubActionIcon`、连接器复制、提示词 `⋯` 菜单与搜索备选顺序行（`SearchSettings`）的 44pt 触控热区；`PromptLibrary` 删除改为返回 `DeletedPromptSnapshot` 并接入 5 秒可撤销 Toast（双语词典对称新增 `prompts.deletedToast` / `prompts.moreActions`）。
   - **Sonner 级 Toast 手感与原地变形**：`FloatingToastOverlay` 拆出纯规则 `ToastSwipePolicy`（仅向下划触发关闭，向上拖施加渐进橡皮筋阻尼不误关）与 `ToastTimerPolicy`（拖拽交互中及短时切后台暂停倒计时、后台超过 15 秒自动清理过期提示、加载态设 60 秒安全上限）；新增 `ToastCenter.showProgress` / `resolveProgress` 支持同 `id` 原地进度变形，并接入 `TeamModel+Compress` 手动重试压缩（双语词典对称新增 `chat.compressionRetrying` / `chat.compressionDone`）；退场切至更快的 `Ink.Motion.dismiss`。
   - **动效收口、缓动渐隐与 Reduce Motion 补漏**：`Ink.swift` 新增 `Ink.Motion.dismiss`（零回弹快退）与 6 色标 smoothstep `Ink.easedFadeGradient` 并替换 `ProseView` 代码/表格、`Desk` 侧栏标签和 `ThinkingBox` 4 处线性渐隐；`RoamChrome`、`ChatPage+Dock`、`ChatNavigation` 入场缩放起点统一收紧到 `0.92`；修复 `ApproveView` 盖章和 `ChatPage+TopBar` 状态行两处减少动态效果漏判。
-  - **工程护栏与压测**：`tools/lint.py` 新增 4 条 UI 规范检查（禁 `.easeIn(`、禁 `scaleEffect(0)` 与 `<0.85` 缩放过渡、禁裸写 `UIPasteboard.general.string =`、超 0.30s 非循环缓动提示）；`Shots.swift` 新增 `#if DEBUG` 脏数据压测页 `stress-dirty` / `stress-dirty-dark` / `stress-dirty-large`；新增 `App/Tests/UICraftWave1Tests.swift`（6 项单测）。
-- **验证结果**：本地 `clio-local.ps1 check`（`lint.py` 0 错 + `test_chat_flow.py` + `xcodegen`）、`clio-local.ps1 test-build`（主包 + `ClioWidget` + `ClioShare` + `ClioAppTests`）与 Debug 签名包（`Clio-signed-Debug.ipa`）全绿。
-- **待真机验证 / 下一步**：插上 iPhone 后跑 `device-shot -Shots "stress-dirty,stress-dirty-dark,stress-dirty-large,prompts,search-engine,chat-long"` 肉眼验收；通过后再决定是否继续第 2 波（`SharedFrameDriver` 宠物落地物理 + 搜索手柄拖拽重排）及推送 PR。
+  - **工程护栏与压测**：`tools/lint.py` 新增 4 条 UI 规范检查（禁 `.easeIn(`、禁 `scaleEffect(0)` 与 `<0.85` 缩放过渡、禁裸写 `UIPasteboard.general.string =`、超 0.30s 非循环缓动提示）；`Shots.swift` 新增 `#if DEBUG` 脏数据压测页 `stress-dirty` / `stress-dirty-dark` / `stress-dirty-large`；新增 `App/Tests/UICraftWave1Tests.swift`（7 项单测）。
+- **验证结果**：本地 `check` + `test-build` + iPhone 17 Pro 真机实拍（`stress-dirty` / `stress-dirty-dark` / `stress-dirty-large` / `prompts` / `search-engine` / `chat-long`）全部通过，并修复真机查出的 3 项细节（叠层 Toast 卡片背景不透底、搜索添加芯片右缘缓动渐隐、浅色压测强制环境配色）。
 
 ## 0.38 开发进展（12-01，`batch-0.38` 试签版就绪，待主人说「发」后再合入 `main`）
 
