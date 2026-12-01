@@ -87,6 +87,8 @@
   "chat": {
     "compressionFailed": "上下文压缩失败",
     "compressionRetry": "重试压缩",
+    "compressionRetrying": "正在压缩上下文…",
+    "compressionDone": "上下文已压缩",
     "toolOutputsClean": "清理旧工具输出",
     "toolOutputsCleaned": "已清理旧工具输出",
     "toolOutputsUndo": "撤销清理",
@@ -1681,7 +1683,9 @@
     "manageNote": "新建、编辑或删除 / 里的常用模板",
     "nameField": "名称",
     "namePlaceholder": "例如：结构化总结、润色改写",
-    "bodyField": "提示词正文"
+    "bodyField": "提示词正文",
+    "deletedToast": "已删除「%@」",
+    "moreActions": "更多操作"
   },
   "tts": {
     "sectionTitle": "朗读（TTS）",

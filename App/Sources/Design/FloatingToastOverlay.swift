@@ -2,6 +2,48 @@ import Observation
 import SwiftUI
 import UIKit
 
+/// Pure spatial-consistency and rubber-band rules for bottom-entering toasts:
+/// downward drags track 1:1 and dismiss; upward drags resist progressively and never dismiss.
+enum ToastSwipePolicy {
+    nonisolated static func visualOffset(forTranslationY dy: CGFloat) -> CGFloat {
+        if dy >= 0 { return dy }
+        let overshoot = -dy
+        let dimension: CGFloat = 48
+        let constant: CGFloat = 0.55
+        return -((overshoot * dimension * constant) / (dimension + constant * overshoot))
+    }
+
+    nonisolated static func shouldDismiss(
+        translationY dy: CGFloat,
+        predictedEndTranslationY predicted: CGFloat
+    ) -> Bool {
+        dy > 18 || (dy > 4 && predicted > 40)
+    }
+}
+
+/// Pure timer pause/resume policy so active interaction or brief app switches never eat an undo window,
+/// while long background/lock intervals automatically clear stale toasts.
+enum ToastTimerPolicy {
+    nonisolated static let maxBackgroundStaleness: TimeInterval = 15.0
+    nonisolated static let resumeGraceDuration: TimeInterval = 1.2
+    nonisolated static let progressSafetyTimeout: TimeInterval = 60.0
+
+    nonisolated static func remainingAfterBackground(
+        remainingBeforePause: TimeInterval,
+        backgroundElapsed: TimeInterval,
+        isLoading: Bool
+    ) -> TimeInterval {
+        let elapsed = max(0, backgroundElapsed)
+        if isLoading {
+            return max(0, remainingBeforePause - elapsed)
+        }
+        if elapsed >= maxBackgroundStaleness {
+            return 0
+        }
+        return max(resumeGraceDuration, remainingBeforePause)
+    }
+}
+
 /// A single transient toast pill item displayed by `ToastCenter`.
 struct ToastItem: Identifiable, Equatable {
     let id: UUID
@@ -9,6 +51,7 @@ struct ToastItem: Identifiable, Equatable {
     let message: String
     let symbol: String?
     let tintColor: Color
+    let isLoading: Bool
     let actionTitle: String?
     let action: (() -> Void)?
 
@@ -18,6 +61,7 @@ struct ToastItem: Identifiable, Equatable {
         message: String,
         symbol: String? = nil,
         tintColor: Color = Ink.ink,
+        isLoading: Bool = false,
         actionTitle: String? = nil,
         action: (() -> Void)? = nil
     ) {
@@ -26,6 +70,7 @@ struct ToastItem: Identifiable, Equatable {
         self.message = message
         self.symbol = symbol
         self.tintColor = tintColor
+        self.isLoading = isLoading
         self.actionTitle = actionTitle
         self.action = action
     }
@@ -35,6 +80,7 @@ struct ToastItem: Identifiable, Equatable {
             && lhs.dedupeKey == rhs.dedupeKey
             && lhs.message == rhs.message
             && lhs.symbol == rhs.symbol
+            && lhs.isLoading == rhs.isLoading
             && lhs.actionTitle == rhs.actionTitle
     }
 }
@@ -43,6 +89,14 @@ struct ToastItem: Identifiable, Equatable {
 @MainActor @Observable
 final class ToastCenter {
     static let shared = ToastCenter()
+
+    private struct TimerState {
+        var remaining: TimeInterval
+        var startedAt: Date?
+        var isLoading: Bool
+        var pausedByInteraction: Bool = false
+        var backgroundedAt: Date?
+    }
 
     private(set) var items: [ToastItem] = []
     /// Bottom clearance set by active floating docks (non-scene legacy fallback).
@@ -53,9 +107,33 @@ final class ToastCenter {
 
     @ObservationIgnored private var chatGeometryOwners: [UUID: (sceneID: String, clearance: CGFloat)] = [:]
     @ObservationIgnored private var dismissTasks: [UUID: Task<Void, Never>] = [:]
+    @ObservationIgnored private var timerStates: [UUID: TimerState] = [:]
+    @ObservationIgnored private var isAppInactive = false
+    @ObservationIgnored private var lifecycleTokens: [NSObjectProtocol] = []
     @ObservationIgnored fileprivate var hitFrames: [UUID: CGRect] = [:]
 
-    private init() {}
+    private init() {
+        let nc = NotificationCenter.default
+        let resign = nc.addObserver(
+            forName: UIApplication.willResignActiveNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.handleAppWillResignActive()
+            }
+        }
+        let active = nc.addObserver(
+            forName: UIApplication.didBecomeActiveNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.handleAppDidBecomeActive()
+            }
+        }
+        lifecycleTokens = [resign, active]
+    }
 
     /// Registers or updates the effective bottom clearance owned by a live chat page in `sceneID`.
     func updateChatGeometry(ownerID: UUID, sceneID: String, clearance: CGFloat) {
@@ -122,16 +200,20 @@ final class ToastCenter {
         if let dedupeKey,
            let idx = items.lastIndex(where: { $0.dedupeKey == dedupeKey }) {
             let existing = items[idx]
-            items[idx] = ToastItem(
-                id: existing.id,
-                dedupeKey: dedupeKey,
-                message: trimmed,
-                symbol: symbol,
-                tintColor: tint,
-                actionTitle: actionTitle,
-                action: action
-            )
-            scheduleDismiss(for: existing.id, duration: duration)
+            withAnimation(toastAnimation) {
+                items[idx] = ToastItem(
+                    id: existing.id,
+                    dedupeKey: dedupeKey,
+                    message: trimmed,
+                    symbol: symbol,
+                    tintColor: tint,
+                    isLoading: false,
+                    actionTitle: actionTitle,
+                    action: action
+                )
+            }
+            UIAccessibility.post(notification: .announcement, argument: trimmed)
+            scheduleDismiss(for: existing.id, duration: duration, isLoading: false)
             return
         }
 
@@ -141,6 +223,7 @@ final class ToastCenter {
            let last = items.last,
            last.dedupeKey == nil,
            last.action == nil,
+           !last.isLoading,
            last.message == trimmed {
             items[items.count - 1] = ToastItem(
                 id: last.id,
@@ -148,10 +231,11 @@ final class ToastCenter {
                 message: trimmed,
                 symbol: symbol,
                 tintColor: tint,
+                isLoading: false,
                 actionTitle: actionTitle,
                 action: nil
             )
-            scheduleDismiss(for: last.id, duration: duration)
+            scheduleDismiss(for: last.id, duration: duration, isLoading: false)
             return
         }
 
@@ -161,6 +245,7 @@ final class ToastCenter {
             message: trimmed,
             symbol: symbol,
             tintColor: tint,
+            isLoading: false,
             actionTitle: actionTitle,
             action: action
         )
@@ -170,22 +255,169 @@ final class ToastCenter {
                 let oldest = items.removeFirst()
                 dismissTasks[oldest.id]?.cancel()
                 dismissTasks.removeValue(forKey: oldest.id)
+                timerStates.removeValue(forKey: oldest.id)
                 hitFrames.removeValue(forKey: oldest.id)
             }
             items.append(item)
         }
 
         UIAccessibility.post(notification: .announcement, argument: trimmed)
-        scheduleDismiss(for: item.id, duration: duration)
+        scheduleDismiss(for: item.id, duration: duration, isLoading: false)
+    }
+
+    /// Displays (or updates) an in-place progress pill that later morphs into completion via `resolveProgress`.
+    /// Always carries a bounded safety timeout so canceled/failed callers never leave a stuck pill.
+    func showProgress(
+        _ message: String,
+        dedupeKey: String,
+        tint: Color = Ink.accent,
+        maxDuration: TimeInterval = ToastTimerPolicy.progressSafetyTimeout
+    ) {
+        let trimmed = message.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, !dedupeKey.isEmpty, AppLock.isCurrentlyUnlocked else { return }
+
+        if let idx = items.lastIndex(where: { $0.dedupeKey == dedupeKey }) {
+            let existing = items[idx]
+            withAnimation(toastAnimation) {
+                items[idx] = ToastItem(
+                    id: existing.id,
+                    dedupeKey: dedupeKey,
+                    message: trimmed,
+                    symbol: nil,
+                    tintColor: tint,
+                    isLoading: true
+                )
+            }
+            scheduleDismiss(for: existing.id, duration: maxDuration, isLoading: true)
+            return
+        }
+
+        let item = ToastItem(
+            id: UUID(),
+            dedupeKey: dedupeKey,
+            message: trimmed,
+            symbol: nil,
+            tintColor: tint,
+            isLoading: true
+        )
+        withAnimation(toastAnimation) {
+            if items.count >= 3 {
+                let oldest = items.removeFirst()
+                dismissTasks[oldest.id]?.cancel()
+                dismissTasks.removeValue(forKey: oldest.id)
+                timerStates.removeValue(forKey: oldest.id)
+                hitFrames.removeValue(forKey: oldest.id)
+            }
+            items.append(item)
+        }
+        UIAccessibility.post(notification: .announcement, argument: trimmed)
+        scheduleDismiss(for: item.id, duration: maxDuration, isLoading: true)
+    }
+
+    /// Morphs an active progress pill in place (preserving its `id`) into a final success/error toast.
+    func resolveProgress(
+        dedupeKey: String,
+        message: String,
+        symbol: String? = "checkmark.circle.fill",
+        tint: Color = Ink.ok,
+        actionTitle: String? = nil,
+        duration: TimeInterval = 2.6,
+        action: (() -> Void)? = nil
+    ) {
+        show(
+            message,
+            symbol: symbol,
+            tint: tint,
+            actionTitle: actionTitle,
+            dedupeKey: dedupeKey,
+            duration: duration,
+            action: action
+        )
     }
 
     func dismiss(_ id: UUID) {
         dismissTasks[id]?.cancel()
         dismissTasks.removeValue(forKey: id)
+        timerStates.removeValue(forKey: id)
         hitFrames.removeValue(forKey: id)
         guard items.contains(where: { $0.id == id }) else { return }
-        withAnimation(toastAnimation) {
+        withAnimation(dismissAnimation) {
             items.removeAll { $0.id == id }
+        }
+    }
+
+    func dismiss(dedupeKey: String) {
+        let matchingIDs = items.filter { $0.dedupeKey == dedupeKey }.map(\.id)
+        for id in matchingIDs {
+            dismiss(id)
+        }
+    }
+
+    func setInteractionPaused(_ paused: Bool, for id: UUID, now: Date = Date()) {
+        guard var state = timerStates[id] else { return }
+        guard state.pausedByInteraction != paused else { return }
+        if paused {
+            if let startedAt = state.startedAt {
+                state.remaining = max(0, state.remaining - now.timeIntervalSince(startedAt))
+                state.startedAt = nil
+            }
+            state.pausedByInteraction = true
+            timerStates[id] = state
+            dismissTasks[id]?.cancel()
+            dismissTasks.removeValue(forKey: id)
+        } else {
+            state.pausedByInteraction = false
+            if !state.isLoading {
+                state.remaining = max(ToastTimerPolicy.resumeGraceDuration, state.remaining)
+            }
+            timerStates[id] = state
+            if !isAppInactive {
+                armTimer(for: id, now: now)
+            }
+        }
+    }
+
+    func handleAppWillResignActive(now: Date = Date()) {
+        guard !isAppInactive else { return }
+        isAppInactive = true
+        for id in Array(timerStates.keys) {
+            guard var state = timerStates[id] else { continue }
+            if let startedAt = state.startedAt {
+                state.remaining = max(0, state.remaining - now.timeIntervalSince(startedAt))
+                state.startedAt = nil
+            }
+            state.backgroundedAt = now
+            timerStates[id] = state
+            dismissTasks[id]?.cancel()
+            dismissTasks.removeValue(forKey: id)
+        }
+    }
+
+    func handleAppDidBecomeActive(now: Date = Date()) {
+        guard isAppInactive else { return }
+        isAppInactive = false
+        var expired: [UUID] = []
+        for id in Array(timerStates.keys) {
+            guard var state = timerStates[id] else { continue }
+            let elapsed = state.backgroundedAt.map { now.timeIntervalSince($0) } ?? 0
+            state.backgroundedAt = nil
+            let nextRemaining = ToastTimerPolicy.remainingAfterBackground(
+                remainingBeforePause: state.remaining,
+                backgroundElapsed: elapsed,
+                isLoading: state.isLoading
+            )
+            if nextRemaining <= 0 {
+                expired.append(id)
+            } else {
+                state.remaining = nextRemaining
+                timerStates[id] = state
+                if !state.pausedByInteraction {
+                    armTimer(for: id, now: now)
+                }
+            }
+        }
+        for id in expired {
+            dismiss(id)
         }
     }
 
@@ -198,9 +430,29 @@ final class ToastCenter {
         return false
     }
 
-    private func scheduleDismiss(for id: UUID, duration: TimeInterval) {
+    private func scheduleDismiss(for id: UUID, duration: TimeInterval, isLoading: Bool, now: Date = Date()) {
+        let clamped = max(0.4, duration)
+        let wasPaused = timerStates[id]?.pausedByInteraction ?? false
+        timerStates[id] = TimerState(
+            remaining: clamped,
+            startedAt: nil,
+            isLoading: isLoading,
+            pausedByInteraction: wasPaused,
+            backgroundedAt: isAppInactive ? now : nil
+        )
         dismissTasks[id]?.cancel()
-        let delay = max(0.4, duration)
+        dismissTasks.removeValue(forKey: id)
+        if !wasPaused && !isAppInactive {
+            armTimer(for: id, now: now)
+        }
+    }
+
+    private func armTimer(for id: UUID, now: Date = Date()) {
+        guard var state = timerStates[id], !state.pausedByInteraction, !isAppInactive else { return }
+        let delay = max(0.1, state.remaining)
+        state.startedAt = now
+        timerStates[id] = state
+        dismissTasks[id]?.cancel()
         dismissTasks[id] = Task { @MainActor [weak self] in
             try? await Task.sleep(for: .seconds(delay))
             guard !Task.isCancelled else { return }
@@ -213,6 +465,13 @@ final class ToastCenter {
             return .easeOut(duration: 0.16)
         }
         return Ink.Motion.settle
+    }
+
+    private var dismissAnimation: Animation {
+        if Ink.Motion.prefersReduced(UIAccessibility.isReduceMotionEnabled) {
+            return .easeOut(duration: 0.12)
+        }
+        return Ink.Motion.dismiss
     }
 }
 
@@ -573,6 +832,7 @@ private struct FloatingToastPill: View {
     @Environment(\.colorSchemeContrast) private var contrast
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var dragOffset: CGFloat = 0
+    @State private var isDragging = false
 
     private var strokeOpacity: Double {
         contrast == .increased ? 1 : 0.7
@@ -594,11 +854,19 @@ private struct FloatingToastPill: View {
     }
 
     var body: some View {
+        let calm = Ink.Motion.prefersReduced(reduceMotion)
         HStack(spacing: Ink.Space.s) {
-            if let symbol = item.symbol, !symbol.isEmpty {
+            if item.isLoading {
+                ProgressView()
+                    .controlSize(.mini)
+                    .tint(item.tintColor)
+                    .transition(.opacity)
+                    .accessibilityHidden(true)
+            } else if let symbol = item.symbol, !symbol.isEmpty {
                 Image(systemName: symbol)
                     .font(.system(size: Ink.Size.small, weight: .semibold))
                     .foregroundStyle(item.tintColor)
+                    .transition(.opacity)
                     .accessibilityHidden(true)
             }
             Text(item.message)
@@ -606,10 +874,12 @@ private struct FloatingToastPill: View {
                 .foregroundStyle(Ink.ink)
                 .lineLimit(2)
                 .multilineTextAlignment(.leading)
+                .contentTransition(.opacity)
             if let actionTitle = item.actionTitle, !actionTitle.isEmpty {
                 actionButton(title: actionTitle)
             }
         }
+        .animation(calm ? .easeOut(duration: 0.14) : Ink.Motion.quick, value: item)
         .padding(.leading, Ink.Space.l)
         .padding(.trailing, trailingPadding)
         .padding(.vertical, Ink.Space.s)
@@ -627,10 +897,15 @@ private struct FloatingToastPill: View {
             center.hitFrames[item.id] = rect
         }
         .onDisappear {
+            if isDragging {
+                isDragging = false
+                center.setInteractionPaused(false, for: item.id)
+            }
             center.hitFrames.removeValue(forKey: item.id)
         }
         .offset(y: dragOffset)
         .onTapGesture {
+            guard !item.isLoading else { return }
             Haptics.light()
             center.dismiss(item.id)
         }
@@ -657,16 +932,21 @@ private struct FloatingToastPill: View {
     private var dismissDragGesture: some Gesture {
         DragGesture(minimumDistance: 8)
             .onChanged { value in
-                let dy = value.translation.height
-                dragOffset = dy < 0 ? dy * 0.45 : dy
+                if !isDragging {
+                    isDragging = true
+                    center.setInteractionPaused(true, for: item.id)
+                }
+                dragOffset = ToastSwipePolicy.visualOffset(forTranslationY: value.translation.height)
             }
             .onEnded { value in
+                isDragging = false
                 let dy = value.translation.height
                 let predicted = value.predictedEndTranslation.height
-                if abs(dy) > 18 || abs(predicted) > 40 {
+                if ToastSwipePolicy.shouldDismiss(translationY: dy, predictedEndTranslationY: predicted) {
                     Haptics.light()
                     center.dismiss(item.id)
                 } else {
+                    center.setInteractionPaused(false, for: item.id)
                     let calm = Ink.Motion.prefersReduced(reduceMotion)
                     withAnimation(calm ? .easeOut(duration: 0.14) : Ink.Motion.quick) {
                         dragOffset = 0

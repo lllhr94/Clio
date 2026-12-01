@@ -99,24 +99,42 @@ extension TeamModel {
         retryCompression(key)
     }
 
-    func retryCompression(_ key: String) {
+    func retryCompression(_ key: String, showProgress: Bool = false) {
         Task { [weak self] in
             guard let self, !self.compressing.contains(key) else { return }
             let epoch = self.epochs[key, default: 0]
+            let toastKey = "compression-\(key)"
+            if showProgress {
+                ToastCenter.shared.showProgress(L.t("chat.compressionRetrying"), dedupeKey: toastKey)
+            }
             do {
                 _ = try await self.compress(key)
+                if showProgress, self.epochs[key, default: 0] == epoch {
+                    ToastCenter.shared.resolveProgress(
+                        dedupeKey: toastKey,
+                        message: L.t("chat.compressionDone"),
+                        symbol: "checkmark.circle.fill",
+                        tint: Ink.ok
+                    )
+                }
             } catch is CancellationError {
+                if showProgress {
+                    ToastCenter.shared.dismiss(dedupeKey: toastKey)
+                }
                 return
             } catch {
-                guard self.epochs[key, default: 0] == epoch else { return }
+                guard self.epochs[key, default: 0] == epoch else {
+                    if showProgress { ToastCenter.shared.dismiss(dedupeKey: toastKey) }
+                    return
+                }
                 let problem = error.localizedDescription
                 self.compressionFailures[key] = problem
                 Diag.note("上下文压缩失败：\(problem)")
                 ToastCenter.shared.show(L.t("chat.compressionFailed"), symbol: "exclamationmark.circle",
                                         tint: Ink.warn, actionTitle: L.t("chat.compressionRetry"),
-                                        dedupeKey: "compression-\(key)", duration: 8) { [weak self] in
+                                        dedupeKey: toastKey, duration: 8) { [weak self] in
                     guard let self, self.epochs[key, default: 0] == epoch else { return }
-                    self.retryCompression(key)
+                    self.retryCompression(key, showProgress: true)
                 }
             }
         }
