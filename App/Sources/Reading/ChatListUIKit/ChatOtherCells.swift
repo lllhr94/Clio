@@ -159,6 +159,7 @@ final class ChatUserCell: UICollectionViewCell, UIContextMenuInteractionDelegate
                 }
                 .margins(.all, 0)
                 .makeContentView()
+                view.addInteraction(UIContextMenuInteraction(delegate: self))
                 contentView.addSubview(view)
                 return view
             }
@@ -403,9 +404,12 @@ final class ChatUserCell: UICollectionViewCell, UIContextMenuInteractionDelegate
     }
 
     func contextMenuInteraction(_ interaction: UIContextMenuInteraction, previewForHighlightingMenuWithConfiguration configuration: UIContextMenuConfiguration) -> UITargetedPreview? {
+        let target = interaction.view ?? bubbleView
+        guard target.window != nil, !target.isHidden else { return nil }
         let params = UIPreviewParameters()
-        params.visiblePath = UIBezierPath(roundedRect: bubbleView.bounds, cornerRadius: bubbleView.layer.cornerRadius)
-        return UITargetedPreview(view: bubbleView, parameters: params)
+        let cornerRadius = target === bubbleView ? bubbleView.layer.cornerRadius : Ink.Radius.small
+        params.visiblePath = UIBezierPath(roundedRect: target.bounds, cornerRadius: cornerRadius)
+        return UITargetedPreview(view: target, parameters: params)
     }
 }
 

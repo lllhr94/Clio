@@ -2554,7 +2554,7 @@ struct FileCard: View {
             let lower = path.lowercased()
             if lower.hasPrefix("http://") || lower.hasPrefix("https://") || lower.hasPrefix("mailto:") { return nil }
             let withoutScheme = lower.hasPrefix("sandbox:")
-                ? URLComponents(string: path)?.percentEncodedPath
+                ? (URLComponents(string: path)?.path ?? URLComponents(string: path)?.percentEncodedPath)
                 : nil
             found.append((String(line[label]), withoutScheme ?? path))
         }

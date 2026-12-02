@@ -13,11 +13,21 @@ enum PastedTextAttachment {
 
     /// Splits the app's trailing attachment note for display. The stored message still feeds the model verbatim.
     static func display(_ message: String) -> (body: String, paths: [String]) {
-        guard message.hasSuffix("］"), message.contains("\n- 书案/收件/粘贴片段-"),
-              let marker = message.range(of: "\n\n［", options: .backwards) else { return (message, []) }
-        let note = message[marker.upperBound...].dropLast()
+        guard message.hasSuffix("］"), message.contains("\n- 书案/收件/粘贴片段-") else { return (message, []) }
+        let noteStart: String.Index
+        let bodyEnd: String.Index
+        if let marker = message.range(of: "\n\n［", options: .backwards) {
+            noteStart = marker.upperBound
+            bodyEnd = marker.lowerBound
+        } else if message.hasPrefix("［") {
+            noteStart = message.index(after: message.startIndex)
+            bodyEnd = message.startIndex
+        } else {
+            return (message, [])
+        }
+        let note = message[noteStart...].dropLast()
         var lines = note.split(separator: "\n", omittingEmptySubsequences: false)
-        guard let header = lines.first, header.hasSuffix("）："),
+        guard let header = lines.first, header.hasSuffix("："),
               header.hasPrefix("我放进书案的文件（") || header.hasPrefix("我附带的文件（") else { return (message, []) }
         let prefix = "- 书案/"
         var paths: [String] = []
@@ -30,9 +40,10 @@ enum PastedTextAttachment {
             return false
         }
         guard !paths.isEmpty else { return (message, []) }
-        var body = String(message[..<marker.lowerBound])
+        var body = String(message[..<bodyEnd])
         if !remaining.isEmpty {
-            body += "\n\n［" + ([header] + remaining).joined(separator: "\n") + "］"
+            let suffix = "［" + ([header] + remaining).joined(separator: "\n") + "］"
+            body = body.isEmpty ? suffix : body + "\n\n" + suffix
         }
         return (body, paths)
     }

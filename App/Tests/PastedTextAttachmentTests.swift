@@ -14,6 +14,26 @@ final class PastedTextAttachmentTests: XCTestCase {
         XCTAssertTrue(PastedTextAttachment.display("一段正文\n- 书案/\(path)］").paths.isEmpty)
     }
 
+    func testDisplayMatchesRealProductionFileNoteWithAndWithoutBody() {
+        let path = "收件/粘贴片段-2026-12-02-abcdef12.txt"
+        let realHeader = "［我放进书案的文件（书案路径；斗室里是 /root/desk 下同名路径），可以用 read_file 读、read_pdf 读 PDF、view_image 看图，或用 shell 处理："
+
+        // Real sent message with user prose + production fileNote header ending in 「处理：」
+        let withProse = PastedTextAttachment.display("看看这段日志\n\n\(realHeader)\n- 书案/\(path)］")
+        XCTAssertEqual(withProse.paths, [path])
+        XCTAssertEqual(withProse.body, "看看这段日志")
+
+        // Real standalone long paste where ChatModel.send trimmed leading newlines
+        let standalone = PastedTextAttachment.display("\(realHeader)\n- 书案/\(path)］")
+        XCTAssertEqual(standalone.paths, [path])
+        XCTAssertEqual(standalone.body, "")
+
+        // Standalone long paste mixed with another regular file attachment
+        let mixedStandalone = PastedTextAttachment.display("\(realHeader)\n- 书案/\(path)\n- 书案/收件/表格.csv］")
+        XCTAssertEqual(mixedStandalone.paths, [path])
+        XCTAssertEqual(mixedStandalone.body, "\(realHeader)\n- 书案/收件/表格.csv］")
+    }
+
     func testFrameReportHandlesBothRefreshRateFormatsAndStopsAtProse() throws {
         let report = try XCTUnwrap(PastedTextAttachment.FrameReport("""
         Clio 诊断

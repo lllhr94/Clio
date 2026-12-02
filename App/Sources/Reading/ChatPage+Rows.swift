@@ -288,6 +288,23 @@ extension ChatPage {
                         if let url = Workspace.resolve(path) { reading = ReadingFile(url: url) }
                     }
                     .frame(maxWidth: 260 * UIScale.factor)
+                    .contextMenu {
+                        Button("复制", systemImage: "doc.on.doc") { ClipboardFeedback.copy(line.text) }
+                        Button("选字引用", systemImage: "text.quote") { quoting = Noting(id: line.id, text: line.text) }
+                        Button("改了重发", systemImage: "pencil") {
+                            withAnimation(Ink.Motion.settle) {
+                                editing = line.id
+                                draft = line.text
+                            }
+                            setComposerFocused(true)
+                        }
+                        Button(L.t("chat.multiSelect"), systemImage: "checklist") {
+                            startMultiSelect(initialID: line.id)
+                        }
+                        Button(L.t("actions.delete"), systemImage: "trash", role: .destructive) {
+                            performDeleteMessages(ids: [line.id])
+                        }
+                    }
                 }
             }
             .frame(maxWidth: .infinity, alignment: .trailing)
