@@ -1674,8 +1674,11 @@ final class ChatListViewController: UIViewController, UICollectionViewDelegate, 
         stopInsetDisplayLink()
         cancelAllSendFlightOverlays()
         scrollStateMachine.resetForChatSwitch()
-        animatedScrollID &+= 1
+        // UIKit may still deliver the previous conversation's deceleration callback.
+        _ = scrollArbiter.beginExplicitJump()
+        scrollArbiter.endUserTouchScroll(shouldPinToBottom: true)
         isPinnedToBottom = true
+        animatedScrollID &+= 1
         isTrackingUserScroll = false
         needsDeferredDynamicRefresh = false
         needsDeferredStreamingResize = false
@@ -3485,6 +3488,7 @@ final class ChatListViewController: UIViewController, UICollectionViewDelegate, 
         cancelSmoothJump()
         clearAllSelections()
         scrollArbiter.setTextSelectionActive(false)
+        _ = scrollArbiter.beginExplicitJump()
         isPinnedToBottom = true
         collectionView.layoutIfNeeded()
         _ = scrollStateMachine.resetToFollowingBottom(viewport: currentViewportMetrics())
