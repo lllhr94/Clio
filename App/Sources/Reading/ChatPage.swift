@@ -1110,9 +1110,12 @@ struct ChatPage: View {
             bridge.fileLinkTask?.cancel()
             typingBinding.wrappedValue = false
             focusRef?.requestFocus(false)
-            if let path = ChatReplyContent.localPath(for: url) {
+            let paths = ChatReplyContent.localPaths(for: url)
+            if !paths.isEmpty {
                 bridge.fileLinkTask = Task { [weak bridge] in
-                    let ref = await Task.detached(priority: .userInitiated) { WorkspaceFileRef.resolve(path) }.value
+                    let ref = await Task.detached(priority: .userInitiated) {
+                        paths.lazy.compactMap(WorkspaceFileRef.resolve).first
+                    }.value
                     guard let bridge, !Task.isCancelled else { return }
                     if let ref, ref.isMountCurrent {
                         bridge.onOpenFile(ref.url, ref.mount)

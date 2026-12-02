@@ -941,6 +941,7 @@
     "trashOperationFailed": "回收站操作失败，请稍后再试。",
     "folderName": "文件夹名称",
     "localPath": "「文件」App › 我的 iPhone › Clio › 书案",
+    "copyOriginal": "复制原文",
     "chatLinkMissing": "找不到这个文件，可能已移动或没有存到本机。",
     "previewUnavailable": "预览不了，可以分享到别的 App",
     "deleteConfirm": "删除「%@」？",

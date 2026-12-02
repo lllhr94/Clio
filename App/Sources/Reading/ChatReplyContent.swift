@@ -18,10 +18,18 @@ enum ChatReplyContent {
         if prefixes.contains(where: path.hasPrefix) { return path }
         let suffix = (path as NSString).pathExtension.lowercased()
         let documentSuffixes: Set<String> = [
-            "txt", "md", "markdown", "log", "rtf", "csv", "tsv", "pdf", "docx", "xlsx",
+            "txt", "md", "markdown", "pub", "log", "rtf", "csv", "tsv", "pdf", "docx", "xlsx",
             "pptx", "zip", "tar", "tgz", "gz", "json", "yaml", "yml", "html", "htm", "png", "jpg",
         ]
         return documentSuffixes.contains(suffix) ? path : nil
+    }
+
+    /// Some model links mix literal Unicode with percent escapes. Try the literal path first so
+    /// an actual file name containing a percent escape keeps its identity.
+    static func localPaths(for url: URL) -> [String] {
+        guard let path = localPath(for: url) else { return [] }
+        guard !url.isFileURL, let alternate = path.removingPercentEncoding, alternate != path else { return [path] }
+        return [path, alternate]
     }
 
     private static let sshTypes: Set<Substring> = [

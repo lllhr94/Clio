@@ -1003,6 +1003,7 @@ struct StudyFile: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.displayScale) private var displayScale
     @State private var text: String?
+    @State private var originalText: String?
     @State private var csvRows: [[String]]?
     @State private var csvColumns = 0
     @State private var csvColumnChars: [Int] = []
@@ -1032,6 +1033,8 @@ struct StudyFile: View {
     private var interactive: Bool { InteractiveDocument.supports(url) }
     private var taskKey: String { (mount?.id ?? "desk") + "|" + url.path + "|\(initialPage ?? 0)" }
     private var markdown: Bool { ["md", "markdown", "txt"].contains(ext) }
+    private var copiesText: Bool { Self.copyableTextExtensions.contains(ext) }
+    nonisolated private static let copyableTextExtensions: Set<String> = ["txt", "md", "markdown", "pub", "log"]
     private var table: Bool { ["csv", "tsv"].contains(ext) }
     private var longPlainText: String? {
         // Keep the formatted preview for short snippets. A large TXT or huge Markdown dump can create thousands of prose views.
@@ -1143,10 +1146,12 @@ struct StudyFile: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItemGroup(placement: .topBarTrailing) {
-                if isPastedText, let text {
-                    Button(L.t("pasteReader.find"), systemImage: "magnifyingglass") {
-                        showingFrameReport = false
-                        findRequest += 1
+                if copiesText, let text {
+                    if isPastedText {
+                        Button(L.t("pasteReader.find"), systemImage: "magnifyingglass") {
+                            showingFrameReport = false
+                            findRequest += 1
+                        }
                     }
                     Menu {
                         if frameReport != nil {
@@ -1155,8 +1160,14 @@ struct StudyFile: View {
                                 showingFrameReport.toggle()
                             }
                         }
-                        Button(L.t("actions.copy"), systemImage: "doc.on.doc") {
-                            ClipboardFeedback.copy(text, stripInvisible: false)
+                        if let key = ChatReplyContent.singleSSHPublicKey(in: originalText ?? text) {
+                            Button(L.t("chat.copySSHPublicKey"), systemImage: "key") {
+                                ClipboardFeedback.copy(key, stripInvisible: false)
+                            }
+                        }
+                        Button(L.t((isPastedText || originalText != nil) ? "files.copyOriginal" : "actions.copy"),
+                               systemImage: "doc.on.doc") {
+                            ClipboardFeedback.copy(originalText ?? text, stripInvisible: false)
                         }
                         if let resolvedShareURL {
                             ShareLink(item: resolvedShareURL) { Label(L.t("files.shareFile"), systemImage: "square.and.arrow.up") }
@@ -1189,7 +1200,7 @@ struct StudyFile: View {
                     }
                     .disabled(transcribingAudio)
                 }
-                if (!isPastedText || text == nil), let resolvedShareURL {
+                if (!copiesText || text == nil), let resolvedShareURL {
                     ShareLink(item: resolvedShareURL) { Image(systemName: "square.and.arrow.up") }
                         .accessibilityLabel(L.t("files.shareFile"))
                 }
@@ -1210,6 +1221,7 @@ struct StudyFile: View {
 
             picture = nil
             text = nil
+            originalText = nil
             frameReport = nil
             showingFrameReport = false
             findRequest = 0
@@ -1278,6 +1290,7 @@ struct StudyFile: View {
             guard !Task.isCancelled else { return }
             picture = result.picture
             text = result.text
+            originalText = result.originalText
             frameReport = report
             showingFrameReport = report != nil
             csvRows = result.csvRows
@@ -1325,6 +1338,7 @@ struct StudyFile: View {
     private struct PreviewResult: Sendable {
         var picture: UIImage?
         var text: String?
+        var originalText: String?
         var csvRows: [[String]]?
         var csvColumns: Int = 0
         var csvColumnChars: [Int] = []
@@ -1363,7 +1377,10 @@ struct StudyFile: View {
             }
             return PreviewResult(text: decoded, csvRows: rows, csvColumns: columns, csvColumnChars: colChars)
         }
-        return PreviewResult(text: decoded)
+        let original = copyableTextExtensions.contains(fileExt) && extracted.encodingName == "UTF-8"
+            ? String(decoding: data, as: UTF8.self)
+            : nil
+        return PreviewResult(text: decoded, originalText: original)
     }
 }
 
