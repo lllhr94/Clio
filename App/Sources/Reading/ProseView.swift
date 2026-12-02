@@ -2778,7 +2778,10 @@ enum ProseWords {
                 face: proseStyle.face
             )
             let paragraph = style(using: box, spacing: proseStyle.paragraphGap, indent: quote)
-            return inline(text, preparsed: preInline, box: box, isHeading: false, proseStyle: proseStyle, ink: ink, paragraph: paragraph)
+            return inline(
+                text, preparsed: preInline, box: box, isHeading: false, proseStyle: proseStyle,
+                ink: ink, paragraph: paragraph, indentChineseFirstLine: !isQuoted
+            )
         case .list(let items):
             let out = NSMutableAttributedString()
             let base = CGFloat(proseStyle.size)
@@ -2832,7 +2835,16 @@ enum ProseWords {
     }
 
     /// One block's words with their marks: bold, italics, code, links, strikethrough.
-    private static func inline(_ text: String, preparsed: PreparsedInline? = nil, box: SafeLineBoxMetrics, isHeading: Bool, proseStyle: ProseStyle, ink: UIColor, paragraph: NSParagraphStyle) -> NSAttributedString {
+    private static func inline(
+        _ text: String,
+        preparsed: PreparsedInline? = nil,
+        box: SafeLineBoxMetrics,
+        isHeading: Bool,
+        proseStyle: ProseStyle,
+        ink: UIColor,
+        paragraph: NSParagraphStyle,
+        indentChineseFirstLine: Bool = false
+    ) -> NSAttributedString {
         let resolved = preparsed ?? PreparsedInline.parse(text)
         let out = NSMutableAttributedString()
         let profile = FontOpticalProfile.resolve(for: proseStyle.face)
@@ -2874,6 +2886,7 @@ enum ProseWords {
             }
             out.append(NSAttributedString(string: run.text, attributes: attributes))
         }
+        if indentChineseFirstLine { box.applyChineseFirstLineIndent(to: out) }
         ClioMixedScriptKerning.apply(
             to: out,
             fontSize: size,

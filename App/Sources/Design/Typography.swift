@@ -104,6 +104,41 @@ struct SafeLineBoxMetrics: Equatable, Sendable {
         }
         return (pStyle.copy() as? NSParagraphStyle) ?? pStyle
     }
+
+    /// Two fullwidth character cells at the effective reading size. A Markdown paragraph
+    /// can contain explicit line breaks, so only its first native paragraph gets the indent.
+    nonisolated func applyChineseFirstLineIndent(to text: NSMutableAttributedString) {
+        let string = text.string
+        guard ChineseParagraphIndent.startsWithHan(string),
+              let baseStyle = text.attribute(.paragraphStyle, at: 0, effectiveRange: nil) as? NSParagraphStyle,
+              let paragraph = baseStyle.mutableCopy() as? NSMutableParagraphStyle else { return }
+        let first = (string as NSString).paragraphRange(for: NSRange(location: 0, length: 0))
+        paragraph.firstLineHeadIndent = baseStyle.headIndent + 2 * effectivePointSize
+        text.addAttribute(.paragraphStyle, value: paragraph, range: first)
+    }
+}
+
+/// Look at the first visible letter, allowing opening punctuation and numbers before it.
+/// A Latin-leading mixed paragraph stays aligned as more text streams in.
+enum ChineseParagraphIndent {
+    nonisolated static func startsWithHan(_ text: String) -> Bool {
+        for scalar in text.unicodeScalars.prefix(24) {
+            if CharacterSet.newlines.contains(scalar) { return false }
+            if isHan(scalar) { return true }
+            if scalar.properties.isAlphabetic { return false }
+        }
+        return false
+    }
+
+    nonisolated static func isHan(_ scalar: Unicode.Scalar) -> Bool {
+        switch scalar.value {
+        case 0x3400...0x4DBF, 0x4E00...0x9FFF, 0xF900...0xFAFF,
+             0x20000...0x2EE5F, 0x2F800...0x2FA1F, 0x30000...0x3347F:
+            return true
+        default:
+            return false
+        }
+    }
 }
 
 /// Single source of truth for Clio DS 2.0 typography scale, optical compensation, and safe line boxes.
@@ -278,16 +313,7 @@ enum ClioMixedScriptKerning {
     }
 
     nonisolated private static func isCJK(_ ch: Character) -> Bool {
-        for scalar in ch.unicodeScalars {
-            let v = scalar.value
-            if (0x4E00...0x9FFF).contains(v)
-                || (0x3400...0x4DBF).contains(v)
-                || (0xF900...0xFAFF).contains(v)
-                || (0x20000...0x2EBEF).contains(v) {
-                return true
-            }
-        }
-        return false
+        ch.unicodeScalars.contains(where: ChineseParagraphIndent.isHan)
     }
 
     nonisolated private static func isASCIIWord(_ ch: Character) -> Bool {

@@ -1,3 +1,5 @@
+import CoreText
+import Prose
 @testable import Clio
 import UIKit
 import XCTest
@@ -87,6 +89,67 @@ final class ChatFrozenProseTests: XCTestCase {
             externalRevealControlled: false
         )
         XCTAssertFalse(view.subviews.contains { $0 is UITextView })
+    }
+
+    func testChineseParagraphIndentMatchesAcrossChatRenderersAndKeepsCopyText() throws {
+        let text = "「正文」从这里开始，接下来这一长行用来检验屏幕换行。\n有意换行后贴着左边读。"
+        let chatStyle = ChatListStyle.current(traits: UITraitCollection(userInterfaceStyle: .light))
+        let proseStyle = ProseStyle.current(dark: false)
+        let settled = try XCTUnwrap(ChatProseBuilder().buildAssistantSlices(text, style: chatStyle, isStreaming: false)
+            .compactMap { slice -> ChatRenderedProse? in
+                if case .richText(let rendered) = slice { return rendered }
+                return nil
+            }.first)
+        let fallback = ProseWords.make(.paragraph(text), style: proseStyle, first: true)
+        XCTAssertEqual(settled.attributed.string, text)
+        XCTAssertEqual(fallback.string, text)
+
+        for (attributed, size) in [
+            (settled.attributed, chatStyle.metrics.bodyBox.effectivePointSize),
+            (fallback, proseStyle.bodyBox.effectivePointSize),
+        ] {
+            let first = try paragraphStyle(attributed, at: 0)
+            let second = try paragraphStyle(attributed, at: (text as NSString).range(of: "有意").location)
+            XCTAssertEqual(first.firstLineHeadIndent, 2 * size)
+            XCTAssertEqual(first.headIndent, 0)
+            XCTAssertEqual(second.firstLineHeadIndent, 0)
+            XCTAssertEqual(second.headIndent, 0)
+
+            let frame = CTFramesetterCreateFrame(
+                CTFramesetterCreateWithAttributedString(attributed as CFAttributedString),
+                CFRange(location: 0, length: 0),
+                CGPath(rect: CGRect(x: 0, y: 0, width: 240, height: 1_000), transform: nil), nil
+            )
+            let count = CFArrayGetCount(CTFrameGetLines(frame))
+            XCTAssertGreaterThanOrEqual(count, 3)
+            var origins = Array(repeating: CGPoint.zero, count: count)
+            CTFrameGetLineOrigins(frame, CFRange(location: 0, length: 0), &origins)
+            if origins.count >= 2 {
+                XCTAssertEqual(origins[0].x, 2 * size, accuracy: 1)
+                XCTAssertEqual(origins[1].x, 0, accuracy: 1)
+            }
+        }
+    }
+
+    func testFirstLineIndentLeavesHeadingsQuotesAndLatinParagraphsAligned() throws {
+        let style = ProseStyle.current(dark: false)
+        let cases: [(Prose.Block, Bool)] = [
+            (.heading(level: 2, text: "这是标题"), false),
+            (.paragraph("Clio 可以处理中英混排。"), false),
+            (.paragraph("这是引用。"), true),
+        ]
+        for (block, quoted) in cases {
+            let text = ProseWords.make(block, style: style, first: true, quoted: quoted)
+            let paragraph = try paragraphStyle(text, at: 0)
+            XCTAssertEqual(paragraph.firstLineHeadIndent, paragraph.headIndent)
+        }
+        XCTAssertTrue(ChineseParagraphIndent.startsWithHan("「两格」"))
+        XCTAssertTrue(ChineseParagraphIndent.startsWithHan("2026 年"))
+        XCTAssertFalse(ChineseParagraphIndent.startsWithHan("！\n后面才是中文"))
+    }
+
+    private func paragraphStyle(_ text: NSAttributedString, at offset: Int) throws -> NSParagraphStyle {
+        try XCTUnwrap(text.attribute(.paragraphStyle, at: offset, effectiveRange: nil) as? NSParagraphStyle)
     }
 
     private func prefix(_ text: String, lines: [ChatFrozenTilePrefix.Line], boundary: CGFloat,
