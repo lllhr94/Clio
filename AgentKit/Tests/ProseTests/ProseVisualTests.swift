@@ -122,9 +122,11 @@ final class ProseVisualTests: XCTestCase {
     }
 
     func testPlainCodeAfterBrokenLegacyChartStillCloses() {
-        let blocks = Prose.parse("```clio-chart\n{\n\n```\nmy command\n```\n\n## 后文")
-        XCTAssertTrue(blocks.contains(.code(language: "", text: "my command", closed: true)))
-        XCTAssertEqual(blocks.last, .heading(level: 2, text: "后文"))
+        for chart in ["```clio-chart\n{", "```clio-chart\n{\n```"] {
+            let blocks = Prose.parse(chart + "\n\n```\nmy command\n```\n\n## 后文")
+            XCTAssertTrue(blocks.contains(.code(language: "", text: "my command", closed: true)))
+            XCTAssertEqual(blocks.last, .heading(level: 2, text: "后文"))
+        }
     }
 
     func testStreamingChartHoldsPartialLineAndKeepsLaterProse() {

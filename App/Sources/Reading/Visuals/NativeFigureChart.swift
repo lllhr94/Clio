@@ -61,6 +61,9 @@ struct NativeSwiftChartView: View {
                 points.append(Point(id: points.count, series: group.name, x: position, label: item.x, value: item.y))
             }
         }
+        if axis != .category {
+            points.sort { ($0.x, $0.id) < ($1.x, $1.id) }
+        }
         return (points, labels)
     }
 
@@ -125,7 +128,7 @@ struct NativeSwiftChartView: View {
         let tickLabels = axis == .category ? sampledTicks(keys) : []
         let chart = Chart {
             ForEach(points) { point in
-                cartesianMark(point, isMultiSeries: series.count > 1)
+                cartesianMark(point, pointCount: points.count, isMultiSeries: series.count > 1)
             }
             if let selected = selection.x, points.contains(where: { $0.x == selected }) {
                 RuleMark(x: .value("X", selected))
@@ -179,7 +182,7 @@ struct NativeSwiftChartView: View {
     }
 
     @ChartContentBuilder
-    private func cartesianMark(_ point: Point, isMultiSeries: Bool) -> some ChartContent {
+    private func cartesianMark(_ point: Point, pointCount: Int, isMultiSeries: Bool) -> some ChartContent {
         let x = PlottableValue.value("X", point.x)
         let y = PlottableValue.value("Y", point.value)
         let group = PlottableValue.value("系列", point.series)
@@ -202,7 +205,7 @@ struct NativeSwiftChartView: View {
             LineMark(x: x, y: y, series: group).foregroundStyle(tint)
         default:
             LineMark(x: x, y: y, series: group).foregroundStyle(tint)
-            if selection.x == point.x {
+            if pointCount == 1 || selection.x == point.x {
                 PointMark(x: x, y: y).foregroundStyle(tint).symbolSize(40)
             }
         }
