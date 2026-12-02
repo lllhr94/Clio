@@ -144,6 +144,12 @@ public enum Prose {
                 let markedHTML = opener.language.lowercased() == "html"
                     && InlineVisualDetector.isOptedIn(prefix.joined(separator: "\n"))
                 if InlineVisualDetector.isCanvasFence(opener.language) || markedHTML {
+                    if let closer, streaming && lines.index(after: closer) == lines.endIndex {
+                        flush()
+                        blocks.append(.code(language: opener.language, text: prefix.joined(separator: "\n"), closed: false))
+                        lines = lines[lines.endIndex...]
+                        continue
+                    }
                     if let closer {
                         flush()
                         blocks.append(.code(language: opener.language, text: prefix.joined(separator: "\n"), closed: true))

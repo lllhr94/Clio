@@ -33,6 +33,34 @@ final class ProseVisualTests: XCTestCase {
         XCTAssertNil(InlineVisualDetector.classify(language: "clio-visual", text: "{ not valid json", closed: true))
     }
 
+    func testWidgetWaitsForItsRealBoundaryAndPreservesFollowingProse() {
+        let line = #"clio-widget: {"html":"<input type='range'>"}"#
+        for prefix in [String(line.prefix(21)), line] {
+            let repaired = ProseStreamRepairCore.repair(prefix).repaired
+            XCTAssertEqual(Prose.parse(repaired, streaming: true), [
+                .code(language: "clio-card", text: "", closed: false),
+            ])
+        }
+        XCTAssertEqual(Prose.parse(line + "\n\n## 后文", streaming: true), [
+            .code(language: "clio-card", text: "<input type='range'>", closed: true),
+            .heading(level: 2, text: "后文"),
+        ])
+        XCTAssertEqual(Prose.parse("clio-widget: {oops\n\n## 后文").last, .heading(level: 2, text: "后文"))
+    }
+
+    func testLegacyVisualDoesNotUseSyntheticClosers() {
+        let source = "```clio-card\n<div>Hi</div>"
+        let repaired = ProseStreamRepairCore.repair(source)
+        XCTAssertTrue(repaired.appliedClosers.isEmpty)
+        XCTAssertEqual(Prose.parse(repaired.repaired, streaming: true), [
+            .code(language: "clio-card", text: "<div>Hi</div>", closed: false),
+        ])
+        XCTAssertEqual(Prose.parse(source + "\n\n## More").last, .heading(level: 2, text: "More"))
+        let example = "<style>div{color:red}</style>\n<div>\none\ntwo\nthree\n</div>"
+        XCTAssertNil(InlineVisualDetector.classify(language: "html", text: example, closed: true))
+        XCTAssertFalse(InlineVisualDetector.isOptedIn("<!-- <meta name='clio-card' content='1'> -->"))
+    }
+
     func testInlineVisualDetectorHandlesLayer2SVGHTMLMermaidAndPreservesCodeSnippets() {
         let svg = "<svg viewBox=\"0 0 100 100\"><circle cx=\"50\" cy=\"50\" r=\"40\"/></svg>"
         if case .canvas(.svg, _) = InlineVisualDetector.classify(language: "svg", text: svg, closed: true) {
