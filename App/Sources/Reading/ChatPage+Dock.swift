@@ -62,7 +62,7 @@ extension ChatPage {
             roaming: $roaming,
             followState: followState,
             onPresentApproval: { approval in presentApproval(approval) },
-            onToEnd: { toEnd() }
+            onToEnd: returnToLatest
         )
     }
 
@@ -123,7 +123,7 @@ extension ChatPage {
             files: $files,
             importingFileCount: importingFileCount,
             onPresentApproval: { approval in presentApproval(approval) },
-            onToEnd: { toEnd() },
+            onToEnd: returnToLatest,
             onReturnToLatest: returnToLatest,
             onClearComposer: clearComposer,
             onListen: listen,
@@ -223,16 +223,30 @@ extension ChatPage {
     func returnToLatest() {
         Haptics.light()
         chromeCoordinator.restore()
-        chromeCoordinator.markProgrammaticScroll(duration: 0.35)
+        chromeCoordinator.markProgrammaticScroll(duration: 0.45)
+        followPending?.cancel()
+        followPending = nil
+        settleEnd?.cancel()
         settleJump?.cancel()
+        viewport.advanceNavigation()
         viewport.recordJump("回到最新")
+        let leavingHistory = historyPage != nil
+        historyPage = nil
         following = true
         jumpedTo = nil
-        if historyPage == nil {
-            toEnd(animated: true)
+        if useUIKitChatList {
+            listProxy.scrollToLatest()
+        } else if leavingHistory {
+            // Let the live rows replace the search page before scrolling to its footer.
+            let generation = viewport.navigationGeneration
+            followPending = Task { @MainActor in
+                defer { if !Task.isCancelled { followPending = nil } }
+                do { try await Task.sleep(for: .milliseconds(32)) } catch { return }
+                guard generation == viewport.navigationGeneration else { return }
+                toEnd(animated: true, explicit: true)
+            }
         } else {
-            historyPage = nil
-            followToEnd()
+            toEnd(animated: true, explicit: true)
         }
     }
 
@@ -323,8 +337,8 @@ extension ChatPage {
         Int((ClioSmoothScrollSpring.defaultDuration * 1_000).rounded(.up)) + 50
     }
 
-    func toEnd(animated: Bool = false) {
-        guard historyPage == nil, selecting.isEmpty, let scroller,
+    func toEnd(animated: Bool = false, explicit: Bool = false) {
+        guard historyPage == nil, explicit || selecting.isEmpty, let scroller,
               animated || !listProxy.isSmoothJumpActive else { return }
         chromeCoordinator.markProgrammaticScroll(duration: animated ? 0.45 : 0.16)
         settleJump?.cancel()

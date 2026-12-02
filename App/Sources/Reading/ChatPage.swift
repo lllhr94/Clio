@@ -359,7 +359,7 @@ struct ChatPage: View {
         // foot (tapping 「最新」, or a reply starting) then landed on a spot with nothing drawn yet — the blank page.
         VStack(spacing: 0) {
             VStack(alignment: .leading, spacing: Ink.Space.m) {
-                ChatEmptyStatusView(chat: chat) {
+                ChatEmptyStatusView(chat: chat, waitingForFirstTurn: working || team.queued[chat.key]?.isEmpty == false) {
                     ChatEmptyContentView(
                         chat: chat,
                         team: team,
@@ -1006,7 +1006,7 @@ struct ChatPage: View {
                 setComposerFocused(false)
                 UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
             },
-            onToEnd: { toEnd() },
+            onToEnd: returnToLatest,
             onReturnToLatest: returnToLatest,
             onClearComposer: clearComposer,
             onListen: listen,

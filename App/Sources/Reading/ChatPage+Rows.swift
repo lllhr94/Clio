@@ -495,12 +495,13 @@ extension ChatPage {
 /// Isolated empty/loading header so `conversationContent` does not subscribe to `chat.hasStreaming` or `idleMood`.
 struct ChatEmptyStatusView<EmptyContent: View>: View {
     let chat: ChatModel
+    var waitingForFirstTurn = false
     @ViewBuilder let emptyContent: () -> EmptyContent
 
     var body: some View {
         if !chat.loaded {
             ProgressView().frame(maxWidth: .infinity)
-        } else if chat.lines.isEmpty && !chat.hasStreaming {
+        } else if chat.lines.isEmpty && !chat.hasStreaming && !waitingForFirstTurn {
             emptyContent()
         }
     }

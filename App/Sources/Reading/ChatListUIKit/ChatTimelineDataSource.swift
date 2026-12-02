@@ -74,7 +74,9 @@ final class ChatTimelineDataSource {
 
     static func buildItemIDs(for state: ChatListState) -> [ChatListItemID] {
         var out: [ChatListItemID] = []
-        if !state.loaded || (state.rows.isEmpty && !state.hasStreaming && state.streamPulse.isEmpty && state.streamReasoning.isEmpty) {
+        let waitingForFirstTurn = state.working || state.isCompressing || !state.queuedItems.isEmpty
+        if !state.loaded || (state.rows.isEmpty && !waitingForFirstTurn
+            && !state.hasStreaming && state.streamPulse.isEmpty && state.streamReasoning.isEmpty) {
             out.append(.emptyStatus)
         }
         if state.canLoadEarlier {

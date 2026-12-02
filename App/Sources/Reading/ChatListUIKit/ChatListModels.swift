@@ -979,6 +979,10 @@ final class ChatListControllerProxy {
         controller?.scrollToBottomFromHost(animated: animated)
     }
 
+    func scrollToLatest() {
+        controller?.requestLatestJump()
+    }
+
     func requestApprovalCardSettle(capturedEpoch: UInt64) {
         controller?.handleApprovalCardSettle(capturedEpoch: capturedEpoch)
     }

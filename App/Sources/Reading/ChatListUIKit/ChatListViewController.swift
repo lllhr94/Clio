@@ -293,6 +293,7 @@ final class ChatListViewController: UIViewController, UICollectionViewDelegate, 
     private var lastReportedReplyRect: CGRect = .null
     private var lastKnownRevealLimit: (ownerID: String, localOffsetY: CGFloat)?
 
+    private var pendingLatestJump = false
     private var pendingScrollRequest: (id: String, anchor: UnitPoint, animated: Bool)?
     private var pendingDynamicRefresh = false
     private var needsDeferredDynamicRefresh = false
@@ -1617,6 +1618,7 @@ final class ChatListViewController: UIViewController, UICollectionViewDelegate, 
         }
 
         applyStructuralUpdate(prev: prev, next: next, nextItems: nextItems, nextRowMap: nextRowMap)
+        performPendingLatestJump()
     }
 
     private func applyInitialState(_ state: ChatListState) {
@@ -1639,6 +1641,8 @@ final class ChatListViewController: UIViewController, UICollectionViewDelegate, 
     }
 
     private func resetForChatSwitch(_ next: ChatListState) {
+        pendingLatestJump = false
+        pendingScrollRequest = nil
         cancelAllPrefetches()
         cancelPrewarm()
         pendingDynamicOwnerIDs.removeAll()
@@ -2058,7 +2062,8 @@ final class ChatListViewController: UIViewController, UICollectionViewDelegate, 
             _ = scrollStateMachine.resetToFollowingBottom(viewport: currentViewportMetrics())
         }
 
-        let shouldPinToBottom = (canAutoPinToBottom && !smoothJumpDriver.isActive) || newlyAppendedUserRow != nil
+        let shouldPinToBottom = !pendingLatestJump
+            && ((canAutoPinToBottom && !smoothJumpDriver.isActive) || newlyAppendedUserRow != nil)
         let anchor: (id: ChatListItemID, visualY: CGFloat)? = (!shouldPinToBottom && !smoothJumpDriver.isActive && !switchedHistoryView && pendingScrollRequest == nil)
             ? topVisibleAnchor()
             : nil
@@ -2426,6 +2431,7 @@ final class ChatListViewController: UIViewController, UICollectionViewDelegate, 
                 scheduleHostMetricsFlush()
             }
         }
+        performPendingLatestJump()
     }
 
     private func setupKeyboardTracking() {
@@ -3432,6 +3438,7 @@ final class ChatListViewController: UIViewController, UICollectionViewDelegate, 
             _ = scrollStateMachine.resetToFollowingBottom(viewport: currentViewportMetrics())
         }
         if following,
+           !pendingLatestJump,
            !isUserTouchScrolling,
            selectingOwnerIDs.isEmpty,
            isViewLoaded,
@@ -3458,7 +3465,41 @@ final class ChatListViewController: UIViewController, UICollectionViewDelegate, 
         publishVisibleAndFooterMetrics()
     }
 
+    func requestLatestJump() {
+        pendingLatestJump = true
+        pendingScrollRequest = nil
+        if isViewLoaded, collectionView.isDecelerating, !collectionView.isDragging {
+            collectionView.stopScrollingAndZooming()
+            if isTrackingUserScroll && !collectionView.isDecelerating {
+                handleUserScrollEnded(collectionView)
+            }
+        }
+        performPendingLatestJump()
+    }
+
+    @discardableResult
+    private func performPendingLatestJump() -> Bool {
+        guard pendingLatestJump, !isDismantled, isViewLoaded, collectionView.bounds.width > 0,
+              currentState?.historyInView == false, !isUserTouchScrolling else { return false }
+        pendingLatestJump = false
+        cancelSmoothJump()
+        clearAllSelections()
+        scrollArbiter.setTextSelectionActive(false)
+        isPinnedToBottom = true
+        collectionView.layoutIfNeeded()
+        _ = scrollStateMachine.resetToFollowingBottom(viewport: currentViewportMetrics())
+        actions.onProgrammaticScroll()
+        return commitContentOffset(
+            source: .explicitLatest,
+            animated: true,
+            publishMetrics: true,
+            smoothJump: true,
+            followsJumpDestination: true
+        )
+    }
+
     func scrollToRow(id: String, anchor: UnitPoint, animated: Bool) {
+        pendingLatestJump = false
         cancelSmoothJump()
         _ = scrollArbiter.beginExplicitJump()
         scrollStateMachine.detachForUserNavigation()
@@ -3741,6 +3782,7 @@ final class ChatListViewController: UIViewController, UICollectionViewDelegate, 
     }
 
     func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
+        pendingLatestJump = false
         let interruptedJump = smoothJumpDriver.isActive
         if interruptedJump { interruptSmoothJumpForTouch() }
         flickAccelerator.beginTouchTracking(at: CACurrentMediaTime())
@@ -3836,6 +3878,7 @@ final class ChatListViewController: UIViewController, UICollectionViewDelegate, 
     }
 
     func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) {
+        guard isTrackingUserScroll else { return }
         handleUserScrollEnded(scrollView)
     }
 
@@ -3928,6 +3971,11 @@ final class ChatListViewController: UIViewController, UICollectionViewDelegate, 
         if insetDisplayLink != nil && !isKeyboardTransitionOrPostDragActive {
             stopInsetDisplayLink()
             updateCollectionInsetsIfNeeded()
+        }
+        if performPendingLatestJump() {
+            actions.onFollowingChanged(true)
+            actions.onScrollEnded()
+            return
         }
         if prevPinned != isPinnedToBottom {
             actions.onFollowingChanged(isPinnedToBottom)
