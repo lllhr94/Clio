@@ -418,15 +418,35 @@ final class ChatListViewController: UIViewController, UICollectionViewDelegate, 
     private var lastReportedComposerMinY: CGFloat = -1
 
     private var isTrackingUserScroll = false
+    private var isUserFingerDragging = false
     private var isSettlingUserScrollEnd = false
     private var wasPinnedAtDragStart = false
     private var userMovedAwayFromBottomDuringDrag = false
     private var lastScrollMetricsPublishTime: CFTimeInterval = 0
     private var lastReportedHeroTarget: ChatPhotoHeroTarget?
 
+    /// Resolves whether the user's finger is actively dragging the scroll view.
+    /// On iOS 26/27, `UIScrollView.isDragging` can remain `true` throughout post-flick
+    /// deceleration after `scrollViewDidEndDragging(_:willDecelerate: true)` until
+    /// `scrollViewDidEndDecelerating`, so active-finger checks must not rely on raw `isDragging`.
+    nonisolated static func resolveActiveFingerDragging(
+        trackedDragging: Bool,
+        panState: UIGestureRecognizer.State
+    ) -> Bool {
+        trackedDragging || panState == .began || panState == .changed
+    }
+
+    private var isActivelyFingerDragging: Bool {
+        guard let cv = collectionView else { return false }
+        return Self.resolveActiveFingerDragging(
+            trackedDragging: isUserFingerDragging,
+            panState: cv.panGestureRecognizer.state
+        )
+    }
+
     private var isUserTouchScrolling: Bool {
         guard collectionView != nil, !isSettlingUserScrollEnd else { return false }
-        return collectionView.isDragging || collectionView.isDecelerating || isTrackingUserScroll
+        return isActivelyFingerDragging || collectionView.isDecelerating || isTrackingUserScroll
     }
 
     private var canAutoPinToBottom: Bool {
@@ -450,6 +470,8 @@ final class ChatListViewController: UIViewController, UICollectionViewDelegate, 
     func prepareForDismantle() -> String? {
         isDismantled = true
         isViewVisible = false
+        isTrackingUserScroll = false
+        isUserFingerDragging = false
         pendingAvatarRefresh = false
         pendingMountRefresh = false
         deferredState = nil
@@ -667,6 +689,7 @@ final class ChatListViewController: UIViewController, UICollectionViewDelegate, 
         interactiveKeyboardPostDragDeadline = 0
         cancelSmoothJump()
         flickAccelerator.resetAfterDecelerationEnded()
+        isUserFingerDragging = false
         if isTrackingUserScroll || scrollArbiter.isUserTouchScrolling {
             isTrackingUserScroll = false
             scrollArbiter.endUserTouchScroll(shouldPinToBottom: isPinnedToBottom)
@@ -1777,6 +1800,7 @@ final class ChatListViewController: UIViewController, UICollectionViewDelegate, 
         isPinnedToBottom = true
         animatedScrollID &+= 1
         isTrackingUserScroll = false
+        isUserFingerDragging = false
         needsDeferredDynamicRefresh = false
         needsDeferredStreamingResize = false
         lastMeasuredItemHeights.removeAll()
@@ -2679,7 +2703,7 @@ final class ChatListViewController: UIViewController, UICollectionViewDelegate, 
             setKeyboardTransitioning(false)
         }
         // Clear post-drag grace once the system keyboard notification has taken over the trajectory.
-        if !collectionView.isDragging {
+        if !isActivelyFingerDragging {
             interactiveKeyboardPostDragDeadline = 0
             isInteractiveKeyboardTracking = false
             didMoveKeyboardDuringInteractiveDrag = false
@@ -2861,7 +2885,7 @@ final class ChatListViewController: UIViewController, UICollectionViewDelegate, 
         let safeBottom = view.safeAreaInsets.bottom
         let restingComposerH = currentRestingComposerHeight()
         let guideProbe = currentDockedGuidePresentationTopY()
-        let isDraggingInteractive = collectionView.isDragging && isInteractiveKeyboardTracking
+        let isDraggingInteractive = isActivelyFingerDragging && isInteractiveKeyboardTracking
         let isPostDragGrace = !isDraggingInteractive && now <= interactiveKeyboardPostDragDeadline
         if !isDraggingInteractive && interactiveKeyboardPostDragDeadline > 0 && now > interactiveKeyboardPostDragDeadline {
             interactiveKeyboardPostDragDeadline = 0
@@ -2948,7 +2972,7 @@ final class ChatListViewController: UIViewController, UICollectionViewDelegate, 
         if bottomDockContainerView != nil {
             let occlusion = resolvedEffectiveOcclusion()
             syncBottomDockConstraints(for: occlusion)
-            if !collectionView.isDragging {
+            if !isActivelyFingerDragging {
                 publishEffectiveBottomGeometryIfNeeded(occlusion)
             } else {
                 lastEffectiveOcclusion = occlusion
@@ -2976,7 +3000,7 @@ final class ChatListViewController: UIViewController, UICollectionViewDelegate, 
         // Never kill live presentation tracking or snap to stale keyboard-open `desiredBottom`
         // during an active interactive drag-dismiss or its post-drag finger-lift grace window.
         let now = CACurrentMediaTime()
-        if (collectionView.isDragging && isInteractiveKeyboardTracking) || now <= interactiveKeyboardPostDragDeadline {
+        if (isActivelyFingerDragging && isInteractiveKeyboardTracking) || now <= interactiveKeyboardPostDragDeadline {
             ensureInsetDisplayLink(fallbackDuration: 0.25, resetTransitionStart: false)
             return
         }
@@ -3573,7 +3597,7 @@ final class ChatListViewController: UIViewController, UICollectionViewDelegate, 
         pendingLatestJump = true
         pendingScrollRequest = nil
         var bypassDeceleratingCheck = false
-        if isViewLoaded, collectionView != nil, !collectionView.isDragging {
+        if isViewLoaded, collectionView != nil, !isActivelyFingerDragging {
             if collectionView.isDecelerating || isTrackingUserScroll || scrollArbiter.isUserTouchScrolling {
                 collectionView.stopScrollingAndZooming()
                 let wasProgrammatic = isProgrammaticScroll
@@ -3589,6 +3613,7 @@ final class ChatListViewController: UIViewController, UICollectionViewDelegate, 
 
     private func endUserScrollForExplicitJump() {
         isTrackingUserScroll = false
+        isUserFingerDragging = false
         flickAccelerator.resetAfterDecelerationEnded()
         actions.onScrollPhaseChanged("静止")
         actions.onTouchScrollingChanged(false, false)
@@ -3614,13 +3639,13 @@ final class ChatListViewController: UIViewController, UICollectionViewDelegate, 
 
     @discardableResult
     private func performPendingLatestJump(ignoreDeceleratingFlag: Bool = false) -> Bool {
-        let touchBlocked = ignoreDeceleratingFlag ? (collectionView?.isDragging ?? false) : isUserTouchScrolling
+        let touchBlocked = ignoreDeceleratingFlag ? isActivelyFingerDragging : isUserTouchScrolling
         guard pendingLatestJump, !isDismantled, isViewLoaded, collectionView.bounds.width > 0,
               currentState?.historyInView == false, !touchBlocked else { return false }
         pendingLatestJump = false
         cancelSmoothJump()
         clearAllSelections()
-        if scrollArbiter.isUserTouchScrolling && !collectionView.isDragging {
+        if scrollArbiter.isUserTouchScrolling && !isActivelyFingerDragging {
             scrollArbiter.endUserTouchScroll(shouldPinToBottom: true)
         }
         scrollArbiter.setTextSelectionActive(false)
@@ -3940,6 +3965,7 @@ final class ChatListViewController: UIViewController, UICollectionViewDelegate, 
         flickAccelerator.beginGesture()
         dragStartOffsetY = scrollView.contentOffset.y
         isTrackingUserScroll = true
+        isUserFingerDragging = true
         wasPinnedAtDragStart = isPinnedToBottom
         userMovedAwayFromBottomDuringDrag = false
         scrollStateMachine.onUserDragBegan()
@@ -4008,6 +4034,7 @@ final class ChatListViewController: UIViewController, UICollectionViewDelegate, 
     }
 
     func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
+        isUserFingerDragging = false
         if isInteractiveKeyboardTracking {
             let guideAnimating = currentDockedGuidePresentationTopY()?.isAnimating == true
             if didMoveKeyboardDuringInteractiveDrag || guideAnimating || lastInteractiveDragVelocityY < -0.05 {
@@ -4043,6 +4070,7 @@ final class ChatListViewController: UIViewController, UICollectionViewDelegate, 
 
     private func handleUserScrollEnded(_ scrollView: UIScrollView) {
         isTrackingUserScroll = false
+        isUserFingerDragging = false
         isSettlingUserScrollEnd = true
         defer { isSettlingUserScrollEnd = false }
         flickAccelerator.resetAfterDecelerationEnded()
@@ -4178,14 +4206,15 @@ final class ChatListViewController: UIViewController, UICollectionViewDelegate, 
         var currentY = scrollView.contentOffset.y
         let prevY = lastScrollOffsetY
         let insets = scrollView.adjustedContentInset
-        let touching = scrollView.isDragging || scrollView.isDecelerating
+        let fingerDragging = isActivelyFingerDragging
+        let touching = fingerDragging || scrollView.isDecelerating
         let bottomY = touching ? bottomOffsetFollowingReveal() : bottomOffsetY(for: scrollView)
 
         // CX-08: Clamp inertial deceleration if it glides past the actively pacing reveal boundary.
         if !isProgrammaticScroll,
            !isInHostUpdate,
            scrollView.isDecelerating,
-           !scrollView.isDragging,
+           !fingerDragging,
            revealFollowItem != nil,
            bottomY < bottomOffsetY(for: scrollView) - 2,
            currentY > bottomY + 1
@@ -4206,7 +4235,7 @@ final class ChatListViewController: UIViewController, UICollectionViewDelegate, 
                 scrollDirection = 1
             }
             let userMoving = scrollView.isTracking || touching
-            let movedUp = currentY < prevY - 0.5 || (scrollView.isDragging && currentY < dragStartOffsetY - 0.5)
+            let movedUp = currentY < prevY - 0.5 || (fingerDragging && currentY < dragStartOffsetY - 0.5)
             if userMoving && movedUp && currentY < bottomY - 4 {
                 userMovedAwayFromBottomDuringDrag = true
                 if isPinnedToBottom {
@@ -4232,7 +4261,7 @@ final class ChatListViewController: UIViewController, UICollectionViewDelegate, 
                         clampedDeltaY,
                         trueDistanceFromBottom,
                         distanceFromTop,
-                        scrollView.isDragging,
+                        fingerDragging,
                         isScrollable
                     )
                 }
@@ -4245,7 +4274,7 @@ final class ChatListViewController: UIViewController, UICollectionViewDelegate, 
             isProgrammaticScroll: isProgrammaticScroll,
             isInHostUpdate: isInHostUpdate,
             touching: touching,
-            isDragging: scrollView.isDragging,
+            isDragging: fingerDragging,
             isPinnedToBottom: isPinnedToBottom,
             isLoadingEarlierRequest: isLoadingEarlierRequest,
             hasActiveSelection: !selectingOwnerIDs.isEmpty,
@@ -4261,7 +4290,8 @@ final class ChatListViewController: UIViewController, UICollectionViewDelegate, 
         publishActiveTurnIfNeeded(for: scrollView)
 
         let now = CACurrentMediaTime()
-        if now - lastScrollMetricsPublishTime >= 0.10 {
+        let farNow = (bottomOffsetY(for: scrollView) - currentY) >= 80
+        if lastReportedFarFromEnd != farNow || now - lastScrollMetricsPublishTime >= 0.10 {
             lastScrollMetricsPublishTime = now
             publishVisibleAndFooterMetrics()
         }
