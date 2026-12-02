@@ -6,6 +6,15 @@
 - 精读时中文、英文和混排段落首行起笔一致，续行回到左边。流式与历史采用同一版式，原文与选区保持不变。标题、列表、引用、代码和图表沿用各自版式。
 - 待真机核对窄屏、大字号以及短答和长文的视觉节奏。
 
+## iPhone 17 Pro 真手指 WDA 实测与 iOS 26/27 惯性滑行回底修复（12-02，`batch-0.38`）
+
+- **真机系统级触摸实测发现并根治 iOS 26/27 惯性期 `isDragging` 粘滞缺陷**：
+  - 在 iPhone 17 Pro（iOS 27.3）上以真实系统 `UITouch` 手势复现：手指上甩抬起、触发 `scrollViewDidEndDragging(_:willDecelerate: true)` 进入惯性滑行后，UIKit 在整个减速阶段（直至 `scrollViewDidEndDecelerating`）仍会将 `UIScrollView.isDragging` 维持为 `true`，导致惯性期间点按右下角浮动 `↓` 按钮时 `requestLatestJump()` 被 `!collectionView.isDragging` 误拦，必须等到惯性完全停稳（慢滑延迟 500ms+、快甩 1~2s+）才会回底。
+  - 修复方案（`ChatListViewController.swift` / `ClioScrollPhysics.swift`）：
+    1. 在 `ChatListViewController` 中通过 `scrollViewWillBeginDragging` / `scrollViewDidEndDragging` 配合 `panGestureRecognizer.state` 精确维护真实手指拖动状态 `isActivelyFingerDragging`（含可测静态入口 `resolveActiveFingerDragging`），替换 `requestLatestJump`、`performPendingLatestJump`、CX-08 流式揭示惯性上限、顶底栏收起（`onScrollDelta`）、过顶拉取历史（`shouldAutoLoadEarlier`）与键盘交互跟随等 9 处对原始 `isDragging` 的误判；同步在 `scrollViewDidScroll` 中越过 `farFromEnd`（80pt）阈值时立即发布状态，不再等待 100ms 节流。
+    2. 在 `ClioSmoothScrollJumpDriver` 中抽出 `shouldInterruptForUserTouch(isTracking:panState:)`，改用 `scrollView.isTracking` 与 `panGestureRecognizer.state`（`.began`/`.changed`）判定中途手指接管，避免刚启动回底弹簧时被系统粘滞的 `isDragging` 误打断。
+  - 回归验证：`ChatInterruptedSendTests` 新增两项状态机单测；本地 `check` + `test-build`（38.54s）全绿；真机 Debug 6 项真手指 WDA 回归（浮动按钮显隐、左侧透明区穿透滑屏、惯性中点按 `↓` 1ms 响应 0pt 落底、底部快甩 250ms 惯性点按、回底中途手指接停、100 行长对话真手指顶拉翻页）与纯 **Release** 包 4 项 `swipe-test` 全部通过。
+
 ## 正文交互图表与掉帧趋势阅读 + iPhone 17 Pro 真机全量验收（12-02，PR #130 已合入 `batch-0.38`）
 
 - 新图表声明只占一行（`clio-chart:`）。旧图表围栏可继续解码完整数据，坏掉的声明回退到原文，后续标题、列表、代码和文件链接继续显示。

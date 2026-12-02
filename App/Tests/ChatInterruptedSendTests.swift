@@ -142,4 +142,52 @@ final class ChatInterruptedSendTests: XCTestCase {
         )
         XCTAssertEqual(visual, CGRect(x: 0, y: 758, width: 393, height: 60))
     }
+
+    func testActiveFingerDraggingIgnoresStickyDecelerationStateAfterDragEnds() {
+        // After `scrollViewDidEndDragging(_:willDecelerate: true)`, `trackedDragging` is false and
+        // pan state is `.possible`, even if UIKit keeps `UIScrollView.isDragging == true` on iOS 26/27.
+        XCTAssertFalse(ChatListViewController.resolveActiveFingerDragging(
+            trackedDragging: false,
+            panState: .possible
+        ))
+        XCTAssertFalse(ChatListViewController.resolveActiveFingerDragging(
+            trackedDragging: false,
+            panState: .ended
+        ))
+        XCTAssertTrue(ChatListViewController.resolveActiveFingerDragging(
+            trackedDragging: true,
+            panState: .possible
+        ))
+        XCTAssertTrue(ChatListViewController.resolveActiveFingerDragging(
+            trackedDragging: false,
+            panState: .began
+        ))
+        XCTAssertTrue(ChatListViewController.resolveActiveFingerDragging(
+            trackedDragging: false,
+            panState: .changed
+        ))
+    }
+
+    func testSmoothJumpInterruptsOnlyOnRealUserTouchOrActivePan() {
+        XCTAssertFalse(ClioSmoothScrollJumpDriver.shouldInterruptForUserTouch(
+            isTracking: false,
+            panState: .possible
+        ))
+        XCTAssertFalse(ClioSmoothScrollJumpDriver.shouldInterruptForUserTouch(
+            isTracking: false,
+            panState: .ended
+        ))
+        XCTAssertTrue(ClioSmoothScrollJumpDriver.shouldInterruptForUserTouch(
+            isTracking: true,
+            panState: .possible
+        ))
+        XCTAssertTrue(ClioSmoothScrollJumpDriver.shouldInterruptForUserTouch(
+            isTracking: false,
+            panState: .began
+        ))
+        XCTAssertTrue(ClioSmoothScrollJumpDriver.shouldInterruptForUserTouch(
+            isTracking: false,
+            panState: .changed
+        ))
+    }
 }

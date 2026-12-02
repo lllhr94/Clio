@@ -304,9 +304,24 @@ final class ClioSmoothScrollJumpDriver {
         self.onComplete = onComplete
     }
 
+    /// Interrupts a smooth jump only on real user touch-down (`isTracking`) or active pan gestures
+    /// (`.began`/`.changed`). Deliberately ignores `UIScrollView.isDragging`, which on iOS 26/27 can
+    /// stay `true` during post-flick deceleration even after the finger lifted and
+    /// `stopScrollingAndZooming()` was called.
+    nonisolated static func shouldInterruptForUserTouch(
+        isTracking: Bool,
+        panState: UIGestureRecognizer.State
+    ) -> Bool {
+        isTracking || panState == .began || panState == .changed
+    }
+
     func step(now: CFTimeInterval, targetY: CGFloat, within bounds: ClosedRange<CGFloat>) {
         guard isActive else { return }
-        guard let scrollView, !scrollView.isTracking, !scrollView.isDragging else {
+        guard let scrollView,
+              !Self.shouldInterruptForUserTouch(
+                  isTracking: scrollView.isTracking,
+                  panState: scrollView.panGestureRecognizer.state
+              ) else {
             finish(reachedDestination: false)
             return
         }
