@@ -1,4 +1,4 @@
-{ 
+{
   "chatWork": {
     "preparing": "收到，我先理一理",
     "waiting": "已发给模型，等它开口",
@@ -1787,6 +1787,9 @@
     "bypassFooter": "支持主机名、*.后缀、单 IP 或 CIDR（如 38.39.24.229, *.cn, 10.0.0.0/8）。本机回环地址始终直连。"
   },
   "thinking": {
+    "unavailableOff": "当前无法关闭",
+    "blockedOffDetail": "已保留「%@」。当前模型不能按这个设置发送，请先选可用档位。",
+    "savedUnavailable": "已保留「%@」，当前模型按默认档处理。",
     "default": "默认",
     "resetDefault": "恢复默认",
     "composerButton": "调整沉吟深浅",

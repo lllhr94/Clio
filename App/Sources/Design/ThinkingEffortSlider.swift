@@ -7,15 +7,40 @@ struct ThinkingSliderModel: Equatable, Sendable {
     let stops: [ThinkingSelection]
     let savedSelection: ThinkingSelection
     let activeIndex: Int?
+    let effectiveSelection: ThinkingSelection?
+    let defaultFallback: Bool
+    let blockedOff: Bool
 
-    init(offeredSelections: [ThinkingSelection], savedSelection: ThinkingSelection) {
-        let realStops = offeredSelections.filter { !$0.isDefault }
-        self.stops = realStops
+    init(
+        offeredSelections: [ThinkingSelection],
+        savedSelection: ThinkingSelection,
+        fulfillment: ThinkingRuleResolver.SelectionFulfillment? = nil
+    ) {
+        stops = offeredSelections.filter { !$0.isDefault }
         self.savedSelection = savedSelection
-        if savedSelection.isDefault {
-            self.activeIndex = nil
-        } else {
-            self.activeIndex = realStops.firstIndex(of: savedSelection)
+        switch fulfillment {
+        case .fulfilled(let effective, _, _):
+            effectiveSelection = effective
+            defaultFallback = false
+            blockedOff = false
+        case .unfulfilledSelection:
+            effectiveSelection = nil
+            defaultFallback = true
+            blockedOff = false
+        case .unfulfilledExplicitOff:
+            effectiveSelection = nil
+            defaultFallback = false
+            blockedOff = true
+        case nil:
+            effectiveSelection = savedSelection
+            defaultFallback = false
+            blockedOff = false
+        }
+        let effective = effectiveSelection
+        activeIndex = stops.firstIndex { stop in
+            if let effort = effective?.effortName { return stop.effortName == effort }
+            if case .explicitOn? = effective, case .explicitOn = stop { return true }
+            return stop == effective
         }
     }
 
@@ -24,17 +49,21 @@ struct ThinkingSliderModel: Equatable, Sendable {
     var canResetToDefault: Bool { !savedSelection.isDefault }
     var hasAdjustableStops: Bool { !stops.isEmpty }
 
+    func isCurrent(_ selection: ThinkingSelection) -> Bool {
+        if selection.isDefault { return isDefault }
+        guard let activeIndex else { return false }
+        return stops[activeIndex] == selection
+    }
+
     var headerTitle: String {
-        if let idx = activeIndex, idx < stops.count {
-            return stops[idx].title
-        }
+        if let activeIndex { return stops[activeIndex].title }
+        if blockedOff { return L.t("thinking.unavailableOff") }
+        if defaultFallback { return ThinkingSelection.inheritDefault.title }
         return savedSelection.title
     }
 
     var headerDetail: String {
-        if let idx = activeIndex, idx < stops.count {
-            return stops[idx].line
-        }
+        if let activeIndex { return stops[activeIndex].line }
         return savedSelection.line
     }
 
@@ -545,17 +574,19 @@ enum ThinkingDepthIndicator {
 }
 
 private struct ThinkingGaugeArcShape: Shape {
+    var angleDegrees: Double
+
+    var animatableData: Double {
+        get { angleDegrees }
+        set { angleDegrees = newValue }
+    }
+
     func path(in rect: CGRect) -> Path {
-        let center = CGPoint(x: rect.midX, y: rect.midY + rect.height * 0.04)
+        let center = CGPoint(x: rect.midX, y: rect.midY + rect.height * 0.08)
         let radius = min(rect.width, rect.height) * 0.43
         var path = Path()
-        path.addArc(
-            center: center,
-            radius: radius,
-            startAngle: .degrees(138),
-            endAngle: .degrees(402),
-            clockwise: false
-        )
+        path.addArc(center: center, radius: radius, startAngle: .degrees(138),
+                    endAngle: .degrees(angleDegrees), clockwise: false)
         return path
     }
 }
@@ -588,7 +619,7 @@ private struct ThinkingGaugeNeedleShape: Shape {
         let center = CGPoint(x: rect.midX, y: rect.midY + rect.height * 0.08)
         let minSide = min(rect.width, rect.height)
         let startR = minSide * 0.115
-        let endR = minSide * 0.34
+        let endR = minSide * 0.43
         let rad = angleDegrees * .pi / 180
         let cosA = cos(rad)
         let sinA = sin(rad)
@@ -626,8 +657,10 @@ struct ThinkingGaugeGlyph: View {
         let angle = ThinkingDepthIndicator.needleAngleDegrees(for: state)
         let strokeW = max(1.5, size * 0.095)
         ZStack {
-            ThinkingGaugeArcShape()
-                .stroke(strokeColor, style: StrokeStyle(lineWidth: strokeW, lineCap: .round))
+            if case .active = state {
+                ThinkingGaugeArcShape(angleDegrees: angle)
+                    .stroke(strokeColor, style: StrokeStyle(lineWidth: strokeW, lineCap: .butt))
+            }
             ThinkingGaugePivotShape()
                 .stroke(strokeColor, style: StrokeStyle(lineWidth: strokeW * 0.88))
             ThinkingGaugeNeedleShape(angleDegrees: angle)
@@ -641,6 +674,12 @@ struct ThinkingGaugeGlyph: View {
 
 /// Floating frosted-backdrop horizontal capsule thinking-depth selector sitting cleanly above the keyboard/composer
 /// without dismissing keyboard focus or resizing the chat list.
+@MainActor @Observable
+final class ThinkingDragPreview {
+    var chatKey: String?
+    var selection: ThinkingSelection?
+}
+
 struct CodexThinkingSliderOverlay: View {
     let model: ThinkingSliderModel
     var modelLabel: String? = nil
@@ -649,6 +688,7 @@ struct CodexThinkingSliderOverlay: View {
     var probeNote: String? = nil
     let onSelect: (ThinkingSelection) -> Void
     var onProbeDisable: (() -> Void)? = nil
+    var onPreview: (ThinkingSelection?) -> Void = { _ in }
     let onDismiss: () -> Void
 
     private enum DragAxis {
@@ -747,7 +787,11 @@ struct CodexThinkingSliderOverlay: View {
         .onChange(of: model.savedSelection) { _, _ in
             pendingSelection = nil
         }
+        .onDisappear { onPreview(nil) }
         .onChange(of: model.stops) { _, _ in
+            dragIndex = nil
+            dragProgress = nil
+            onPreview(nil)
             if let pending = pendingSelection, !pending.isDefault, !model.stops.contains(pending) {
                 pendingSelection = nil
             }
@@ -912,15 +956,16 @@ struct CodexThinkingSliderOverlay: View {
                             let prev = dragIndex ?? model.activeIndex
                             if prev != snapped {
                                 Haptics.tick(0.55)
+                                onPreview(model.stops[snapped])
                             }
                             dragIndex = snapped
-                            dragProgress = norm
+                            dragProgress = nil
                             rubberBand = (reduceMotion || ClioTransition.shouldSimplifyMotion)
                                 ? 0
                                 : ThinkingSliderModel.rubberBandOffset(rawX: rawX, minX: minCenter, maxX: maxCenter)
                         }
                         .onEnded { value in
-                            defer { dragAxis = .undecided }
+                            defer { dragAxis = .undecided; onPreview(nil) }
                             guard count > 0 else { return }
                             let dx = abs(value.translation.width)
                             let dy = value.translation.height
@@ -947,7 +992,7 @@ struct CodexThinkingSliderOverlay: View {
                                 dragProgress = nil
                                 rubberBand = 0
                             }
-                            onSelect(chosen)
+                            if !model.isCurrent(chosen) { onSelect(chosen) }
                         }
                 )
             }
@@ -975,6 +1020,7 @@ struct CodexThinkingSliderOverlay: View {
                     return .center
                 }()
                 Button {
+                    guard !model.isCurrent(stop) else { return }
                     Haptics.tick(0.55)
                     pendingSelection = (stop == model.savedSelection) ? nil : stop
                     onSelect(stop)
@@ -993,7 +1039,7 @@ struct CodexThinkingSliderOverlay: View {
 
     private var unfulfilledBanner: some View {
         HStack(spacing: Ink.Space.s) {
-            Text("当前模型暂不支持「\(model.savedSelection.title)」，已保留原设定。")
+            Text(L.format(model.blockedOff ? "thinking.blockedOffDetail" : "thinking.savedUnavailable", model.savedSelection.title))
                 .font(.system(size: Ink.Size.micro))
                 .foregroundStyle(Ink.warn)
                 .fixedSize(horizontal: false, vertical: true)

@@ -1962,20 +1962,21 @@ private struct ChatThinkingGaugeButton: View {
     let bot: BotInfo
     @Binding var overlayOpen: Bool
 
-    private var offered: [ThinkingSelection] {
-        ChatPage.offeredThinkingSelections(in: chat, team: team, fallback: bot)
-    }
-
-    private var savedSelection: ThinkingSelection {
-        team.options(chat.key).effectiveThinkingSelection
-    }
-
     private var model: ThinkingSliderModel {
-        ThinkingSliderModel(offeredSelections: offered, savedSelection: savedSelection)
+        ChatPage.thinkingSliderModel(in: chat, team: team, fallback: bot)
     }
 
     private var gaugeState: ThinkingDepthIndicator.GaugeState {
-        ThinkingDepthIndicator.gaugeState(offeredSelections: offered, savedSelection: savedSelection)
+        let preview = team.thinkingDragPreview
+        let proposed = overlayOpen && preview.chatKey == chat.key ? preview.selection : nil
+        if let proposed, model.stops.contains(proposed) {
+            return ThinkingDepthIndicator.gaugeState(offeredSelections: model.stops, savedSelection: proposed)
+        }
+        if model.blockedOff { return .unfulfilled }
+        if let index = model.activeIndex {
+            return ThinkingDepthIndicator.gaugeState(offeredSelections: model.stops, savedSelection: model.stops[index])
+        }
+        return .inheritDefault
     }
 
     var body: some View {
@@ -2010,16 +2011,8 @@ struct ChatThinkingSliderOverlayHost: View {
     @Binding var probingModelKeys: Set<String>
     @Binding var probeNotesByModelKey: [String: String]
 
-    private var offered: [ThinkingSelection] {
-        ChatPage.offeredThinkingSelections(in: chat, team: team, fallback: bot)
-    }
-
-    private var savedSelection: ThinkingSelection {
-        team.options(chat.key).effectiveThinkingSelection
-    }
-
     private var model: ThinkingSliderModel {
-        ThinkingSliderModel(offeredSelections: offered, savedSelection: savedSelection)
+        ChatPage.thinkingSliderModel(in: chat, team: team, fallback: bot)
     }
 
     private var canProbeDisable: Bool {
@@ -2062,10 +2055,21 @@ struct ChatThinkingSliderOverlayHost: View {
                     team.setThinkingSelection(next, in: chat.key)
                 },
                 onProbeDisable: runDisableProbe,
+                onPreview: { selection in
+                    let preview = team.thinkingDragPreview
+                    if let selection {
+                        preview.chatKey = chat.key
+                        preview.selection = selection
+                    } else if preview.chatKey == chat.key {
+                        preview.chatKey = nil
+                        preview.selection = nil
+                    }
+                },
                 onDismiss: {
                     isOpen = false
                 }
             )
+            .id(activeModelKey)
         } else {
             Color.clear
                 .onAppear { isOpen = false }

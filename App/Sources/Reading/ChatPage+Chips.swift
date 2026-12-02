@@ -88,6 +88,19 @@ extension ChatPage {
         team.offeredThinkingSelections(in: chat.key, roomId: chat.roomId, fallback: fallback)
     }
 
+    static func thinkingSliderModel(in chat: ChatModel, team: TeamModel, fallback bot: BotInfo) -> ThinkingSliderModel {
+        let offered = offeredThinkingSelections(in: chat, team: team, fallback: bot)
+        let options = team.options(chat.key)
+        let saved = options.effectiveThinkingSelection
+        let speaker = speakerForModel(in: chat, team: team, fallback: bot)
+        if chat.roomId == nil || options.model != nil,
+           let current = team.current(chat.key, bot: speaker) {
+            let resolution = team.resolvedThinking(for: chat.key, endpoint: current.endpoint, model: current.model)
+            return ThinkingSliderModel(offeredSelections: offered, savedSelection: saved, fulfillment: resolution.fulfillment)
+        }
+        return ThinkingSliderModel(offeredSelections: offered, savedSelection: saved)
+    }
+
     var offeredThinking: [Thinking] {
         Self.offeredThinkingLevels(in: chat, team: team, fallback: bot)
     }
@@ -141,7 +154,8 @@ struct ChatThinkingChoicesSection: View {
     var body: some View {
         let saved = team.options(chat.key).effectiveThinkingSelection
         let offered = ChatPage.offeredThinkingSelections(in: chat, team: team, fallback: bot)
-        let unfulfilled = !saved.isDefault && !offered.contains(saved)
+        let display = ChatPage.thinkingSliderModel(in: chat, team: team, fallback: bot)
+        let unfulfilled = display.isUnfulfilled
         Section(L.t("chat.thinking")) {
             if unfulfilled {
                 Button {} label: {
@@ -152,6 +166,7 @@ struct ChatThinkingChoicesSection: View {
             }
             ForEach(offered, id: \.stableID) { option in
                 Button {
+                    guard !display.isCurrent(option) else { return }
                     Haptics.tick(0.5)
                     team.setThinkingSelection(option, in: chat.key)
                     ChatPage.postComposerNotice(
@@ -159,7 +174,7 @@ struct ChatThinkingChoicesSection: View {
                         to: notice
                     )
                 } label: {
-                    Label(option.title, systemImage: option == saved ? "checkmark" : option.symbol)
+                    Label(option.title, systemImage: display.isCurrent(option) ? "checkmark" : option.symbol)
                     Text(option.line)
                 }
             }
@@ -184,7 +199,8 @@ struct ChatModelMenuView: View {
         let labelName = compact ? ChatPage.shortModelName(rawName) : rawName
         let offered = ChatPage.offeredThinkingSelections(in: chat, team: team, fallback: bot)
         let saved = options.effectiveThinkingSelection
-        let isRealizable = offered.contains(saved)
+        let display = ChatPage.thinkingSliderModel(in: chat, team: team, fallback: bot)
+        let isRealizable = !display.isUnfulfilled
         let maxPillWidth = ChatPage.modelPillMaxWidth(viewportWidth: viewportWidth, team: team)
         if isRoom && offered.count <= 1 && saved.isDefault {
             HStack(spacing: Ink.Space.xs) {
@@ -240,7 +256,7 @@ struct ChatModelMenuView: View {
             }
             .menuOrder(.fixed)
             .accessibilityLabel("\(L.t("settings.models"))：\(rawName)")
-            .accessibilityValue("\(L.t("chat.thinking"))：\(saved.title)")
+            .accessibilityValue("\(L.t("chat.thinking"))：\(display.headerTitle)")
         }
     }
 }

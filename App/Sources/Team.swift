@@ -143,6 +143,7 @@ final class TeamModel: ObservableObject {
             }
         }
     }
+    let thinkingDragPreview = ThinkingDragPreview()
     var doing: [String: String] = [:] {
         willSet {
             if Set(doing.keys) != Set(newValue.keys) { objectWillChange.send() }

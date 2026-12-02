@@ -445,14 +445,14 @@ private struct ChatCenteredIdentityPill: View {
             $0.endpoint.distinguishableDisplayName(for: $0.model)
         } ?? L.t("settings.models")
         let options = team.options(chat.key)
-        let savedSelection = options.effectiveThinkingSelection
+        let depthTitle = ChatPage.thinkingSliderModel(in: chat, team: team, fallback: bot).headerTitle
 
         Button(action: toggleCompanionHub) {
             pillContent
         }
         .buttonStyle(PressStyle())
         .accessibilityLabel("\(bot.name)，\(headerLine)")
-        .accessibilityValue("\(displayName)，\(savedSelection.title)")
+        .accessibilityValue("\(displayName)，\(depthTitle)")
         .accessibilityHint(L.t("chatHub.details"))
         .onChange(of: isImmersiveCollapsed) { _, hidden in
             if hidden && showCompanionHub {
