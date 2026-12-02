@@ -52,6 +52,7 @@ final class ChatAssistantCell: UICollectionViewCell, ChatRevealDisplayClient {
 
     private var richTextViews: [ChatRichTextView] = []
     private var codeBlockViews: [ChatCodeBlockView] = []
+    private var interactiveVisualsVisible = false
     private var visualBlockViews: [ChatVisualBlockView] = []
     private var tableBlockViews: [ChatTableBlockView] = []
     private var formulaBlockViews: [ChatFormulaBlockView] = []
@@ -272,6 +273,7 @@ final class ChatAssistantCell: UICollectionViewCell, ChatRevealDisplayClient {
         actions = nil
         callbacks = Callbacks()
         isCellRevealVisible = true
+        interactiveVisualsVisible = false
 
         thinkingTextView?.setRevealVisible(false)
         thinkingTextView?.resetForReuse()
@@ -285,6 +287,7 @@ final class ChatAssistantCell: UICollectionViewCell, ChatRevealDisplayClient {
             $0.isHidden = true
         }
         codeBlockViews.forEach { $0.resetForReuse(); $0.isHidden = true }
+        visualBlockViews.forEach { $0.resetForReuse(); $0.isHidden = true }
         tableBlockViews.forEach { $0.resetForReuse(); $0.isHidden = true }
         formulaBlockViews.forEach { $0.resetForReuse(); $0.isHidden = true }
         fileCardBlockViews.forEach { $0.resetForReuse(); $0.isHidden = true }
@@ -964,6 +967,35 @@ final class ChatAssistantCell: UICollectionViewCell, ChatRevealDisplayClient {
         return codeBlockViews[index]
     }
 
+    func takeInteractiveVisuals() -> [Int: ChatVisualBlockView] {
+        var transferred: [Int: ChatVisualBlockView] = [:]
+        for (index, block) in visualBlockViews.enumerated() where !block.isHidden && block.hasInteractiveHTML {
+            transferred[index] = block
+            let replacement = ChatVisualBlockView()
+            replacement.isHidden = true
+            contentView.addSubview(replacement)
+            visualBlockViews[index] = replacement
+        }
+        return transferred
+    }
+
+    func adoptInteractiveVisuals(_ incoming: [Int: ChatVisualBlockView]) {
+        for (index, block) in incoming {
+            let previous = ensureVisualBlockView(at: index)
+            previous.resetForReuse()
+            previous.removeFromSuperview()
+            contentView.addSubview(block)
+            visualBlockViews[index] = block
+        }
+    }
+
+    func setInteractiveVisualsVisible(_ visible: Bool) {
+        interactiveVisualsVisible = visible
+        for block in visualBlockViews where !block.isHidden {
+            block.setInteractiveVisible(visible)
+        }
+    }
+
     private func ensureVisualBlockView(at index: Int) -> ChatVisualBlockView {
         while visualBlockViews.count <= index {
             let vb = ChatVisualBlockView()
@@ -1129,6 +1161,7 @@ final class ChatAssistantCell: UICollectionViewCell, ChatRevealDisplayClient {
             case .visual(let payload, let sliceIndex):
                 let vb = ensureVisualBlockView(at: vbIndex)
                 vb.isHidden = false
+                if interactiveVisualsVisible { vb.setInteractiveVisible(true) }
                 vb.hostViewController = hostViewController
                 let heightKey = "visual|\(lineID)|\(sliceIndex)|\(widthKey)|\(style.styleKey)|\(payload.hashValue)"
                 vb.configure(

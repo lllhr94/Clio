@@ -14,6 +14,7 @@ struct InlineVisualCardView: View {
     var onMeasuredHeight: ((CGFloat) -> Void)? = nil
     var onExpandNative: ((VisualCardSpec, NativeFigureSelection, Bool) -> Void)? = nil
     var onExpandCanvas: ((InlineVisualSource) -> Void)? = nil
+    var visibility: InlineVisualVisibility? = nil
 
     @State private var expandedNativeSpec: VisualCardSpec?
     @State private var nativeSelection = NativeFigureSelection()
@@ -202,7 +203,7 @@ struct InlineVisualCardView: View {
                     .textSelection(.enabled)
                     .foregroundStyle(Ink.ink)
             } else {
-                InlineInteractiveVisual(source: inline, scheme: scheme, theme: theme)
+                InlineInteractiveVisual(source: inline, scheme: scheme, theme: theme, visible: visibility?.visible ?? true)
                     .id(inline.contentHash)
             }
             Menu {

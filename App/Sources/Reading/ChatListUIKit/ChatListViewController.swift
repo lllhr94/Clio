@@ -511,6 +511,7 @@ final class ChatListViewController: UIViewController, UICollectionViewDelegate, 
                 (cell as? ChatLiveToolTailCell)?.stopObserving()
             }
         }
+        pendingVisualTransfer = nil
         pendingRevealTransfers.removeAll()
         settlingRevealID = nil
         lastKnownRevealLimit = nil
@@ -1321,6 +1322,10 @@ final class ChatListViewController: UIViewController, UICollectionViewDelegate, 
             let entry = measureAssistant(row: row, width: width)
             let transfer = pendingSelectionTransfers.removeValue(forKey: row.line.id)
             let revealTransfer = pendingRevealTransfers.removeValue(forKey: row.line.id)
+            if let visual = pendingVisualTransfer, visual.id == row.line.id {
+                pendingVisualTransfer = nil
+                cell.adoptInteractiveVisuals(visual.blocks)
+            }
             cell.configure(
                 row: row,
                 entry: entry,
@@ -1395,6 +1400,7 @@ final class ChatListViewController: UIViewController, UICollectionViewDelegate, 
     }
 
     private var pendingSelectionTransfers: [String: ChatProseSelectionSnapshot] = [:]
+    private var pendingVisualTransfer: (id: String, blocks: [Int: ChatVisualBlockView])?
     private var pendingRevealTransfers: [String: ChatRevealHandoff] = [:]
     private var settlingRevealID: String?
 
@@ -1790,6 +1796,7 @@ final class ChatListViewController: UIViewController, UICollectionViewDelegate, 
         expandedLookbackIDs.removeAll()
         unfoldedCodeSlices.removeAll()
         pendingSelectionTransfers.removeAll()
+        pendingVisualTransfer = nil
         pendingRevealTransfers.removeAll()
         settlingRevealID = nil
         lastKnownRevealLimit = nil
@@ -2172,6 +2179,17 @@ final class ChatListViewController: UIViewController, UICollectionViewDelegate, 
            prev.hasStreaming || prev.fresh?.id != targetBotID {
             let liveCell = itemIndexByID[.liveProse(prev.streamGeneration)].flatMap {
                 collectionView.cellForItem(at: IndexPath(item: 0, section: $0)) as? ChatAssistantCell
+            }
+            if let blocks = liveCell?.takeInteractiveVisuals(), !blocks.isEmpty {
+                pendingVisualTransfer = (targetBotID, blocks)
+                DispatchQueue.main.async { [weak self] in
+                    guard let self, self.pendingVisualTransfer?.id == targetBotID else { return }
+                    self.pendingVisualTransfer?.blocks.values.forEach {
+                        $0.resetForReuse()
+                        $0.removeFromSuperview()
+                    }
+                    self.pendingVisualTransfer = nil
+                }
             }
             if let snap = liveCell?.currentProseSelectionSnapshot() {
                 pendingSelectionTransfers[targetBotID] = snap
@@ -3657,6 +3675,7 @@ final class ChatListViewController: UIViewController, UICollectionViewDelegate, 
     private func revealSettlingAssistantCellsImmediately() {
         settlingRevealID = nil
         lastKnownRevealLimit = nil
+        pendingVisualTransfer = nil
         pendingRevealTransfers.removeAll()
         for cell in collectionView.visibleCells {
             (cell as? ChatAssistantCell)?.revealAll()
@@ -4326,6 +4345,7 @@ final class ChatListViewController: UIViewController, UICollectionViewDelegate, 
     func collectionView(_ collectionView: UICollectionView, willDisplay cell: UICollectionViewCell, forItemAt indexPath: IndexPath) {
         if let assistant = cell as? ChatAssistantCell {
             assistant.setRevealVisible(true)
+            assistant.setInteractiveVisualsVisible(true)
         } else if let toolTailCell = cell as? ChatLiveToolTailCell {
             let chatKey = currentState?.chatKey ?? actions.chat.key
             let tail = actions.team.toolTail(for: chatKey)
@@ -4339,6 +4359,7 @@ final class ChatListViewController: UIViewController, UICollectionViewDelegate, 
     func collectionView(_ collectionView: UICollectionView, didEndDisplaying cell: UICollectionViewCell, forItemAt indexPath: IndexPath) {
         if let assistant = cell as? ChatAssistantCell {
             assistant.setRevealVisible(false)
+            assistant.setInteractiveVisualsVisible(false)
             for uuid in assistant.activeSelectionOwnerIDs() {
                 handleSelectionChanged(uuid, false)
             }

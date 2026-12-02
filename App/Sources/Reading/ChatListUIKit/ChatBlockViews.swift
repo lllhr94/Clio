@@ -1215,6 +1215,16 @@ final class ChatVisualBlockView: UIView {
     weak var hostViewController: UIViewController?
     private var hostingController: UIHostingController<InlineVisualCardView>?
     private var currentPayload: InlineVisualPayload?
+    private let visibility = InlineVisualVisibility()
+    var hasInteractiveHTML: Bool {
+        if case .canvas(.html, _) = currentPayload { return true }
+        return false
+    }
+
+    func setInteractiveVisible(_ visible: Bool) {
+        if visibility.visible != visible { visibility.visible = visible }
+    }
+
     private var currentWidth: CGFloat = 0
     private var currentStyleKey: String = ""
     private var lastReportedHeight: CGFloat = 0
@@ -1224,8 +1234,10 @@ final class ChatVisualBlockView: UIView {
         switch payload {
         case .streaming:
             return 44
-        case .canvas:
+        case .canvas(.html, _):
             return 92
+        case .canvas:
+            return 240
         case .native(let spec, _):
             switch spec.normalizedType {
             case "kpi":
@@ -1272,7 +1284,8 @@ final class ChatVisualBlockView: UIView {
             },
             onExpandCanvas: { [weak self] src in
                 self?.presentFullScreen(InteractiveInlinePreviewPage(source: src, title: src.kind.displayBadge))
-            }
+            },
+            visibility: visibility
         )
 
         let host: UIHostingController<InlineVisualCardView>
@@ -1337,6 +1350,9 @@ final class ChatVisualBlockView: UIView {
     }
 
     func resetForReuse() {
+        hostingController?.view.removeFromSuperview()
+        hostingController = nil
+        setInteractiveVisible(false)
         currentPayload = nil
         currentStyleKey = ""
         lastReportedHeight = 0

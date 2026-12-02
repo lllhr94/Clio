@@ -917,11 +917,17 @@ private struct PreviewWebView: UIViewRepresentable {
     func updateUIView(_ uiView: WKWebView, context: Context) {}
 }
 
+@MainActor @Observable
+final class InlineVisualVisibility {
+    var visible = false
+}
+
 /// The inline view owns only its visible document. Size messages come from the wrapper, never from layout proposals.
 struct InlineInteractiveVisual: View {
     let source: InlineVisualSource
     let scheme: ColorScheme
     let theme: CardStyleKit.Theme
+    let visible: Bool
 
     @Environment(\.openURL) private var openURL
     @State private var page: OfflineWebPreview?
@@ -942,17 +948,21 @@ struct InlineInteractiveVisual: View {
                     .allowsHitTesting(height != nil)
                     .accessibilityHidden(height == nil)
             }
-            if failed || height == nil {
+            if failed || page == nil || height == nil {
                 Label(L.t(failed ? "interactivePreview.unavailable" : "loading.generic"),
                       systemImage: "chart.xyaxis.line")
                     .font(Ink.footnote)
                     .foregroundStyle(Ink.inkSoft)
-                    .frame(minHeight: Ink.Bar.height, alignment: .leading)
+                    .frame(minHeight: height ?? Ink.Bar.height, alignment: .leading)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .task(id: theme.signature) {
-            reset()
+        .task(id: "\(theme.signature)|\(visible)") {
+            if !visible {
+                reset(keepHeight: true)
+                return
+            }
+            if page != nil { reset() }
             let prepared = await Task.detached(priority: .userInitiated) {
                 PreparedPreview.makeInline(source, theme: theme)
             }.value
@@ -972,7 +982,7 @@ struct InlineInteractiveVisual: View {
                 if !Task.isCancelled, page === next, height == nil { failed = true }
             }
         }
-        .onDisappear(perform: reset)
+        .onDisappear { reset() }
         .confirmationDialog(L.t("visualFigure.openExternalLink"), isPresented: $showingLink, titleVisibility: .visible) {
             if let link {
                 Button(L.t("visualFigure.openExternalLink")) { openURL(link) }
@@ -995,14 +1005,14 @@ struct InlineInteractiveVisual: View {
         }
     }
 
-    private func reset() {
+    private func reset(keepHeight: Bool = false) {
         page?.stop()
         page?.onExternalLink = nil
         page = nil
         heightUpdate?.cancel()
         heightUpdate = nil
         pendingHeight = nil
-        height = nil
+        if !keepHeight { height = nil }
         failed = false
     }
 }

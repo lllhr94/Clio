@@ -776,9 +776,9 @@ final class TeamModel: ObservableObject {
         WidgetFeed.publish(self)
     }
 
-    private func setFeedbackPhase(_ phase: ChatWorkFeedback.Phase, for key: String) {
+    private func setFeedbackPhase(_ phase: ChatWorkFeedback.Phase, for key: String, expectedToken: UUID?) {
         guard let feedback = workDetails[key], let token = runs[key]?.token,
-              feedback.feedbackToken == token, feedback.feedbackPhase != phase else { return }
+              expectedToken == token, feedback.feedbackToken == token, feedback.feedbackPhase != phase else { return }
         feedback.feedbackPhase = phase
     }
 
@@ -1158,6 +1158,7 @@ final class TeamModel: ObservableObject {
             return false
         }
         let epoch = epochs[key, default: 0]
+        let feedbackToken = runs[key]?.token
         #if DEBUG
         let overrideProvider = turnProviderOverrideForTesting?(endpoint, found.model, experienceSource)
         #else
@@ -1343,7 +1344,7 @@ final class TeamModel: ObservableObject {
         }
         agent.screen = Self.screen
         pulseSplitters[key] = nil
-        setFeedbackPhase(.waiting, for: key)
+        setFeedbackPhase(.waiting, for: key, expectedToken: feedbackToken)
         doing[key] = room == nil ? "已递出，等它开口" : "\(bot.name)：已递出，等它开口"
         heard[key] = Date()
         // Before the first word nothing comes back: say so, and say it again when the wait grows long.
@@ -1363,7 +1364,7 @@ final class TeamModel: ObservableObject {
         let retries = sharedRetries ?? WholeTurnRetryArbiter()
         do {
             try await agent.run(history: messages, retryArbiter: retries) { [weak self] event in
-                await self?.hear(event, chat: key, speaker: speaker, epoch: epoch, presentation: presentation)
+                await self?.hear(event, chat: key, speaker: speaker, epoch: epoch, presentation: presentation, feedbackToken: feedbackToken)
             }
             if passState.passed {
                 guard !Task.isCancelled, epochs[key, default: 0] == epoch else { return false }
@@ -1519,7 +1520,7 @@ final class TeamModel: ObservableObject {
     }
 
     func hear(_ event: AgentEvent, chat key: String, speaker: String?, epoch: Int? = nil,
-              presentation: CompanionTurnPresentation? = nil) async {
+              presentation: CompanionTurnPresentation? = nil, feedbackToken: UUID? = nil) async {
         let generation = epoch ?? epochs[key, default: 0]
         guard epochs[key, default: 0] == generation else { return }
         heard[key] = Date()
@@ -1537,18 +1538,18 @@ final class TeamModel: ObservableObject {
                     if doing[key] != "心里起了念头" { doing[key] = "心里起了念头" }
                     notify(key, .pulse(felt, speaker: speaker ?? runs[key]?.companion))
                 case .text(let piece):
-                    setFeedbackPhase(.writing, for: key)
+                    setFeedbackPhase(.writing, for: key, expectedToken: feedbackToken)
                     if doing[key] != "正在回复" { doing[key] = "正在回复" }
                     streamed[key, default: (speaker: speaker, text: "")].text += piece
                     notify(key, .text(piece))
                 }
             }
         case .reasoning(let piece):
-            if streamed[key] == nil { setFeedbackPhase(.preparing, for: key) }
+            if streamed[key] == nil { setFeedbackPhase(.preparing, for: key, expectedToken: feedbackToken) }
             if doing[key] != "正在想", streamed[key] == nil { doing[key] = "正在想" }
             notify(key, .thinking(piece, firstPerson: presentation?.bot.firstPersonThoughts == true))
         case .toolStarted(let id, let name, let label):
-            setFeedbackPhase(ChatWorkFeedback.Phase.tool(name), for: key)
+            setFeedbackPhase(ChatWorkFeedback.Phase.tool(name), for: key, expectedToken: feedbackToken)
             lastWritingStatus[key] = nil
             labels[id] = label
             LiveTurns.step(chat: key)
@@ -1558,7 +1559,7 @@ final class TeamModel: ObservableObject {
             toolTail(for: key).clear()
             notify(key, .tool(label))
         case .retrying(let attempt):
-            setFeedbackPhase(.reconnecting, for: key)
+            setFeedbackPhase(.reconnecting, for: key, expectedToken: feedbackToken)
             doing[key] = "连接不稳，正在重连（第 \(attempt) 次）"
         case .cutShort(let short):
             cutShort[key] = short
@@ -1696,7 +1697,7 @@ final class TeamModel: ObservableObject {
             }
             if message.role == .user {
                 if matchedInterjectId != nil, let feedback = workDetails[key],
-                   feedback.feedbackToken == runs[key]?.token {
+                   feedbackToken != nil, feedbackToken == runs[key]?.token, feedback.feedbackToken == feedbackToken {
                     feedback.feedbackOwner = entry.id
                     feedback.feedbackPhase = .interjected
                 }
