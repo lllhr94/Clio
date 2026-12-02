@@ -361,6 +361,14 @@
     "lineHeight1": "适中",
     "lineHeight2": "舒展",
     "lineHeight3": "宽松",
+    "paragraphLayout": "正文版式",
+    "paragraphLayouts": {
+      "standard": "日常",
+      "compact": "紧凑",
+      "book": "书页",
+      "airy": "舒展",
+      "custom": "自定"
+    },
     "paragraphIndent": "回复正文首行空两格",
     "readingPreset": "阅读预设",
     "presetStandard": "标准",

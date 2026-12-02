@@ -166,6 +166,17 @@ final class ChatFrozenProseTests: XCTestCase {
         XCTAssertEqual(try paragraphStyle(indented.attributed, at: 0).firstLineHeadIndent, 2 * book.metrics.bodyBox.effectivePointSize)
     }
 
+    func testParagraphLayoutRecognizesPresetsAndPreservesCustomCombinations() {
+        for layout in Pref.ParagraphLayout.allCases {
+            XCTAssertTrue(Pref.paragraphGapStops.contains(layout.gap))
+            XCTAssertEqual(Pref.ParagraphLayout.matching(gap: layout.gap, indents: layout.indents), layout)
+        }
+        XCTAssertEqual(Pref.ParagraphLayout.matching(gap: Pref.defaultParagraphGap, indents: false), .standard)
+        XCTAssertNil(Pref.ParagraphLayout.matching(gap: 20, indents: false))
+        XCTAssertNil(Pref.ParagraphLayout.matching(gap: Pref.defaultParagraphGap, indents: true))
+        XCTAssertEqual(Pref.ReadingPreset.editorial.paragraphLayout, .book)
+    }
+
     private func paragraphStyle(_ text: NSAttributedString, at offset: Int) throws -> NSParagraphStyle {
         try XCTUnwrap(text.attribute(.paragraphStyle, at: offset, effectiveRange: nil) as? NSParagraphStyle)
     }

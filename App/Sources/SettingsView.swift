@@ -968,7 +968,7 @@ enum SettingsPage: String, Identifiable {
         case .pet: "宠物 伴读 小克 肉包 形象 头像 气泡 安静 导入 宠物包 图片 gif"
         case .theme: "纸墨 主题 深色 夜间 纯黑 主色 设色"
         case .font: "字体 font 文楷 霞鹜 楷体 宋体 苹方 圆体 书卷 标题 题词"
-        case .size: "字号 行距 大小 spacing clreq 紧凑 放大 缩小 ui 密度"
+        case .size: "字号 行距 正文版式 段落 缩进 书页 大小 spacing clreq 紧凑 放大 缩小 ui 密度"
         case .tone: "叫法 名字 诗意 普通 书卷 日常 称呼 旁注"
         case .display: "思考 心绪 pulse 人味 淡入 触感 震动 耗时 用量 行迹 帧率"
         case .context: "压缩 上下文 温度 输出 长度 步数 最多步数"

@@ -230,6 +230,7 @@ struct ReadingSizePage: View {
                 .padding(.vertical, Ink.Space.s)
             fontChips
             presetRow(theme: theme)
+            paragraphLayoutMenu(theme: theme)
             NavigationLink {
                 FontPage()
             } label: {
@@ -248,6 +249,33 @@ struct ReadingSizePage: View {
                 get: { theme.indentParagraphs }, set: { theme.setIndentParagraphs($0) }
             ))
         } header: { Text(L.t("settings.chatTextSize")) } footer: { Text(L.t("settingsHome.readingSizeNote")) }
+    }
+
+    private func paragraphLayoutMenu(theme: Theme) -> some View {
+        let selected = Pref.ParagraphLayout.matching(gap: theme.paragraphGap, indents: theme.indentParagraphs)
+        let currentTitle = selected.map(paragraphLayoutTitle) ?? L.t("settingsHome.paragraphLayouts.custom")
+        return Menu {
+            ForEach(Pref.ParagraphLayout.allCases) { layout in
+                Button {
+                    Haptics.tick(0.5)
+                    theme.applyParagraphLayout(layout)
+                } label: {
+                    if layout == selected {
+                        Label(paragraphLayoutTitle(layout), systemImage: "checkmark")
+                    } else {
+                        Text(paragraphLayoutTitle(layout))
+                    }
+                }
+            }
+        } label: {
+            LabeledContent(L.t("settingsHome.paragraphLayout"), value: currentTitle)
+        }
+        .accessibilityLabel(L.t("settingsHome.paragraphLayout"))
+        .accessibilityValue(currentTitle)
+    }
+
+    private func paragraphLayoutTitle(_ layout: Pref.ParagraphLayout) -> String {
+        L.t("settingsHome.paragraphLayouts.\(layout.rawValue)")
     }
 
     private func presetRow(theme: Theme) -> some View {

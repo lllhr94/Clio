@@ -97,6 +97,16 @@ final class Theme {
         writeDefaults { UserDefaults.standard.set(value, forKey: Pref.indentParagraphsKey) }
     }
 
+    func applyParagraphLayout(_ layout: Pref.ParagraphLayout) {
+        writeDefaults {
+            let defaults = UserDefaults.standard
+            defaults.set(layout.gap, forKey: "look.paragraphGap")
+            defaults.set(layout.indents, forKey: Pref.indentParagraphsKey)
+        }
+        if paragraphGap != layout.gap { paragraphGap = layout.gap }
+        if indentParagraphs != layout.indents { indentParagraphs = layout.indents }
+    }
+
     func setHeadingWeight(_ value: Pref.HeadingWeight) {
         if headingWeight != value { headingWeight = value }
         writeDefaults { UserDefaults.standard.set(value.rawValue, forKey: "look.headingWeight") }
@@ -124,19 +134,20 @@ final class Theme {
     }
 
     func applyReadingPreset(_ preset: Pref.ReadingPreset) {
+        let layout = preset.paragraphLayout
         writeDefaults {
             let defaults = UserDefaults.standard
             defaults.set(preset.face.rawValue, forKey: "look.face")
             defaults.set(preset.size, forKey: "look.size")
             defaults.set(preset.lineHeight, forKey: "look.lineHeight")
-            defaults.set(preset.paragraphGap, forKey: "look.paragraphGap")
-            defaults.set(preset.indentParagraphs, forKey: Pref.indentParagraphsKey)
+            defaults.set(layout.gap, forKey: "look.paragraphGap")
+            defaults.set(layout.indents, forKey: Pref.indentParagraphsKey)
         }
         if face != preset.face { face = preset.face }
         if abs(size - preset.size) > 0.05 { size = preset.size }
         if abs(lineHeight - preset.lineHeight) > 0.01 { lineHeight = preset.lineHeight }
-        if abs(paragraphGap - preset.paragraphGap) > 0.1 { paragraphGap = preset.paragraphGap }
-        if indentParagraphs != preset.indentParagraphs { indentParagraphs = preset.indentParagraphs }
+        if abs(paragraphGap - layout.gap) > 0.1 { paragraphGap = layout.gap }
+        if indentParagraphs != layout.indents { indentParagraphs = layout.indents }
     }
 
     func resetReadingTypography() {
