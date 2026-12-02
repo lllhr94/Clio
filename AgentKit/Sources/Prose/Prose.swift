@@ -89,7 +89,9 @@ public enum Prose {
                 continue
             }
 
-            if let orphan = orphanedVisualFence, isClosingFence(trimmed, marker: orphan.marker, count: orphan.count) {
+            if let orphan = orphanedVisualFence,
+               isClosingFence(trimmed, marker: orphan.marker, count: orphan.count),
+               !hasNextBareCloser(after: lines, marker: orphan.marker, count: orphan.count) {
                 flush()
                 blocks.append(.paragraph(line))
                 orphanedVisualFence = nil
@@ -270,6 +272,18 @@ public enum Prose {
             pieces.append(line)
         }
         return nil
+    }
+
+    /// Two bare fences after a malformed visual can still delimit a subsequent plain code block.
+    private static func hasNextBareCloser(
+        after lines: ArraySlice<String>, marker: Character, count: Int
+    ) -> Bool {
+        for line in lines.dropFirst() {
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            if isClosingFence(trimmed, marker: marker, count: count) { return true }
+            if fence(trimmed) != nil { return false }
+        }
+        return false
     }
 
     private static func isClosingFence(_ line: String, marker: Character, count: Int) -> Bool {

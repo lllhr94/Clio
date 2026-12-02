@@ -121,6 +121,22 @@ final class ProseVisualTests: XCTestCase {
         }
     }
 
+    func testPlainCodeAfterBrokenLegacyChartStillCloses() {
+        let blocks = Prose.parse("```clio-chart\n{\n\n```\nmy command\n```\n\n## 后文")
+        XCTAssertTrue(blocks.contains(.code(language: "", text: "my command", closed: true)))
+        XCTAssertEqual(blocks.last, .heading(level: 2, text: "后文"))
+    }
+
+    func testStreamingChartHoldsPartialLineAndKeepsLaterProse() {
+        let partial = "前文\nclio-chart: {"
+        XCTAssertEqual(ProseStreamRepairCore.repair(partial).repaired, "前文")
+        XCTAssertEqual(Prose.mend(partial), "前文")
+        let legacy = "```clio-chart\n{\n\n## 后文"
+        let repaired = ProseStreamRepairCore.repair(legacy)
+        XCTAssertTrue(repaired.appliedClosers.isEmpty)
+        XCTAssertEqual(Prose.parse(repaired.repaired).last, .heading(level: 2, text: "后文"))
+    }
+
     func testChartAxisAndLegacyTrailingCommaValidation() throws {
         let valid = #"{"type":"chart","title":"区间,}","xAxis":"time","series":[{"name":"人次","points":[{"x":"2026-12-02","y":15,},]},],}"#
         let spec = try XCTUnwrap(InlineVisualDetector.parseVisualSpec(valid))

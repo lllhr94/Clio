@@ -48,6 +48,7 @@ final class PastedTextAttachmentTests: XCTestCase {
             ["11月24日 14:45:53", "52", "絮语", "滚动对话"],
             ["11月24日 14:45:52", "259", "调弦", ""],
         ])
+        XCTAssertEqual(report.positions, [1, 0])
         XCTAssertEqual(report.entries.first?.refreshHz, 120)
         XCTAssertEqual(report.entries.first?.original, "11月24日 14:45:53  52 ms @ 120 Hz  絮语  · 滚动对话")
         XCTAssertNil(PastedTextAttachment.FrameReport("一篇没有掉帧记录的文章"))

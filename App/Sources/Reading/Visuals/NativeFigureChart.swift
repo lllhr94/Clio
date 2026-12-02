@@ -141,6 +141,7 @@ struct NativeSwiftChartView: View {
             }
         ))
         .chartForegroundStyleScale(domain: series.map(\.name), range: series.map { color($0.name) })
+        .chartLegend(.hidden)
         .chartXAxis {
             if axis == .category {
                 AxisMarks(values: tickLabels) { value in
@@ -221,7 +222,7 @@ struct NativeSwiftChartView: View {
 
     private func radial(_ points: [Point]) -> some View {
         let colors = VisualTonePalette.seriesColors()
-        return Chart(Array(points.enumerated()), id: \.element.id) { index, point in
+        return Chart(Array(points.enumerated()), id: \.offset) { index, point in
             SectorMark(angle: .value("占比", point.value),
                        innerRadius: .ratio(kind == "donut" ? 0.60 : 0), angularInset: 1)
                 .foregroundStyle(colors[index % colors.count])
@@ -236,7 +237,7 @@ struct NativeSwiftChartView: View {
             }
         }))
         .chartGesture { proxy in
-            SpatialTapGesture().onEnded { proxy.selectAngleValue(at: $0.location) }
+            SpatialTapGesture().onEnded { proxy.selectAngleValue(at: proxy.angle(at: $0.location)) }
         }
     }
 
@@ -263,7 +264,7 @@ struct NativeSwiftChartView: View {
     private func categoryLegend(_ points: [Point]) -> some View {
         let colors = VisualTonePalette.seriesColors()
         return legend {
-            ForEach(Array(points.enumerated()), id: \.element.id) { index, item in
+            ForEach(Array(points.enumerated()), id: \.offset) { index, item in
                 Button {
                     selection.category = selection.category == item.label ? nil : item.label
                 } label: {
