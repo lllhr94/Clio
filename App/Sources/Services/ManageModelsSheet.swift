@@ -288,6 +288,7 @@ struct ManageModelsSheet: View {
                         }
                     }
                 }
+                .clipShape(RoundedRectangle(cornerRadius: Ink.Radius.card, style: .continuous))
                 .paperCard()
             }
         }

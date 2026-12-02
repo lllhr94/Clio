@@ -365,9 +365,6 @@ struct SkillsPage: View {
             .navigationTitle(L.t("agent.skills"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                if !embedded {
-                    ToolbarItem(placement: .topBarTrailing) { Button(L.t("actions.done")) { dismiss() } }
-                }
                 ToolbarItem(placement: .topBarTrailing) {
                     Menu {
                         Button("从链接 / zip 安装", systemImage: "square.and.arrow.down.on.square") { installing = true }
@@ -379,6 +376,9 @@ struct SkillsPage: View {
                         Image(systemName: "plus")
                     }
                     .accessibilityLabel("添技能")
+                }
+                if !embedded {
+                    ToolbarItem(placement: .topBarTrailing) { Button(L.t("actions.done")) { dismiss() } }
                 }
             }
     }

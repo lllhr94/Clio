@@ -472,11 +472,6 @@ struct StudyFolder: View {
 
     @ToolbarContentBuilder
     private var toolbarItems: some ToolbarContent {
-        if let close {
-            ToolbarItem(placement: .topBarTrailing) {
-                Button(L.t("actions.done")) { close() }
-            }
-        }
         if top {
             ToolbarItem(placement: .topBarTrailing) {
                 Button(L.t("files.trash"), systemImage: "trash") { showingTrash = true }
@@ -507,6 +502,11 @@ struct StudyFolder: View {
                     Image(systemName: "plus")
                 }
                 .accessibilityLabel(L.t("actions.addFilesOrFolder"))
+            }
+        }
+        if let close {
+            ToolbarItem(placement: .topBarTrailing) {
+                Button(L.t("actions.done")) { close() }
             }
         }
     }
