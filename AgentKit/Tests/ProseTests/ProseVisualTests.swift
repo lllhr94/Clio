@@ -93,4 +93,43 @@ final class ProseVisualTests: XCTestCase {
             XCTFail("Expected tree from lines alias")
         }
     }
+    func testStandaloneChartPreservesFollowingMarkdownAndFiles() {
+        let chart = #"{"type":"chart","xAxis":"number","series":[{"name":"息","points":[{"x":1,"y":12}]}]}"#
+        let blocks = Prose.parse("前文\nclio-chart: \(chart)\n## 附注\n\n[文件](记录.txt)")
+        XCTAssertEqual(blocks.count, 4)
+        guard case .code(let language, let source, let closed) = blocks[1] else {
+            return XCTFail("Expected a standalone chart")
+        }
+        XCTAssertEqual(language, "clio-chart")
+        XCTAssertEqual(source, chart)
+        XCTAssertTrue(closed)
+        guard case .heading = blocks[2], case .paragraph("[文件](记录.txt)") = blocks[3] else {
+            return XCTFail("Chart must preserve the heading and file")
+        }
+    }
+
+    func testBrokenChartDoesNotConsumeLaterSections() {
+        for source in [
+            "clio-chart: {\"type\":\"chart\"",
+            "```clio-visual\n{\"type\":\"chart\"",
+            "```clio-chart\n{\"type\":\"chart\"\n```",
+        ] {
+            let blocks = Prose.parse(source + "\n## 附注\n\n```swift\nlet count = 1\n```\n\n- 保留")
+            XCTAssertTrue(blocks.contains { if case .heading = $0 { return true }; return false })
+            XCTAssertTrue(blocks.contains { if case .code("swift", "let count = 1", true) = $0 { return true }; return false })
+            XCTAssertTrue(blocks.contains { if case .list = $0 { return true }; return false })
+        }
+    }
+
+    func testChartAxisAndLegacyTrailingCommaValidation() throws {
+        let valid = #"{"type":"chart","title":"区间,}","xAxis":"time","series":[{"name":"人次","points":[{"x":"2026-12-02","y":15,},]},],}"#
+        let spec = try XCTUnwrap(InlineVisualDetector.parseVisualSpec(valid))
+        XCTAssertEqual(spec.title, "区间,}")
+        XCTAssertTrue(spec.hasRenderableData)
+        let invalid = valid.replacingOccurrences(of: "2026-12-02", with: "周三")
+        XCTAssertEqual(InlineVisualDetector.parseVisualSpec(invalid)?.hasRenderableData, false)
+        let pie = #"{"type":"chart","chartKind":"donut","series":[{"name":"人次","points":[{"x":"A","y":-1}]}]}"#
+        XCTAssertEqual(InlineVisualDetector.parseVisualSpec(pie)?.hasRenderableData, false)
+    }
+
 }

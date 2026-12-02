@@ -1265,10 +1265,10 @@ final class ChatVisualBlockView: UIView {
             payload: payload,
             containerWidth: currentWidth,
             onMeasuredHeight: { [weak self] measured in
-                self?.reportHeightIfNeeded(measured, style: style)
+                self?.reportHeightIfNeeded(measured, payload: payload, signature: sig, style: style)
             },
-            onExpandNative: { [weak self] spec in
-                self?.presentFullScreen(NativeVisualFullScreenSheet(spec: spec))
+            onExpandNative: { [weak self] spec, selection, showData in
+                self?.presentFullScreen(NativeVisualFullScreenSheet(spec: spec, selection: selection, showData: showData))
             },
             onExpandCanvas: { [weak self] src in
                 self?.presentFullScreen(InteractiveInlinePreviewPage(source: src, title: src.kind.displayBadge))
@@ -1292,16 +1292,16 @@ final class ChatVisualBlockView: UIView {
         if fitted > 20 {
             let activeStyle = style
             DispatchQueue.main.async { [weak self] in
-                self?.reportHeightIfNeeded(fitted, style: activeStyle)
+                self?.reportHeightIfNeeded(fitted, payload: payload, signature: sig, style: activeStyle)
             }
         }
         setNeedsLayout()
     }
 
-    private func reportHeightIfNeeded(_ measured: CGFloat, style: ChatListStyle) {
-        guard let activePayload = currentPayload, measured > 20 else { return }
+    private func reportHeightIfNeeded(_ measured: CGFloat, payload: InlineVisualPayload, signature: String, style: ChatListStyle) {
+        guard currentPayload == payload, currentStyleKey == signature, measured > 20 else { return }
         let rounded = ceil(measured)
-        ChatMediaLayoutCache.storeVisualHeight(rounded, payload: activePayload, maxWidth: currentWidth, style: style)
+        ChatMediaLayoutCache.storeVisualHeight(rounded, payload: payload, maxWidth: currentWidth, style: style)
         if abs(rounded - lastReportedHeight) > 1.5 {
             lastReportedHeight = rounded
             onHeightChanged?(rounded)

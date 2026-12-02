@@ -1020,6 +1020,7 @@ struct StudyFile: View {
     @State private var audioTranscript: String?
     @State private var frameReport: PastedTextAttachment.FrameReport?
     @State private var showingFrameReport = false
+    @State private var showingFrameData = false
     @State private var findRequest = 0
 
     private var ext: String { url.pathExtension.lowercased() }
@@ -1092,11 +1093,21 @@ struct StudyFile: View {
                         .textSelection(.enabled)
                         .padding(.horizontal, Ink.Space.page)
                         .padding(.top, Ink.Space.s)
-                    TableGrid(
-                        rows: [[L.t("pasteReader.time"), L.t("pasteReader.duration"), L.t("pasteReader.page"), L.t("pasteReader.activity")]] + frameReport.rows,
-                        columns: 4,
-                        columnChars: [19, 8, 9, 26]
-                    )
+                    Picker(L.t("visualFigure.options"), selection: $showingFrameData) {
+                        Text(L.t("visualFigure.chart")).tag(false)
+                        Text(L.t("visualFigure.data")).tag(true)
+                    }
+                    .pickerStyle(.segmented)
+                    .padding(.horizontal, Ink.Space.page)
+                    if showingFrameData {
+                        TableGrid(
+                            rows: [[L.t("pasteReader.time"), L.t("pasteReader.duration"), L.t("pasteReader.page"), L.t("pasteReader.activity")]] + frameReport.rows,
+                            columns: 4,
+                            columnChars: [19, 8, 9, 26]
+                        )
+                    } else {
+                        FrameReportChart(report: frameReport)
+                    }
                 }
             } else if let longPlainText {
                 LongTextPreview(
@@ -1224,6 +1235,7 @@ struct StudyFile: View {
             originalText = nil
             frameReport = nil
             showingFrameReport = false
+            showingFrameData = false
             findRequest = 0
             csvRows = nil
             csvColumns = 0

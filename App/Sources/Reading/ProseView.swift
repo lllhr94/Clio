@@ -848,6 +848,7 @@ struct ProseView: View {
     @AppStorage("look.headingWeight") private var headingWeight = Pref.HeadingWeight.semibold.rawValue
     @AppStorage("look.clreqSqueeze") private var clreqSqueeze = true
     @AppStorage("look.fade") private var fade = true
+    @AppStorage("look.inlineVisuals") private var inlineVisuals = true
     @Environment(\.colorScheme) private var scheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     var text: String
@@ -870,7 +871,8 @@ struct ProseView: View {
             clreqSqueeze: clreqSqueeze,
             fade: fade,
             dark: scheme == .dark,
-            reduceMotion: reduceMotion
+            reduceMotion: reduceMotion,
+            inlineVisuals: inlineVisuals
         )
         let blocks = streaming ? Prose.parse(Prose.mend(text)) : ParsedCache.blocks(text)
         // Paragraphs a little under one line apart, as in the reading apps that read best.
@@ -1019,13 +1021,14 @@ struct ProseStyle: Equatable {
     let oled: Bool
     let fontGeneration: Int
     let uiScale: Double
+    let inlineVisuals: Bool
 
     var uiScaleFactor: CGFloat { CGFloat(uiScale) }
     var typographyKey: String {
         "\(face.rawValue)-\(code.rawValue)-\(size)-\(lineHeight)-\(paragraphGapSetting)-\(headingWeight.rawValue)-\(clreqSqueeze)"
     }
     var formatKey: String {
-        "\(typographyKey)-\(dark)-\(themeKey)-\(white)-\(oled)-\(fontGeneration)-\(uiScale)"
+        "\(typographyKey)-\(dark)-\(themeKey)-\(white)-\(oled)-\(fontGeneration)-\(uiScale)-\(inlineVisuals)"
     }
     var bodyBox: SafeLineBoxMetrics {
         SafeLineBox.resolve(userSize: CGFloat(size), contentMultiplier: CGFloat(lineHeight), face: face)
@@ -1089,7 +1092,8 @@ struct ProseStyle: Equatable {
         clreqSqueeze: Bool? = nil,
         fade: Bool,
         dark: Bool,
-        reduceMotion: Bool
+        reduceMotion: Bool,
+        inlineVisuals: Bool = Pref.inlineVisuals
     ) -> ProseStyle {
         let theme = Theme.shared
         return ProseStyle(
@@ -1107,7 +1111,8 @@ struct ProseStyle: Equatable {
             white: theme.white,
             oled: theme.oled,
             fontGeneration: FontShelf.shared.generation,
-            uiScale: UIScale.shared.value
+            uiScale: UIScale.shared.value,
+            inlineVisuals: inlineVisuals
         )
     }
 
@@ -1129,7 +1134,8 @@ struct ProseStyle: Equatable {
             white: theme.white,
             oled: theme.oled,
             fontGeneration: FontShelf.shared.generation,
-            uiScale: UIScale.shared.value
+            uiScale: UIScale.shared.value,
+            inlineVisuals: Pref.inlineVisuals
         )
     }
 }
@@ -1154,6 +1160,7 @@ private struct ProseStyleObserverModifier: ViewModifier {
     @AppStorage("look.headingWeight") private var headingWeight = Pref.HeadingWeight.semibold.rawValue
     @AppStorage("look.clreqSqueeze") private var clreqSqueeze = true
     @AppStorage("look.fade") private var fade = true
+    @AppStorage("look.inlineVisuals") private var inlineVisuals = true
     @Environment(\.colorScheme) private var scheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -1168,7 +1175,8 @@ private struct ProseStyleObserverModifier: ViewModifier {
             clreqSqueeze: clreqSqueeze,
             fade: fade,
             dark: scheme == .dark,
-            reduceMotion: reduceMotion
+            reduceMotion: reduceMotion,
+            inlineVisuals: inlineVisuals
         )
         content.environment(\.proseStyle, style)
     }
@@ -1269,7 +1277,7 @@ private struct BlockView: View {
                 .environment(\.noteInk, noteInk ?? Ink.inkSoft)
             }
         case .code(let language, let text, let closed):
-            if Pref.inlineVisuals,
+            if style.inlineVisuals,
                let visual = InlineVisualDetector.classify(language: language, text: text, closed: closed) {
                 InlineVisualCardView(payload: visual)
             } else {

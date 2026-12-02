@@ -535,8 +535,7 @@ final class ChatProseBuilder: @unchecked Sendable {
             case .block(let block, let sealedIndex, let isMessageTop):
                 switch block {
                 case .code(let lang, let codeText, let closed):
-                    let visualsEnabled = (UserDefaults.standard.object(forKey: "look.inlineVisuals") as? Bool) ?? true
-                    if visualsEnabled,
+                    if style.inlineVisuals,
                        let visualPayload = InlineVisualDetector.classify(language: lang, text: codeText, closed: closed) {
                         slices.append(.visual(visualPayload, sliceIndex: sliceIdx))
                         sliceIdx += 1

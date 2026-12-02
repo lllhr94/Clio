@@ -84,6 +84,23 @@
     "settings": "调弦",
     "filesAndTerminal": "书案与斗室"
   },
+  "visualFigure": {
+    "chart": "图表",
+    "data": "数据",
+    "expand": "展开图表",
+    "copyCSV": "复制 CSV",
+    "copySource": "复制源码",
+    "options": "图表操作",
+    "performance": "掉帧趋势",
+    "allPages": "全部页面",
+    "milliseconds": "耗时（ms）",
+    "recordCount": "%d 条记录",
+    "noSamples": "这个范围里没有记录",
+    "recordOrder": "记录顺序",
+    "elapsedTime": "距首条的时间",
+    "typicalRange": "只看 1 秒以内",
+    "over100": "至少 100 ms"
+  },
   "pasteReader": {
     "title": "粘贴的文本",
     "open": "打开全文",

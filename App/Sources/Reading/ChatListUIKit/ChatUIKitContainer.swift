@@ -575,6 +575,7 @@ struct ChatUIKitContainer<TopBar: View, BottomDock: View, Minimap: View>: View {
     @AppStorage("chat.faces") private var faces = false
     @AppStorage("look.thinking") private var showThinking = true
     @AppStorage("look.stats") private var showStats = true
+    @AppStorage("look.inlineVisuals") private var inlineVisuals = true
 
     @State private var fullVertical = SafeVerticalMetrics(minY: 0, maxY: 0, height: 0)
     @State private var safeVertical = SafeVerticalMetrics(minY: 0, maxY: 0, height: 0)
@@ -741,7 +742,7 @@ struct ChatUIKitContainer<TopBar: View, BottomDock: View, Minimap: View>: View {
 
             ChatListUIKitRepresentable(
                 state: state,
-                styleSignal: styleSignal,
+                styleSignal: "\(styleSignal)|\(inlineVisuals)",
                 topBarSignature: "\(topBarSignature)|\(styleSignal)",
                 bottomDockSignature: "\(bottomDockSignature)|\(styleSignal)",
                 safeTopInset: safeTopInset,

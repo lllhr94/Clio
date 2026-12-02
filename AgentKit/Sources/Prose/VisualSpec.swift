@@ -36,6 +36,36 @@ public struct VisualCardSpec: Codable, Equatable, Hashable, Sendable {
         public let x: String
         public let y: Double
         public let label: String?
+
+        private enum CodingKeys: String, CodingKey { case x, y, label }
+
+        public init(from decoder: Decoder) throws {
+            let values = try decoder.container(keyedBy: CodingKeys.self)
+            if let string = try? values.decode(String.self, forKey: .x) {
+                x = string
+            } else {
+                x = String(try values.decode(Double.self, forKey: .x))
+            }
+            y = try values.decode(Double.self, forKey: .y)
+            label = try values.decodeIfPresent(String.self, forKey: .label)
+        }
+    }
+
+    public enum ChartAxis: String, Codable, Sendable {
+        case category, number, time
+
+        public func number(_ value: String) -> Double? {
+            guard self == .number, let parsed = Double(value), parsed.isFinite else { return nil }
+            return parsed
+        }
+
+        public func date(_ value: String) -> Date? {
+            guard self == .time else { return nil }
+            return (try? Date.ISO8601FormatStyle(includingFractionalSeconds: true).parse(value))
+                ?? (try? Date.ISO8601FormatStyle().parse(value))
+                ?? (try? Date.ISO8601FormatStyle(timeZone: TimeZone(secondsFromGMT: 0)!)
+                    .year().month().day().dateSeparator(.dash).parse(value))
+        }
     }
 
     public struct ChartSeries: Codable, Equatable, Hashable, Sendable {
@@ -174,6 +204,7 @@ public struct VisualCardSpec: Codable, Equatable, Hashable, Sendable {
     public let items: [KPIItem]?
     // Chart
     public let chartKind: String?
+    public let xAxis: ChartAxis?
     public let unit: String?
     public let series: [ChartSeries]?
     // Matrix
@@ -195,7 +226,7 @@ public struct VisualCardSpec: Codable, Equatable, Hashable, Sendable {
     private enum CodingKeys: String, CodingKey {
         case type, title, subtitle, footnote, source
         case items
-        case chartKind, chartType, kind, unit, series
+        case chartKind, chartType, kind, xAxis, unit, series
         case rowHeader, columns, rows, maxScore, max
         case ranking
         case root
@@ -215,6 +246,7 @@ public struct VisualCardSpec: Codable, Equatable, Hashable, Sendable {
         chartKind = try c.decodeIfPresent(String.self, forKey: .chartKind)
             ?? c.decodeIfPresent(String.self, forKey: .chartType)
             ?? c.decodeIfPresent(String.self, forKey: .kind)
+        xAxis = try c.decodeIfPresent(ChartAxis.self, forKey: .xAxis)
         unit = try c.decodeIfPresent(String.self, forKey: .unit)
         series = try c.decodeIfPresent([ChartSeries].self, forKey: .series)
 
@@ -273,6 +305,7 @@ public struct VisualCardSpec: Codable, Equatable, Hashable, Sendable {
         try c.encodeIfPresent(source, forKey: .source)
         try c.encodeIfPresent(items, forKey: .items)
         try c.encodeIfPresent(chartKind, forKey: .chartKind)
+        try c.encodeIfPresent(xAxis, forKey: .xAxis)
         try c.encodeIfPresent(unit, forKey: .unit)
         try c.encodeIfPresent(series, forKey: .series)
         try c.encodeIfPresent(rowHeader, forKey: .rowHeader)
@@ -290,11 +323,58 @@ public struct VisualCardSpec: Codable, Equatable, Hashable, Sendable {
         type.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
     }
 
+    public var resolvedChartKind: String {
+        let kind = chartKind?.lowercased() ?? normalizedType
+        return kind == "chart" ? "line" : kind
+    }
+
+    public var isChart: Bool {
+        Self.chartKinds.contains(normalizedType) || normalizedType == "chart"
+    }
+
+    private static let chartKinds: Set<String> = ["line", "area", "bar", "horizontalbar", "stackedbar", "donut", "pie", "scatter"]
+
+    private var hasValidChartData: Bool {
+        guard Self.chartKinds.contains(resolvedChartKind), let series, !series.isEmpty,
+              series.count <= 16, Set(series.map(\.name)).count == series.count,
+              series.reduce(0, { $0 + $1.points.count }) <= 4_000,
+              series.contains(where: { !$0.points.isEmpty }) else { return false }
+        let kind = resolvedChartKind
+        if kind == "pie" || kind == "donut" {
+            guard series.count == 1, let parts = series.first?.points, !parts.isEmpty,
+                  parts.allSatisfy({ $0.y >= 0 }), parts.contains(where: { $0.y > 0 }),
+                  parts.reduce(0, { $0 + $1.y }).isFinite,
+                  Set(parts.map(\.x)).count == parts.count else { return false }
+        }
+        return series.allSatisfy { group in
+            !group.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                && group.points.allSatisfy { point in
+                    guard !point.x.isEmpty, point.y.isFinite, abs(point.y) <= 1e100 else { return false }
+                    switch xAxis ?? .category {
+                    case .category: return true
+                    case .number: return xAxis?.number(point.x).map { abs($0) <= 1e100 } ?? false
+                    case .time: return xAxis?.date(point.x) != nil
+                    }
+                }
+        }
+    }
+
+    public var chartCSV: String {
+        func escaped(_ value: String) -> String {
+            "\"" + value.replacingOccurrences(of: "\"", with: "\"\"") + "\""
+        }
+        let header = "series,x,y,label,unit"
+        let rows = (series ?? []).flatMap { group in
+            group.points.map { [escaped(group.name), escaped($0.x), String($0.y), escaped($0.label ?? ""), escaped(unit ?? "")].joined(separator: ",") }
+        }
+        return ([header] + rows).joined(separator: "\r\n")
+    }
+
     public var hasRenderableData: Bool {
         switch normalizedType {
         case "kpi": return !(items ?? []).isEmpty
         case "chart", "line", "area", "bar", "horizontalbar", "stackedbar", "donut", "pie", "scatter":
-            return (series ?? []).contains { !$0.points.isEmpty }
+            return hasValidChartData
         case "matrix", "heatmap":
             return !(rows ?? []).isEmpty && !(columns ?? []).isEmpty
         case "ranking", "rating", "dots":
@@ -309,7 +389,7 @@ public struct VisualCardSpec: Codable, Equatable, Hashable, Sendable {
             return !(bars ?? []).isEmpty
         default:
             return !(items ?? []).isEmpty
-                || (series ?? []).contains { !$0.points.isEmpty }
+                || hasValidChartData
                 || !(rows ?? []).isEmpty
                 || !(ranking ?? []).isEmpty
                 || root != nil
@@ -343,6 +423,12 @@ public enum InlineVisualPayload: Equatable, Hashable, Sendable {
 /// Shared pure classifier turning eligible Markdown code fences into Layer 1 native visuals
 /// or Layer 2 offline-sandboxed canvases, with safe fallback to plain code on invalid syntax.
 public enum InlineVisualDetector {
+    public static let chartDirective = "clio-chart:"
+
+    static func isNativeFence(_ language: String) -> Bool {
+        ["clio-visual", "visual", "chart", "clio-chart"].contains(language.lowercased())
+    }
+
     public static func classify(language: String, text: String, closed: Bool) -> InlineVisualPayload? {
         let lang = language.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -406,18 +492,31 @@ public enum InlineVisualDetector {
 
     public static func parseVisualSpec(_ raw: String) -> VisualCardSpec? {
         guard !raw.isEmpty, raw.utf8.count <= 256_000 else { return nil }
-        // Tolerate trailing commas before `}` or `]` that models occasionally emit.
-        let cleaned = raw.replacingOccurrences(of: #",\s*([}\]])"#, with: "$1", options: .regularExpression)
-        guard let data = cleaned.data(using: .utf8) else { return nil }
         let decoder = JSONDecoder()
-        if let spec = try? decoder.decode(VisualCardSpec.self, from: data) {
-            return spec
+        if let spec = try? decoder.decode(VisualCardSpec.self, from: Data(raw.utf8)) { return spec }
+        let bytes = Array(raw.utf8)
+        var cleaned: [UInt8] = []
+        cleaned.reserveCapacity(bytes.count)
+        var quoted = false
+        var escaped = false
+        for (index, byte) in bytes.enumerated() {
+            if quoted {
+                if escaped { escaped = false }
+                else if byte == 92 { escaped = true }
+                else if byte == 34 { quoted = false }
+            } else if byte == 34 {
+                quoted = true
+            } else if byte == 44,
+                      let next = bytes[(index + 1)...].first(where: { ![9, 10, 13, 32].contains($0) }),
+                      next == 125 || next == 93 {
+                continue
+            }
+            cleaned.append(byte)
         }
-        return nil
+        return try? decoder.decode(VisualCardSpec.self, from: Data(cleaned))
     }
 }
 
-// MARK: - Editorial Table Semantic Highlighting
 
 /// Shared semantic cell classifier for both UIKit (`ChatTableBlockView`) and SwiftUI (`ProseView.TableBlock`).
 public enum TableSemanticHighlighter {

@@ -12,10 +12,12 @@ struct InlineVisualCardView: View {
     let payload: InlineVisualPayload
     var containerWidth: CGFloat = 350
     var onMeasuredHeight: ((CGFloat) -> Void)? = nil
-    var onExpandNative: ((VisualCardSpec) -> Void)? = nil
+    var onExpandNative: ((VisualCardSpec, NativeFigureSelection, Bool) -> Void)? = nil
     var onExpandCanvas: ((InlineVisualSource) -> Void)? = nil
 
     @State private var expandedNativeSpec: VisualCardSpec?
+    @State private var nativeSelection = NativeFigureSelection()
+    @State private var openDataFirst = false
     @State private var expandedCanvas: InlineVisualSource?
     @State private var showingSource = false
     @State private var canvasImage: UIImage?
@@ -41,18 +43,20 @@ struct InlineVisualCardView: View {
                 onMeasuredHeight?(newHeight)
             }
         }
+        .onChange(of: payload) { _, _ in nativeSelection = NativeFigureSelection() }
         .fullScreenCover(item: $expandedNativeSpec) { spec in
-            NativeVisualFullScreenSheet(spec: spec)
+            NativeVisualFullScreenSheet(spec: spec, selection: nativeSelection, showData: openDataFirst)
         }
         .fullScreenCover(item: $expandedCanvas) { src in
             InteractiveInlinePreviewPage(source: src, title: src.kind.displayBadge)
         }
     }
 
-    private func openNativeFullScreen(_ spec: VisualCardSpec) {
+    private func openNativeFullScreen(_ spec: VisualCardSpec, showData: Bool = false) {
         if let onExpandNative {
-            onExpandNative(spec)
+            onExpandNative(spec, nativeSelection, showData)
         } else {
+            openDataFirst = showData
             expandedNativeSpec = spec
         }
     }
@@ -100,7 +104,7 @@ struct InlineVisualCardView: View {
 
     private func nativeCardContainer(spec: VisualCardSpec, rawSource: String) -> some View {
         VStack(alignment: .leading, spacing: Ink.Space.m) {
-            if spec.title != nil || spec.subtitle != nil {
+            if spec.isChart || spec.title != nil || spec.subtitle != nil {
                 HStack(alignment: .top, spacing: Ink.Space.s) {
                     VStack(alignment: .leading, spacing: 2) {
                         if let title = spec.title, !title.isEmpty {
@@ -115,18 +119,38 @@ struct InlineVisualCardView: View {
                         }
                     }
                     Spacer(minLength: 0)
-                    Button {
-                        Haptics.light()
-                        openNativeFullScreen(spec)
-                    } label: {
-                        Image(systemName: "arrow.up.left.and.arrow.down.right")
-                            .font(.system(size: Ink.Size.micro, weight: .semibold))
-                            .foregroundStyle(Ink.inkFaint)
-                            .frame(width: 28, height: 28)
-                            .background(Ink.mine.opacity(0.65), in: Circle())
+                    if spec.isChart {
+                        Menu {
+                            Button(L.t("visualFigure.expand"), systemImage: "arrow.up.left.and.arrow.down.right") {
+                                openNativeFullScreen(spec)
+                            }
+                            Button(L.t("visualFigure.data"), systemImage: "tablecells") {
+                                openNativeFullScreen(spec, showData: true)
+                            }
+                            Button(L.t("visualFigure.copyCSV"), systemImage: "doc.on.doc") {
+                                ClipboardFeedback.copy(spec.chartCSV, stripInvisible: false)
+                            }
+                        } label: {
+                            Image(systemName: "ellipsis")
+                                .font(Ink.secondary)
+                                .foregroundStyle(Ink.inkSoft)
+                                .frame(minWidth: 44, minHeight: 44)
+                        }
+                        .accessibilityLabel(L.t("visualFigure.options"))
+                    } else {
+                        Button {
+                            Haptics.light()
+                            openNativeFullScreen(spec)
+                        } label: {
+                            Image(systemName: "arrow.up.left.and.arrow.down.right")
+                                .font(.system(size: Ink.Size.micro, weight: .semibold))
+                                .foregroundStyle(Ink.inkFaint)
+                                .frame(width: 28, height: 28)
+                                .background(Ink.mine.opacity(0.65), in: Circle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("全屏查看图表")
                     }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("全屏查看图表")
                 }
             }
 
@@ -139,6 +163,8 @@ struct InlineVisualCardView: View {
                         .padding(Ink.Space.s)
                 }
                 .background(Ink.mine.opacity(0.5), in: .rect(cornerRadius: Ink.Radius.small, style: .continuous))
+            } else if spec.isChart {
+                NativeSwiftChartView(spec: spec, selection: nativeSelection)
             } else {
                 NativeVisualBodyView(spec: spec)
             }
@@ -163,8 +189,10 @@ struct InlineVisualCardView: View {
                 }
             }
         }
-        .padding(Ink.Space.l)
-        .inkBlock()
+        .padding(spec.isChart ? Ink.Space.xs : Ink.Space.l)
+        .background {
+            if !spec.isChart { Color.clear.inkBlock() }
+        }
         .contextMenu {
             Button("全屏查看", systemImage: "arrow.up.left.and.arrow.down.right") {
                 openNativeFullScreen(spec)
@@ -172,8 +200,8 @@ struct InlineVisualCardView: View {
             Button(showingSource ? "切回图表" : "查看源码", systemImage: "chevron.left.forwardslash.chevron.right") {
                 showingSource.toggle()
             }
-            Button("复制数据", systemImage: "doc.on.doc") {
-                ClipboardFeedback.copy(rawSource)
+            Button(spec.isChart ? L.t("visualFigure.copyCSV") : L.t("visualFigure.copySource"), systemImage: "doc.on.doc") {
+                ClipboardFeedback.copy(spec.isChart ? spec.chartCSV : rawSource, stripInvisible: false)
             }
         }
     }
@@ -284,13 +312,14 @@ extension InlineVisualSource: Identifiable {
 
 struct NativeVisualBodyView: View {
     let spec: VisualCardSpec
+    @State private var selection = NativeFigureSelection()
 
     var body: some View {
         switch spec.normalizedType {
         case "kpi":
             NativeKPIGridView(items: spec.items ?? [])
         case "chart", "line", "area", "bar", "horizontalbar", "stackedbar", "donut", "pie", "scatter":
-            NativeSwiftChartView(spec: spec)
+            NativeSwiftChartView(spec: spec, selection: selection)
         case "matrix", "heatmap":
             NativeScoreMatrixView(
                 rowHeader: spec.rowHeader ?? "项目",
@@ -319,7 +348,7 @@ struct NativeVisualBodyView: View {
     private var fallbackCompositeView: some View {
         VStack(alignment: .leading, spacing: Ink.Space.m) {
             if let items = spec.items, !items.isEmpty { NativeKPIGridView(items: items) }
-            if let series = spec.series, !series.isEmpty { NativeSwiftChartView(spec: spec) }
+            if let series = spec.series, !series.isEmpty { NativeSwiftChartView(spec: spec, selection: selection) }
             if let rows = spec.rows, let cols = spec.columns, !rows.isEmpty, !cols.isEmpty {
                 NativeScoreMatrixView(rowHeader: spec.rowHeader ?? "项目", columns: cols, rows: rows, maxScore: spec.maxScore ?? 5)
             }
@@ -417,212 +446,6 @@ private struct NativeKPIGridView: View {
     }
 }
 
-private struct NativeSwiftChartView: View {
-    let spec: VisualCardSpec
-    @State private var selectedX: String?
-
-    private var kind: String {
-        let explicit = (spec.chartKind ?? spec.normalizedType).lowercased()
-        if explicit == "chart" { return "line" }
-        return explicit
-    }
-
-    private var seriesList: [VisualCardSpec.ChartSeries] {
-        spec.series ?? []
-    }
-
-    private var flattenedPoints: [(series: String, x: String, y: Double, tone: VisualTone?)] {
-        seriesList.flatMap { s in
-            s.points.map { (s.name, $0.x, $0.y, s.tone) }
-        }
-    }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: Ink.Space.s) {
-            selectedReadout
-            chartBody
-                .frame(height: kind == "horizontalbar" ? max(160, CGFloat(flattenedPoints.count) * 30) : 200 * UIScale.factor)
-            if seriesList.count > 1 && kind != "donut" && kind != "pie" {
-                legendRow
-            }
-        }
-    }
-
-    @ViewBuilder
-    private var selectedReadout: some View {
-        let activeX = selectedX ?? seriesList.first?.points.last?.x
-        if let activeX, kind != "donut", kind != "pie" {
-            let matching = seriesList.compactMap { s -> (String, Double)? in
-                guard let pt = s.points.first(where: { $0.x == activeX }) else { return nil }
-                return (s.name, pt.y)
-            }
-            if !matching.isEmpty {
-                HStack(spacing: Ink.Space.m) {
-                    ForEach(Array(matching.prefix(3).enumerated()), id: \.offset) { idx, entry in
-                        HStack(spacing: Ink.Space.xs) {
-                            RoundedRectangle(cornerRadius: 2, style: .continuous)
-                                .fill(VisualTonePalette.seriesColors()[idx % 5])
-                                .frame(width: 3, height: 24)
-                            VStack(alignment: .leading, spacing: 0) {
-                                Text(entry.0)
-                                    .font(.system(size: Ink.Size.micro))
-                                    .foregroundStyle(Ink.inkSoft)
-                                Text(formatNumber(entry.1) + (spec.unit.map { " \($0)" } ?? ""))
-                                    .font(.system(size: Ink.Size.sub, weight: .semibold).monospacedDigit())
-                                    .foregroundStyle(Ink.ink)
-                            }
-                        }
-                    }
-                    Spacer(minLength: 0)
-                    Text(activeX)
-                        .font(.system(size: Ink.Size.micro, weight: .medium))
-                        .foregroundStyle(Ink.inkFaint)
-                }
-            }
-        }
-    }
-
-    @ViewBuilder
-    private var chartBody: some View {
-        if kind == "donut" || kind == "pie" {
-            donutChart
-        } else if kind == "horizontalbar" {
-            Chart(Array(flattenedPoints.enumerated()), id: \.offset) { _, pt in
-                BarMark(
-                    x: .value("数值", pt.y),
-                    y: .value("类别", pt.x)
-                )
-                .foregroundStyle(VisualTonePalette.color(for: pt.tone))
-                .cornerRadius(4)
-            }
-            .chartXAxis { AxisMarks(values: .automatic(desiredCount: 4)) }
-        } else {
-            Chart {
-                ForEach(Array(seriesList.enumerated()), id: \.offset) { sIdx, s in
-                    let color = s.tone.map { VisualTonePalette.color(for: $0) }
-                        ?? VisualTonePalette.seriesColors()[sIdx % 5]
-                    ForEach(Array(s.points.enumerated()), id: \.offset) { _, pt in
-                        switch kind {
-                        case "bar", "stackedbar":
-                            BarMark(
-                                x: .value("X", pt.x),
-                                y: .value("Y", pt.y)
-                            )
-                            .foregroundStyle(color)
-                            .cornerRadius(4)
-                        case "area":
-                            AreaMark(
-                                x: .value("X", pt.x),
-                                y: .value("Y", pt.y)
-                            )
-                            .foregroundStyle(color.opacity(0.18))
-                            LineMark(
-                                x: .value("X", pt.x),
-                                y: .value("Y", pt.y)
-                            )
-                            .foregroundStyle(color)
-                            .lineStyle(StrokeStyle(lineWidth: 2))
-                        case "scatter":
-                            PointMark(
-                                x: .value("X", pt.x),
-                                y: .value("Y", pt.y)
-                            )
-                            .foregroundStyle(color)
-                        default:
-                            LineMark(
-                                x: .value("X", pt.x),
-                                y: .value("Y", pt.y)
-                            )
-                            .foregroundStyle(color)
-                            .lineStyle(StrokeStyle(lineWidth: 2))
-                            PointMark(
-                                x: .value("X", pt.x),
-                                y: .value("Y", pt.y)
-                            )
-                            .foregroundStyle(color)
-                            .symbolSize(selectedX == pt.x ? 48 : 22)
-                        }
-                    }
-                }
-            }
-            .chartXSelection(value: $selectedX)
-            .chartYAxis {
-                AxisMarks(position: .leading, values: .automatic(desiredCount: 4)) { _ in
-                    AxisGridLine(stroke: StrokeStyle(lineWidth: 0.5, dash: [3, 3]))
-                        .foregroundStyle(Ink.rule)
-                    AxisValueLabel()
-                        .font(.system(size: Ink.Size.micro))
-                        .foregroundStyle(Ink.inkFaint)
-                }
-            }
-            .chartXAxis {
-                AxisMarks(values: .automatic(desiredCount: 4)) { _ in
-                    AxisValueLabel()
-                        .font(.system(size: Ink.Size.micro))
-                        .foregroundStyle(Ink.inkFaint)
-                }
-            }
-        }
-    }
-
-    private var donutChart: some View {
-        let pts = seriesList.first?.points ?? []
-        let palette = VisualTonePalette.seriesColors()
-        return HStack(spacing: Ink.Space.l) {
-            Chart(Array(pts.enumerated()), id: \.offset) { idx, pt in
-                SectorMark(
-                    angle: .value("占比", max(0, pt.y)),
-                    innerRadius: .ratio(kind == "donut" ? 0.56 : 0.0),
-                    angularInset: 1.5
-                )
-                .foregroundStyle(palette[idx % palette.count])
-                .cornerRadius(4)
-            }
-            .frame(width: 150, height: 150)
-
-            VStack(alignment: .leading, spacing: Ink.Space.xs) {
-                ForEach(Array(pts.prefix(6).enumerated()), id: \.offset) { idx, pt in
-                    HStack(spacing: Ink.Space.xs) {
-                        Circle()
-                            .fill(palette[idx % palette.count])
-                            .frame(width: 8, height: 8)
-                        Text(pt.x)
-                            .font(.system(size: Ink.Size.micro))
-                            .foregroundStyle(Ink.ink)
-                            .lineLimit(1)
-                        Spacer(minLength: 4)
-                        Text(formatNumber(pt.y))
-                            .font(.system(size: Ink.Size.micro, weight: .semibold).monospacedDigit())
-                            .foregroundStyle(Ink.inkSoft)
-                    }
-                }
-            }
-        }
-    }
-
-    private var legendRow: some View {
-        HStack(spacing: Ink.Space.m) {
-            ForEach(Array(seriesList.enumerated()), id: \.offset) { idx, s in
-                HStack(spacing: 4) {
-                    Circle()
-                        .fill(s.tone.map { VisualTonePalette.color(for: $0) } ?? VisualTonePalette.seriesColors()[idx % 5])
-                        .frame(width: 7, height: 7)
-                    Text(s.name)
-                        .font(.system(size: Ink.Size.micro))
-                        .foregroundStyle(Ink.inkSoft)
-                }
-            }
-        }
-    }
-
-    private func formatNumber(_ value: Double) -> String {
-        if abs(value.rounded() - value) < 0.001 {
-            return String(Int(value.rounded()))
-        }
-        return String(format: "%.2f", value)
-    }
-}
-
 private struct NativeScoreMatrixView: View {
     let rowHeader: String
     let columns: [String]
@@ -661,7 +484,7 @@ private struct NativeScoreMatrixView: View {
                         let ratio = maxScore > 0 ? min(1, max(0, score / maxScore)) : 0
                         let label = (row.display != nil && cIdx < (row.display?.count ?? 0))
                             ? row.display![cIdx]
-                            : (abs(score.rounded() - score) < 0.01 ? "\(Int(score.rounded()))" : String(format: "%.1f", score))
+                            : score.formatted(.number.precision(.fractionLength(0...1)))
                         Text(label)
                             .font(.system(size: Ink.Size.small, weight: .semibold).monospacedDigit())
                             .foregroundStyle(ratio >= 0.58 ? Ink.paper : Ink.ink)
@@ -685,8 +508,8 @@ private struct NativeDotRankingView: View {
     var body: some View {
         VStack(spacing: Ink.Space.s) {
             ForEach(Array(items.enumerated()), id: \.offset) { idx, item in
-                let maxDots = max(3, min(7, Int((item.maxScore ?? 5).rounded())))
-                let filled = min(maxDots, max(0, Int(item.score.rounded())))
+                let maxDots = max(3, min(7, Int(min(7, max(3, (item.maxScore ?? 5))).rounded())))
+                let filled = min(maxDots, max(0, Int(min(Double(maxDots), max(0, item.score)).rounded())))
                 let dotTint = VisualTonePalette.color(for: item.tone ?? .positive)
                 HStack(spacing: Ink.Space.m) {
                     Text("\(idx + 1)")
@@ -916,29 +739,49 @@ private struct NativeProgressBarsView: View {
 
 struct NativeVisualFullScreenSheet: View {
     let spec: VisualCardSpec
+    let selection: NativeFigureSelection
+    @State private var showData: Bool
     @Environment(\.dismiss) private var dismiss
+
+    init(spec: VisualCardSpec, selection: NativeFigureSelection, showData: Bool = false) {
+        self.spec = spec
+        self.selection = selection
+        self._showData = State(initialValue: showData)
+    }
 
     var body: some View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: Ink.Space.l) {
                     if let sub = spec.subtitle, !sub.isEmpty {
-                        Text(sub)
-                            .font(Ink.secondary)
-                            .foregroundStyle(Ink.inkSoft)
+                        Text(sub).font(Ink.secondary).foregroundStyle(Ink.inkSoft)
                     }
-                    NativeVisualBodyView(spec: spec)
+                    if spec.isChart {
+                        Picker(L.t("visualFigure.options"), selection: $showData) {
+                            Text(L.t("visualFigure.chart")).tag(false)
+                            Text(L.t("visualFigure.data")).tag(true)
+                        }
+                        .pickerStyle(.segmented)
+                        if showData {
+                            NativeFigureDataView(spec: spec)
+                        } else {
+                            NativeSwiftChartView(spec: spec, selection: selection, expanded: true)
+                        }
+                    } else {
+                        NativeVisualBodyView(spec: spec)
+                    }
                     if let foot = spec.footnote, !foot.isEmpty {
-                        Text(foot)
-                            .font(.system(size: Ink.Size.small))
-                            .foregroundStyle(Ink.inkFaint)
+                        Text(foot).font(Ink.footnote).foregroundStyle(Ink.inkSoft)
+                    }
+                    if let source = spec.source, !source.isEmpty {
+                        Text(source).font(Ink.footnote).foregroundStyle(Ink.inkSoft)
                     }
                 }
                 .padding(Ink.Space.page)
             }
             .background(Ink.paper.ignoresSafeArea())
-            .background { InteractivePreviewRotation() }
-            .navigationTitle(spec.title ?? "可视化详情")
+            .background { if !spec.isChart { InteractivePreviewRotation() } }
+            .navigationTitle(spec.title ?? L.t("visualFigure.chart"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
