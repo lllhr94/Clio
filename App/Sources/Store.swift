@@ -306,6 +306,34 @@ enum Vault {
         }
     }
 
+    enum LoadStatus<Value> {
+        case found(Value)
+        case missing
+        case unavailable
+    }
+
+    static func loadStatus<Value: Decodable>(_ type: Value.Type, key: String) -> LoadStatus<Value> {
+        writes.lock()
+        defer { writes.unlock() }
+        if let fallback = protectedDataLocked(key),
+           let value = try? JSONDecoder().decode(type, from: fallback) {
+            return .found(value)
+        }
+        var query = itemQuery(key)
+        query[kSecReturnData as String] = true
+        query[kSecMatchLimit as String] = kSecMatchLimitOne
+        var found: CFTypeRef?
+        let status = SecItemCopyMatching(query as CFDictionary, &found)
+        if status == errSecSuccess, let data = found as? Data,
+           let value = try? JSONDecoder().decode(type, from: data) {
+            return .found(value)
+        }
+        if status == errSecItemNotFound {
+            return .missing
+        }
+        return .unavailable
+    }
+
     static func load<Value: Decodable>(_ type: Value.Type, key: String) -> Value? {
         writes.lock()
         defer { writes.unlock() }

@@ -271,25 +271,67 @@ final class Hills: ObservableObject {
 
     /// The phone's own SSH key, made once. Its public half goes into a server's ~/.ssh/authorized_keys.
     private nonisolated static let keyCreation = NSLock()
+    private nonisolated(unsafe) static var cachedKey: Curve25519.Signing.PrivateKey?
 
-    nonisolated static var key: Curve25519.Signing.PrivateKey {
+    nonisolated static func verifiedKey() -> Curve25519.Signing.PrivateKey? {
         keyCreation.lock()
         defer { keyCreation.unlock() }
-        if let raw = Vault.load(Data.self, key: "hill.key"), let key = try? Curve25519.Signing.PrivateKey(rawRepresentation: raw) { return key }
-        let key = Curve25519.Signing.PrivateKey()
-        Vault.save(key.rawRepresentation, as: "hill.key")
-        return key
+        if let existing = cachedKey { return existing }
+        switch Vault.loadStatus(Data.self, key: "hill.key") {
+        case .found(let raw):
+            if let loaded = try? Curve25519.Signing.PrivateKey(rawRepresentation: raw) {
+                cachedKey = loaded
+                return loaded
+            }
+            let fresh = Curve25519.Signing.PrivateKey()
+            guard case .success = Vault.saveResult(fresh.rawRepresentation, as: "hill.key") else { return nil }
+            cachedKey = fresh
+            return fresh
+        case .missing:
+            let fresh = Curve25519.Signing.PrivateKey()
+            guard case .success = Vault.saveResult(fresh.rawRepresentation, as: "hill.key") else { return nil }
+            cachedKey = fresh
+            return fresh
+        case .unavailable:
+            // Never overwrite an existing Keychain key or hand out a throwaway key while locked.
+            return nil
+        }
     }
 
-    /// Worked out once: it is drawn on every redraw of the 远山 page.
-    nonisolated static let publicKey: String = {
+    nonisolated static var key: Curve25519.Signing.PrivateKey {
+        verifiedKey() ?? Curve25519.Signing.PrivateKey()
+    }
+
+    nonisolated static func openSSHPublicKeyBlob(for signingKey: Curve25519.Signing.PrivateKey) -> Data {
         func field(_ bytes: Data) -> Data {
             var length = UInt32(bytes.count).bigEndian
             return Data(bytes: &length, count: 4) + bytes
         }
-        let blob = field(Data("ssh-ed25519".utf8)) + field(key.publicKey.rawRepresentation)
-        return "ssh-ed25519 " + blob.base64EncodedString() + " clio@iphone"
-    }()
+        return field(Data("ssh-ed25519".utf8)) + field(signingKey.publicKey.rawRepresentation)
+    }
+
+    nonisolated static func verifiedPublicKey() -> (key: String, fingerprint: String)? {
+        guard let signingKey = verifiedKey() else { return nil }
+        let blob = openSSHPublicKeyBlob(for: signingKey)
+        let pub = "ssh-ed25519 " + blob.base64EncodedString() + " clio@iphone"
+        let digest = Data(SHA256.hash(data: blob))
+            .base64EncodedString()
+            .trimmingCharacters(in: CharacterSet(charactersIn: "="))
+        return (pub, "SHA256:\(digest)")
+    }
+
+    /// Always derived from the live `Hills.key` so the copied public key can never diverge from `Hills.connect`.
+    nonisolated static var publicKey: String {
+        verifiedPublicKey()?.key ?? ("ssh-ed25519 " + openSSHPublicKeyBlob(for: key).base64EncodedString() + " clio@iphone")
+    }
+
+    nonisolated static var publicKeyFingerprint: String {
+        if let verified = verifiedPublicKey() { return verified.fingerprint }
+        let digest = Data(SHA256.hash(data: openSSHPublicKeyBlob(for: key)))
+            .base64EncodedString()
+            .trimmingCharacters(in: CharacterSet(charactersIn: "="))
+        return "SHA256:\(digest)"
+    }
 
     struct Outcome: Sendable {
         var code: Int
@@ -300,7 +342,10 @@ final class Hills: ObservableObject {
     nonisolated static func connect(_ host: Host) async throws -> SSHClient {
         let method: SSHAuthenticationMethod
         if host.useKey {
-            method = .ed25519(username: host.user, privateKey: key)
+            guard let signingKey = verifiedKey() else {
+                throw ProviderError("暂时读不到钥匙串里的 SSH 密钥，请先解锁手机后再试。")
+            }
+            method = .ed25519(username: host.user, privateKey: signingKey)
         } else {
             guard let password = Vault.load(String.self, key: "hill.\(host.id)") else { throw ProviderError("还没存 \(host.name) 的密码。") }
             method = .passwordBased(username: host.user, password: password)
@@ -810,6 +855,23 @@ final class Hills: ObservableObject {
             } catch {
                 return ToolOutput(error.localizedDescription, isError: true)
             }
+        })
+
+        tools.append(DeskTool(
+            name: "ssh_public_key",
+            description: Words.t("读取本机用于「远山」（ssh_run / 远程终端）免密登录的 Ed25519 公钥和 SHA256 指纹（公钥不是机密，可直接放进服务器 ~/.ssh/authorized_keys）。注意它与斗室 /root/.ssh/ 下自己 ssh-keygen 生成的密钥不同。如需帮用户把这把公钥写入剪贴板，优先直接调 clipboard_write(source: \"ssh_public_key\") 避免手工转写出错。"),
+            parameters: ["type": "object", "properties": [:]],
+            label: { _ in Words.t("远山：读取本机公钥") }
+        ) { _ in
+            guard let verified = Hills.verifiedPublicKey() else {
+                return ToolOutput("暂时读不到钥匙串里的 SSH 密钥，请先解锁手机后再试一次。", isError: true)
+            }
+            return ToolOutput(Words.t("""
+            本机远山 SSH 公钥（Ed25519，非机密，可加入目标服务器 ~/.ssh/authorized_keys）：
+            \(verified.key)
+            指纹：\(verified.fingerprint)
+            提示：把公钥写入用户剪贴板时，请直接调用 clipboard_write(source: "ssh_public_key")，不要手打或截断 Base64。
+            """))
         })
 
         return tools

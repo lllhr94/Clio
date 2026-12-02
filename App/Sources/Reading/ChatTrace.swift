@@ -1822,6 +1822,7 @@ private struct CommandSheet: View {
                         key: "out",
                         shown: shownOutput.isEmpty ? L.t("trace.noOutput") : shownOutput,
                         copyText: output.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : output,
+                        sshPublicKey: ChatReplyContent.singleSSHPublicKey(in: output),
                         muted: shownOutput.isEmpty,
                         note: outputClippedUpstream ? L.t("trace.outputTrimmedNote") : nil
                     )
@@ -1845,15 +1846,38 @@ private struct CommandSheet: View {
         key: String,
         shown: String,
         copyText: String?,
+        sshPublicKey: String? = nil,
         muted: Bool = false,
         note: String? = nil
     ) -> some View {
         VStack(alignment: .leading, spacing: Ink.Space.s) {
-            HStack {
+            HStack(spacing: Ink.Space.s) {
                 Text(label)
                     .font(.system(size: Ink.Size.small, weight: .semibold))
                     .foregroundStyle(Ink.inkSoft)
                 Spacer()
+                if let sshPublicKey {
+                    Button {
+                        ClipboardFeedback.copy(sshPublicKey, stripInvisible: false, toast: L.t("chat.copySSHPublicKey"), showToast: true)
+                        withAnimation(Ink.Motion.settle) { copiedField = "ssh-\(key)" }
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+                            if copiedField == "ssh-\(key)" {
+                                withAnimation(Ink.Motion.settle) { copiedField = nil }
+                            }
+                        }
+                    } label: {
+                        HStack(spacing: Ink.Space.xs) {
+                            Image(systemName: copiedField == "ssh-\(key)" ? "checkmark" : "key")
+                            Text(copiedField == "ssh-\(key)" ? L.t("trace.copied") : L.t("chat.copySSHPublicKey"))
+                        }
+                        .font(.system(size: Ink.Size.micro, weight: .medium))
+                        .foregroundStyle(copiedField == "ssh-\(key)" ? Ink.ok : Ink.accent)
+                        .padding(.horizontal, Ink.Space.s)
+                        .frame(height: 26)
+                        .background(Ink.accentWash, in: Capsule())
+                    }
+                    .buttonStyle(PressStyle(haptic: false))
+                }
                 if let copyText, !copyText.isEmpty {
                     Button {
                         ClipboardFeedback.copy(copyText, showToast: false)

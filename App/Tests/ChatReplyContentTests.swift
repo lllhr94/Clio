@@ -34,8 +34,26 @@ final class ChatReplyContentTests: XCTestCase {
         }
 
         XCTAssertFalse(ChatReplyContent.isElidedPublicKey(syntheticKey(fill: 1)))
+        XCTAssertTrue(ChatReplyContent.isElidedPublicKey("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAAA=="))
         XCTAssertNil(ChatReplyContent.singleSSHPublicKey(in: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAAA=="))
         XCTAssertFalse(ChatReplyContent.isElidedPublicKey("printf '…'\n"))
+
+        // Hard-wrapped multi-line SSH public key must be rejected so pasting into authorized_keys won't fail.
+        let full = syntheticKey(fill: 2)
+        let splitIdx = full.index(full.startIndex, offsetBy: 40)
+        let wrapped = String(full[..<splitIdx]) + "\n" + String(full[splitIdx...])
+        XCTAssertTrue(ChatReplyContent.isElidedPublicKey(wrapped))
+
+        // Bulleted single valid public key is still recognized cleanly.
+        XCTAssertEqual(ChatReplyContent.singleSSHPublicKey(in: "- `\(full)`"), full)
+
+        // Private key header detection prevents copying private keys via clipboard_write(path:).
+        XCTAssertTrue(ChatReplyContent.containsPrivateKeyHeader("-----BEGIN OPENSSH PRIVATE KEY-----\nabc\n-----END OPENSSH PRIVATE KEY-----"))
+        XCTAssertFalse(ChatReplyContent.containsPrivateKeyHeader(full))
+
+        // Sandbox FileCard decoding handles percent-encoded Chinese filenames.
+        let cards = FileCard.links(in: "[报告](sandbox:/root/desk/%E6%8A%A5%E5%91%8A.md)")
+        XCTAssertEqual(cards?.first?.path, "/root/desk/报告.md")
     }
 
     private func syntheticKey(fill: UInt8) -> String {

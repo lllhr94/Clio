@@ -18,6 +18,7 @@ struct InkstonePage: View {
     @State private var session = 0
     @State private var ended = false
     @State private var endedWhy: String?
+    @State private var terminalBridge = InkstoneTerminalBridge()
 
     var body: some View {
         VStack(spacing: 0) {
@@ -57,6 +58,30 @@ struct InkstonePage: View {
                     .font(.system(size: Ink.Size.sub, weight: .semibold))
                     .foregroundStyle(Ink.accent)
                 }
+                Menu {
+                    Button("粘贴到终端", systemImage: "doc.on.clipboard") {
+                        terminalBridge.paste()
+                    }
+                    Button("复制选区", systemImage: "doc.on.doc") {
+                        terminalBridge.copySelection()
+                    }
+                    Divider()
+                    Button(L.t("chat.copySSHPublicKey"), systemImage: "key") {
+                        Task {
+                            if let pub = await Task.detached(priority: .userInitiated) { Hills.verifiedPublicKey()?.key }.value {
+                                ClipboardFeedback.copy(pub, stripInvisible: false, toast: L.t("chat.copySSHPublicKey"))
+                            } else {
+                                ToastCenter.shared.show("暂时读不到钥匙串里的 SSH 密钥，请先解锁手机后再试。", symbol: "lock", tint: Ink.warn)
+                            }
+                        }
+                    }
+                } label: {
+                    Image(systemName: "ellipsis")
+                        .frame(width: 28 * UIScale.factor, height: 28 * UIScale.factor)
+                }
+                .buttonStyle(.glass)
+                .buttonBorderShape(.circle)
+                .accessibilityLabel("更多操作")
                 Button(L.t("actions.done")) {
                     Haptics.light()
                     dismiss()
@@ -68,13 +93,13 @@ struct InkstonePage: View {
             .padding(.vertical, Ink.Space.s)
 
             if let hill {
-                TerminalHost(ended: $ended, why: $endedWhy, hill: hill)
+                TerminalHost(ended: $ended, why: $endedWhy, hill: hill, bridge: terminalBridge)
                     .id(session)
                     .padding(.horizontal, Ink.Space.xs)
             } else {
                 switch den.state {
                 case .awake:
-                    TerminalHost(ended: $ended, why: $endedWhy, hill: nil)
+                    TerminalHost(ended: $ended, why: $endedWhy, hill: nil, bridge: terminalBridge)
                         .id(session)
                         .padding(.horizontal, Ink.Space.xs)
                 case .broken(let why):
@@ -111,10 +136,29 @@ struct InkstonePage: View {
     }
 }
 
+@MainActor
+private final class InkstoneTerminalBridge {
+    weak var view: TerminalView?
+
+    func paste() {
+        guard let view else { return }
+        Haptics.light()
+        view.paste(nil)
+    }
+
+    func copySelection() {
+        guard let view else { return }
+        Haptics.tick(0.5)
+        view.copy(nil)
+        ToastCenter.shared.show(L.t("actions.copied"), symbol: "doc.on.doc", tint: Ink.ok)
+    }
+}
+
 private struct TerminalHost: UIViewRepresentable {
     @Binding var ended: Bool
     @Binding var why: String?
     let hill: Hills.Host?
+    let bridge: InkstoneTerminalBridge
     @Environment(\.colorScheme) private var scheme
 
     func makeCoordinator() -> Coordinator { Coordinator(ended: $ended, why: $why, hill: hill) }
@@ -126,11 +170,13 @@ private struct TerminalHost: UIViewRepresentable {
         paint(view)
         context.coordinator.appliedColorScheme = scheme
         context.coordinator.attach(view)
+        bridge.view = view
         DispatchQueue.main.async { _ = view.becomeFirstResponder() }
         return view
     }
 
     func updateUIView(_ view: TerminalView, context: Context) {
+        bridge.view = view
         let font = Ink.uiMono(Ink.Size.small)
         if view.font != font { view.font = font }
         if context.coordinator.appliedColorScheme != scheme {

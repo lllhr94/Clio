@@ -66,10 +66,10 @@ struct HillsPage: View {
                                     .font(Ink.mono(Ink.Size.small))
                                     .foregroundStyle(Ink.ink)
                                     .textSelection(.enabled)
-                                    .lineLimit(3)
+                                    .fixedSize(horizontal: false, vertical: true)
                                 Button {
                                     if let publicKey {
-                                        ClipboardFeedback.copy(publicKey)
+                                        ClipboardFeedback.copy(publicKey, stripInvisible: false)
                                         copied = true
                                     }
                                 } label: {
@@ -163,7 +163,7 @@ struct HillsPage: View {
             }
             .task {
                 resumeInstalls()
-                publicKey = await Task.detached(priority: .userInitiated) { Hills.publicKey }.value
+                publicKey = await Task.detached(priority: .userInitiated) { Hills.verifiedPublicKey()?.key }.value
             }
             .task(id: hills.hosts) { await loadFingerprints() }
     }

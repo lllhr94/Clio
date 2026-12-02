@@ -37,34 +37,72 @@ enum ChatReplyContent {
     ]
 
     /// Returns the sole complete OpenSSH public key, without any surrounding Markdown or prose.
-    static func singleSSHPublicKey(in reply: String) -> String? {
+    nonisolated static func singleSSHPublicKey(in reply: String) -> String? {
         var key: String?
         for line in reply.split(whereSeparator: \.isNewline) {
             let fields = keyFields(line)
             guard fields.count >= 2, sshTypes.contains(fields[0]),
                   validPublicKey(type: fields[0], payload: fields[1]) else { continue }
-            let line = "\(fields[0]) \(fields[1])"
-            if let key, key != line { return nil }
-            key = line
+            let normalized = "\(fields[0]) \(fields[1])"
+            if let key, key != normalized { return nil }
+            key = normalized
         }
         return key
     }
 
-    static func isElidedPublicKey(_ text: String) -> Bool {
+    /// True when the text is a single-line or hard-wrapped OpenSSH public key whose payload is elided,
+    /// redacted, truncated, or fails binary OpenSSH wire-format validation.
+    nonisolated static func isElidedPublicKey(_ text: String) -> Bool {
         let lines = text.split(whereSeparator: \.isNewline).filter { !$0.allSatisfy(\.isWhitespace) }
-        guard lines.count == 1 else { return false }
-        let fields = keyFields(lines[0])
-        guard fields.count >= 2, sshTypes.contains(fields[0]) else { return false }
-        let payload = fields[1]
-        return payload.contains("…") || payload.contains("...") || payload == "[已隐去机密]" || payload == "〔隐去〕"
+        guard let firstLine = lines.first else { return false }
+        let fields = keyFields(firstLine)
+        guard let type = fields.first, sshTypes.contains(type) else { return false }
+        if lines.count == 1 {
+            guard fields.count >= 2 else { return true }
+            let payload = fields[1]
+            if payload.contains("…") || payload.contains("...") || payload == "[已隐去机密]" || payload == "〔隐去〕" {
+                return true
+            }
+            return !validPublicKey(type: type, payload: payload)
+        }
+        // Multi-line text starting with an SSH public key header: reject hard-wrapped single keys
+        // (continuation lines look like Base64 payload rather than separate valid keys).
+        let restLines = lines.dropFirst()
+        let looksWrappedContinuation = restLines.allSatisfy { line in
+            let trimmed = line.trimmingCharacters(in: CharacterSet(charactersIn: "`").union(.whitespaces))
+            guard !trimmed.isEmpty else { return false }
+            let firstToken = trimmed.split(maxSplits: 1, whereSeparator: \.isWhitespace).first ?? ""
+            if sshTypes.contains(firstToken) { return false }
+            return firstToken.unicodeScalars.allSatisfy { scalar in
+                CharacterSet.alphanumerics.contains(scalar) || scalar == "+" || scalar == "/" || scalar == "=" || scalar == "…" || scalar == "."
+            }
+        }
+        if looksWrappedContinuation {
+            return true
+        }
+        return false
     }
 
-    private static func keyFields(_ line: Substring) -> [Substring] {
-        line.trimmingCharacters(in: CharacterSet(charactersIn: "`").union(.whitespaces))
+    nonisolated static func looksLikeSSHPublicKey(_ text: String) -> Bool {
+        let lines = text.split(whereSeparator: \.isNewline).filter { !$0.allSatisfy(\.isWhitespace) }
+        guard let first = lines.first, let type = keyFields(first).first else { return false }
+        return sshTypes.contains(type)
+    }
+
+    nonisolated static func containsPrivateKeyHeader(_ text: String) -> Bool {
+        text.contains("-----BEGIN ") && text.contains("PRIVATE KEY-----")
+    }
+
+    nonisolated private static func keyFields(_ line: Substring) -> [Substring] {
+        var trimmed = line.trimmingCharacters(in: .whitespaces)
+        for prefix in ["- ", "* ", "• ", "> "] where trimmed.hasPrefix(prefix) {
+            trimmed = String(trimmed.dropFirst(prefix.count)).trimmingCharacters(in: .whitespaces)
+        }
+        return trimmed.trimmingCharacters(in: CharacterSet(charactersIn: "`").union(.whitespaces))
             .split(maxSplits: 2, whereSeparator: \.isWhitespace)
     }
 
-    private static func validPublicKey(type: Substring, payload: Substring) -> Bool {
+    nonisolated private static func validPublicKey(type: Substring, payload: Substring) -> Bool {
         guard let blob = Data(base64Encoded: String(payload)) else { return false }
         var rest = blob[...]
         func field() -> Data.SubSequence? {

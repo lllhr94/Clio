@@ -263,10 +263,90 @@ enum Phone {
                 guard let text, !text.isEmpty else { return ToolOutput("剪贴板里没有文字。") }
                 return ToolOutput(text.count > 8000 ? String(text.prefix(8000)) + "\n……（太长，截断了）" : text)
             },
-            DeskTool(name: "clipboard_write", description: "把一段文字放进用户剪贴板，方便用户粘贴。", parameters: ["type": "object", "properties": ["text": ["type": "string"]], "required": ["text"]], label: { _ in "剪贴板：写" }) { arguments in
-                let text = arguments["text"]?.string ?? ""
-                await MainActor.run { UIPasteboard.general.string = text } // lint:ui-ok
-                return ToolOutput("放进剪贴板了（\(text.count) 字）。")
+            DeskTool(
+                name: "clipboard_write",
+                description: Words.t("把一段文字放进用户剪贴板，方便用户粘贴。写 SSH 公钥或长文件原文时，优先传 source: \"ssh_public_key\"（复制本机远山公钥）或 path（从书案文件原样读取，不经模型转写、防止丢字出错）；直接传 text 写 SSH 公钥时若不完整会被自动拦截。"),
+                parameters: [
+                    "type": "object",
+                    "properties": [
+                        "text": ["type": "string", "description": "要写入剪贴板的文字（与 source / path 三选一）"],
+                        "source": ["type": "string", "enum": ["ssh_public_key"], "description": .string(Words.t("直接写入受信任内置内容：ssh_public_key 表示本机远山 SSH 公钥"))],
+                        "path": ["type": "string", "description": .string(Words.t("从书案/文件里按原样读取 UTF-8 文本写入剪贴板（自动拒绝私钥和信匣密文），适合复制 .pub 公钥或长片段"))],
+                    ],
+                ],
+                label: { args in
+                    if args["source"]?.string == "ssh_public_key" { return "剪贴板：写入本机 SSH 公钥" }
+                    if let path = args["path"]?.string, !path.isEmpty { return "剪贴板：从文件写入 \(path)" }
+                    return "剪贴板：写"
+                }
+            ) { arguments in
+                if arguments["source"]?.string == "ssh_public_key" {
+                    guard let verified = Hills.verifiedPublicKey() else {
+                        return ToolOutput("暂时读不到钥匙串里的 SSH 密钥，请先解锁手机后再试一次。", isError: true)
+                    }
+                    await MainActor.run {
+                        ClipboardFeedback.copy(verified.key, stripInvisible: false, toast: L.t("chat.copySSHPublicKey"), showToast: true)
+                    }
+                    return ToolOutput(Words.t("已把本机远山 SSH 公钥原样放进剪贴板（\(verified.key.count) 字，\(verified.fingerprint)）。"))
+                }
+                if let rawPath = arguments["path"]?.string?.trimmingCharacters(in: .whitespacesAndNewlines), !rawPath.isEmpty {
+                    guard Grant.desk.policy != .off else {
+                        return ToolOutput("「文件」权限已关闭，不能直接从文件写入剪贴板。", isError: true)
+                    }
+                    guard let ref = WorkspaceFileRef.resolve(rawPath), ref.isMountCurrent else {
+                        return ToolOutput(Words.t("找不到文件「\(rawPath)」，请确认它在书案里。"), isError: true)
+                    }
+                    guard ref.byteSize <= 512 * 1024 else {
+                        return ToolOutput("文件超过 512 KB，不适合直接整份写入剪贴板。", isError: true)
+                    }
+                    let fileData: Data?
+                    if let mount = ref.mount {
+                        if let opened = MountedFolders.openForUI(mount) {
+                            defer { opened.token.stop() }
+                            fileData = Workspace.isInsideRealRoot(ref.url, root: opened.url) ? (try? Data(contentsOf: ref.url)) : nil
+                        } else {
+                            fileData = nil
+                        }
+                    } else {
+                        fileData = Workspace.isInsideRealRoot(ref.url, root: Workspace.root) ? (try? Data(contentsOf: ref.url)) : nil
+                    }
+                    guard let data = fileData,
+                          let raw = String(data: data, encoding: .utf8),
+                          !raw.contains("\0") else {
+                        return ToolOutput("「\(rawPath)」不是可读的 UTF-8 文本文件。", isError: true)
+                    }
+                    guard !ChatReplyContent.containsPrivateKeyHeader(raw) else {
+                        return ToolOutput("检测到私钥内容，已阻止写入剪贴板；请只复制 .pub 公钥文件。", isError: true)
+                    }
+                    let secrets = Vault.allStrings().filter { $0.count >= 6 }
+                    if secrets.contains(where: { raw.contains($0) }) {
+                        return ToolOutput("文件内容包含钥匙串密文，已阻止直接写入剪贴板。", isError: true)
+                    }
+                    let payload = ChatReplyContent.singleSSHPublicKey(in: raw)
+                        .map { _ in raw.trimmingCharacters(in: .whitespacesAndNewlines) } ?? raw
+                    guard !payload.isEmpty else {
+                        return ToolOutput("「\(rawPath)」是空的。", isError: true)
+                    }
+                    await MainActor.run {
+                        ClipboardFeedback.copy(payload, stripInvisible: false, showToast: true)
+                    }
+                    return ToolOutput("已从「\(ref.relativePath)」原样写入剪贴板（\(payload.count) 字）。")
+                }
+                let rawText = arguments["text"]?.string ?? ""
+                guard !rawText.isEmpty else {
+                    return ToolOutput("没有给出要写入剪贴板的内容（请传 text、path 或 source）。", isError: true)
+                }
+                if ChatReplyContent.containsPrivateKeyHeader(rawText) {
+                    return ToolOutput("检测到私钥内容，已阻止写入剪贴板；请只复制 .pub 公钥。", isError: true)
+                }
+                if ChatReplyContent.isElidedPublicKey(rawText) {
+                    return ToolOutput(Words.t("这段 SSH 公钥不完整或格式有误（可能有省略号、换行或丢字），已阻止写入剪贴板。请改传 path 指向 .pub 文件，或传 source: \"ssh_public_key\" 复制本机远山公钥。"), isError: true)
+                }
+                let cleaned = ClipboardFeedback.cleanedText(rawText, stripInvisible: true, normalizeSpaces: ChatReplyContent.looksLikeSSHPublicKey(rawText))
+                await MainActor.run {
+                    ClipboardFeedback.copy(cleaned, stripInvisible: false, showToast: true)
+                }
+                return ToolOutput("放进剪贴板了（\(cleaned.count) 字）。")
             },
             DeskTool(name: "open_link", description: "替用户打开一个链接：网页会在 Safari 打开；也可以是 maps://、tel:、mailto:、sms:，或别的 app 的链接。打开后用户就离开 Clio 了，只在用户想要时用。", parameters: ["type": "object", "properties": ["url": ["type": "string"]], "required": ["url"]], label: { "打开：\(($0["url"]?.string ?? "").prefix(40))" }, approval: { arguments in
                 ApprovalAsk(title: "打开链接", reason: arguments["url"]?.string ?? "")

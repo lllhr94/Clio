@@ -44,7 +44,8 @@ enum ClipboardFeedback {
             ToastCenter.shared.show(L.t("chat.incompleteSSHPublicKey"), symbol: "key", tint: Ink.warn)
             return false
         }
-        copy(raw, stripInvisible: false, showToast: false)
+        // Normalize NBSP / strip zero-width layout artifacts so pasted shell commands and SSH keys work verbatim on VPS.
+        copy(raw, stripInvisible: true, normalizeSpaces: true, showToast: false)
         return true
     }
 
