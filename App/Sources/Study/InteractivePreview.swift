@@ -252,7 +252,17 @@ final class PreparedPreview: Sendable {
             window.__clioMeasuredHeight = Math.ceil(e.data.__clioHeight);
             if (e.data.__clioReady) {
               window.__clioChildReady = true;
-              window.webkit?.messageHandlers?.clioInlineHeight?.postMessage(window.__clioMeasuredHeight);
+              if (!window.__clioHeightScheduled) {
+                window.__clioHeightScheduled = true;
+                requestAnimationFrame(() => {
+                  window.__clioHeightScheduled = false;
+                  const height = window.__clioMeasuredHeight;
+                  if (Number.isFinite(height) && height !== window.__clioLastSentHeight) {
+                    window.__clioLastSentHeight = height;
+                    window.webkit?.messageHandlers?.clioInlineHeight?.postMessage(height);
+                  }
+                });
+              }
             }
           }
         });
@@ -405,13 +415,11 @@ private final class InlineHeightReceiver: NSObject, WKScriptMessageHandler {
 private final class OfflineWebPreview: NSObject, WKNavigationDelegate {
     let view: WKWebView
     private let preview: PreparedPreview
-    private var heightReceiver: InlineHeightReceiver?
     var onExternalLink: ((URL) -> Void)?
 
     func configureInline(scheme: ColorScheme, onHeight: @escaping (CGFloat) -> Void) {
         let receiver = InlineHeightReceiver()
         receiver.receive = onHeight
-        heightReceiver = receiver
         view.configuration.userContentController.add(receiver, name: "clioInlineHeight")
         view.overrideUserInterfaceStyle = scheme == .dark ? .dark : .light
         view.scrollView.isScrollEnabled = false
@@ -469,6 +477,11 @@ private final class OfflineWebPreview: NSObject, WKNavigationDelegate {
         if muted {
             view.scrollView.contentInsetAdjustmentBehavior = .never
         }
+    }
+
+    func detachInlineCallbacks() {
+        view.configuration.userContentController.removeScriptMessageHandler(forName: "clioInlineHeight")
+        onExternalLink = nil
     }
 
     func load() async -> Bool {
@@ -932,6 +945,7 @@ struct InlineInteractiveVisual: View {
     @Environment(\.openURL) private var openURL
     @State private var page: OfflineWebPreview?
     @State private var height: CGFloat?
+    @State private var documentMeasured = false
     @State private var showingLink = false
     @State private var link: URL?
     @State private var failed = false
@@ -944,11 +958,11 @@ struct InlineInteractiveVisual: View {
                 PreviewWebView(view: page.view)
                     .frame(height: height ?? Ink.Bar.height)
                     .clipped()
-                    .opacity(height == nil ? 0 : 1)
-                    .allowsHitTesting(height != nil)
-                    .accessibilityHidden(height == nil)
+                    .opacity(documentMeasured ? 1 : 0)
+                    .allowsHitTesting(documentMeasured)
+                    .accessibilityHidden(!documentMeasured)
             }
-            if failed || page == nil || height == nil {
+            if failed || !documentMeasured {
                 Label(L.t(failed ? "interactivePreview.unavailable" : "loading.generic"),
                       systemImage: "chart.xyaxis.line")
                     .font(Ink.footnote)
@@ -977,9 +991,9 @@ struct InlineInteractiveVisual: View {
             let loaded = await next.load()
             guard !Task.isCancelled, page === next else { next.stop(); return }
             if !loaded { failed = true }
-            if loaded && height == nil {
+            if loaded && !documentMeasured {
                 try? await Task.sleep(for: .seconds(2))
-                if !Task.isCancelled, page === next, height == nil { failed = true }
+                if !Task.isCancelled, page === next, !documentMeasured { failed = true }
             }
         }
         .onDisappear { reset() }
@@ -1000,18 +1014,20 @@ struct InlineInteractiveVisual: View {
             try? await Task.sleep(for: .milliseconds(60))
             guard !Task.isCancelled else { return }
             heightUpdate = nil
-            guard let pendingHeight, abs((height ?? 0) - pendingHeight) > 1 else { return }
-            height = pendingHeight
+            guard let pendingHeight else { return }
+            if abs((height ?? 0) - pendingHeight) > 1 { height = pendingHeight }
+            documentMeasured = true
         }
     }
 
     private func reset(keepHeight: Bool = false) {
         page?.stop()
-        page?.onExternalLink = nil
+        page?.detachInlineCallbacks()
         page = nil
         heightUpdate?.cancel()
         heightUpdate = nil
         pendingHeight = nil
+        documentMeasured = false
         if !keepHeight { height = nil }
         failed = false
     }

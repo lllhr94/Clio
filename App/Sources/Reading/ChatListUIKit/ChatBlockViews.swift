@@ -1301,6 +1301,10 @@ final class ChatVisualBlockView: UIView {
             host = created
         }
 
+        if hasInteractiveHTML {
+            setNeedsLayout()
+            return
+        }
         let fitted = ceil(host.sizeThatFits(in: CGSize(width: currentWidth, height: UIView.layoutFittingExpandedSize.height)).height)
         if fitted > 20 {
             let activeStyle = style
