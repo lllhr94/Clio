@@ -185,6 +185,7 @@ private enum DraftAttachments {
 @MainActor
 private final class FlowFixture {
     var pasteTask: Task<Void, Never>?
+    var preparingLongPaste = false
     var draft = "你好"
     var photos = ["photo"]
     var files = ["file"]
