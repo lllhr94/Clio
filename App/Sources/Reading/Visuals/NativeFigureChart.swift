@@ -81,10 +81,32 @@ struct NativeSwiftChartView: View {
                     cartesian(visible, labels: data.labels)
                 }
             }
-            .frame(height: (expanded ? 255 : 174) * UIScale.factor)
+            .frame(height: chartHeight(visibleCount: visible.count))
             if series.count > 1 && !isRadial { seriesLegend }
             if isRadial { categoryLegend(visible) }
         }
+    }
+
+    private func chartHeight(visibleCount: Int) -> CGFloat {
+        let base: CGFloat = expanded ? 255 : 174
+        guard kind == "horizontalbar" else { return base * UIScale.factor }
+        let cap: CGFloat = expanded ? 420 : 300
+        let natural = CGFloat(max(1, visibleCount)) * 32
+        return min(cap, max(base, natural)) * UIScale.factor
+    }
+
+    private static func formatTimeTick(_ timestamp: Double, labels: [Double: String], keys: [Double]) -> String {
+        let date = Date(timeIntervalSince1970: timestamp)
+        let dateOnly = !labels.isEmpty && labels.values.allSatisfy { !$0.contains("T") && !$0.contains(":") }
+        if dateOnly {
+            var style = Date.FormatStyle.dateTime.month().day()
+            style.timeZone = TimeZone(secondsFromGMT: 0) ?? .current
+            return date.formatted(style)
+        }
+        if let first = keys.first, let last = keys.last, abs(last - first) < 86_400 {
+            return date.formatted(.dateTime.hour().minute())
+        }
+        return date.formatted(.dateTime.month().day().hour().minute())
     }
 
     private func color(_ name: String) -> Color {
@@ -157,7 +179,7 @@ struct NativeSwiftChartView: View {
                     AxisValueLabel {
                         if let key = value.as(Double.self) {
                             Text(axis == .time
-                                 ? Date(timeIntervalSince1970: key).formatted(.dateTime.month().day().hour().minute())
+                                 ? Self.formatTimeTick(key, labels: labels, keys: keys)
                                  : key.formatted(.number.notation(.compactName)))
                         }
                     }
@@ -234,9 +256,17 @@ struct NativeSwiftChartView: View {
         .chartAngleSelection(value: Binding<Double?>(get: { nil }, set: { angle in
             guard let angle else { return }
             var upper = 0.0
-            for point in points {
+            var lastPositive: String?
+            for point in points where point.value > 0 {
                 upper += point.value
-                if angle < upper { selection.category = point.label; break }
+                lastPositive = point.label
+                if angle <= upper {
+                    selection.category = point.label
+                    return
+                }
+            }
+            if let lastPositive {
+                selection.category = lastPositive
             }
         }))
         .chartGesture { proxy in

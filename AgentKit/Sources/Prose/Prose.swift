@@ -103,8 +103,13 @@ public enum Prose {
                 flush()
                 lines = lines.dropFirst()
                 if let frame = nativeVisualFence(in: lines, marker: fence.char, count: fence.count) {
-                    blocks.append(.code(language: fence.language, text: frame.body, closed: true))
-                    lines = lines[lines.index(after: frame.closer)...]
+                    if let closer = frame.closer {
+                        blocks.append(.code(language: fence.language, text: frame.body, closed: true))
+                        lines = lines[lines.index(after: closer)...]
+                    } else {
+                        blocks.append(.code(language: fence.language, text: frame.body, closed: false))
+                        lines = lines[lines.endIndex...]
+                    }
                     orphanedVisualFence = nil
                 } else {
                     // A broken chart opener has no authority over subsequent Markdown.
@@ -254,9 +259,11 @@ public enum Prose {
 
     private static func nativeVisualFence(
         in lines: ArraySlice<String>, marker: Character, count: Int
-    ) -> (body: String, closer: Int)? {
+    ) -> (body: String, closer: Int?)? {
         var pieces: [String] = []
         var bytes = 0
+        var sawBlankAfterContent = false
+        var looksLikeStreamingJSON = true
         for index in lines.indices {
             let line = lines[index]
             let trimmed = line.trimmingCharacters(in: .whitespaces)
@@ -269,9 +276,23 @@ public enum Prose {
             guard fence(trimmed) == nil else { return nil }
             bytes += line.utf8.count + 1
             guard bytes <= 256_000 else { return nil }
+            if trimmed.isEmpty {
+                if !pieces.isEmpty { sawBlankAfterContent = true }
+            } else {
+                if sawBlankAfterContent || heading(trimmed) != nil || isRule(trimmed)
+                    || trimmed.hasPrefix(">") || trimmed.hasPrefix("- ") || trimmed.hasPrefix("* ") {
+                    looksLikeStreamingJSON = false
+                } else if pieces.allSatisfy({ $0.trimmingCharacters(in: .whitespaces).isEmpty }),
+                          !trimmed.hasPrefix("{") {
+                    looksLikeStreamingJSON = false
+                }
+            }
             pieces.append(line)
         }
-        return nil
+        guard looksLikeStreamingJSON else { return nil }
+        let body = pieces.joined(separator: "\n")
+        guard !body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+        return (body, nil)
     }
 
     /// A bare fence left over from a malformed visual is kept as text. An even run of bare

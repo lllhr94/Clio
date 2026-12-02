@@ -150,4 +150,23 @@ final class ProseVisualTests: XCTestCase {
         XCTAssertEqual(InlineVisualDetector.parseVisualSpec(pie)?.hasRenderableData, false)
     }
 
+    func testNumericXPreservesIntegerFormattingAndStreamingVisualFenceHoldsPlaceholder() throws {
+        let spec = try XCTUnwrap(InlineVisualDetector.parseVisualSpec(
+            #"{"type":"chart","xAxis":"number","series":[{"name":"值","points":[{"x":1,"y":12},{"x":2.5,"y":18}]}]}"#
+        ))
+        XCTAssertEqual(spec.series?.first?.points.map(\.x), ["1", "2.5"])
+
+        let streaming = "先看结论。\n```clio-visual\n{\"type\":\"kpi\",\"items\":[{\"label\":\"营收\""
+        let blocks = Prose.parse(streaming)
+        guard case .code(let lang, _, let closed) = blocks.last else {
+            return XCTFail("Expected in-flight visual JSON tail to stay in a streaming code block")
+        }
+        XCTAssertEqual(lang, "clio-visual")
+        XCTAssertFalse(closed)
+        XCTAssertEqual(
+            InlineVisualDetector.classify(language: lang, text: "", closed: closed),
+            .streaming(label: "正在绘制图表卡片…", badge: "可视化")
+        )
+    }
+
 }

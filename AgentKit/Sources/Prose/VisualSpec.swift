@@ -43,8 +43,16 @@ public struct VisualCardSpec: Codable, Equatable, Hashable, Sendable {
             let values = try decoder.container(keyedBy: CodingKeys.self)
             if let string = try? values.decode(String.self, forKey: .x) {
                 x = string
+            } else if let intValue = try? values.decode(Int.self, forKey: .x) {
+                x = String(intValue)
             } else {
-                x = String(try values.decode(Double.self, forKey: .x))
+                let doubleValue = try values.decode(Double.self, forKey: .x)
+                if doubleValue.isFinite, doubleValue.rounded() == doubleValue,
+                   abs(doubleValue) < Double(Int64.max / 2) {
+                    x = String(Int64(doubleValue))
+                } else {
+                    x = String(doubleValue)
+                }
             }
             y = try values.decode(Double.self, forKey: .y)
             label = try values.decodeIfPresent(String.self, forKey: .label)
