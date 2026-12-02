@@ -1,4 +1,18 @@
-{
+{ 
+  "chatWork": {
+    "preparing": "收到，我先理一理",
+    "waiting": "已发给模型，等它开口",
+    "search": "我去查两眼",
+    "read": "正在读文件",
+    "tool": "正在处理这一步",
+    "writing": "有眉目了，正在写",
+    "approval": "等你确认后继续",
+    "reconnecting": "连接不稳，正在重连",
+    "interjected": "收到插话，接着做",
+    "interjectionQueued": "插话已排队，这一步后送达",
+    "queued": "这句先排队，上一轮还在忙",
+    "unsent": "还没发出"
+  },
   "subConversation": {
     "title": "支线追问",
     "independent": "独立对话",

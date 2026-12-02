@@ -414,6 +414,11 @@ struct ChatPage: View {
                             defaultBot: defaultBot,
                             defaultBotName: defaultBotName
                         )
+                        if historyPage == nil, line.kind == .user,
+                           let feedback = team.chatFeedback(for: chat.key, waiting: waiting, hasStreaming: chat.hasStreaming),
+                           feedback.owner == line.id {
+                            ChatWorkFeedbackView(phase: feedback.phase, reduced: false)
+                        }
                     }
                 }
                 .scrollTargetLayout()

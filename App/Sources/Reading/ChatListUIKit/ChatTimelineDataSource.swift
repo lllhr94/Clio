@@ -84,6 +84,9 @@ final class ChatTimelineDataSource {
         }
         for row in state.rows {
             out.append(.line(row.line.id))
+            if !state.historyInView, state.workFeedback?.owner == row.line.id {
+                out.append(.workStatus(row.line.id))
+            }
         }
         if !state.historyInView {
             if state.isCompressing { out.append(.liveFolding) }

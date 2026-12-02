@@ -1170,7 +1170,7 @@ private struct ChatQueuedRowSlot: View {
             .background(Ink.mine.opacity(0.55), in: .rect(cornerRadius: Ink.Radius.card, style: .continuous))
             .overlay(RoundedRectangle(cornerRadius: Ink.Radius.card, style: .continuous).strokeBorder(Ink.rule, style: StrokeStyle(lineWidth: 1, dash: [4, 3])))
             HStack(spacing: Ink.Space.m) {
-                Text(item.interject ? (working ? "插话 · 这一步做完就递给它" : "还没发出") : (working ? "排队中，这轮做完就发" : "还没发出")).font(Ink.footnote).foregroundStyle(Ink.inkFaint)
+                Text(L.t(working ? (item.interject ? "chatWork.interjectionQueued" : "chatWork.queued") : "chatWork.unsent")).font(Ink.footnote).foregroundStyle(Ink.inkFaint)
                 Button("撤回", systemImage: "arrow.uturn.backward") {
                     bridge.onWithdrawQueued(item)
                 }

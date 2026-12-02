@@ -43,8 +43,6 @@ extension ChatPage {
         if waiting != nil { cards.append(.waiting) }
         // Only the conversation that asked for the takeover shows it.
         if team.browser.handoff != nil, team.browser.handoffChat == nil || team.browser.handoffChat == chatKey { cards.append(.roam) }
-        let hideStreamingBar = hasStreaming && following && waiting == nil
-        if working, waiting == nil, liveWords != nil, !hideStreamingBar { cards.append(.working) }
         if !awayItems.isEmpty, waiting == nil { cards.append(.away) }
         return cards
     }

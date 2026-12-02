@@ -940,6 +940,7 @@ struct ChatUIKitContainer<TopBar: View, BottomDock: View, Minimap: View>: View {
 
         let canLoadEarlier = historyPage == nil && (displayedRows.count > shownCount || chat.hasEarlier)
 
+        let feedback = team.chatFeedback(for: chat.key, waiting: waiting, hasStreaming: chat.hasStreaming)
         return ChatListState(
             chatKey: chat.key,
             loaded: chat.loaded,
@@ -953,6 +954,7 @@ struct ChatUIKitContainer<TopBar: View, BottomDock: View, Minimap: View>: View {
             sendingBlocked: sendingBlocked,
             faces: faces,
             rows: rows,
+            workFeedback: feedback,
             isCompressing: teamSlice.isCompressing,
             streamPulse: chat.stream.pulse,
             streamPulseSpeaker: pulseSpeaker,
