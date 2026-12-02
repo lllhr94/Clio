@@ -1223,9 +1223,9 @@ final class ChatVisualBlockView: UIView {
     nonisolated static func estimatedHeight(for payload: InlineVisualPayload) -> CGFloat {
         switch payload {
         case .streaming:
-            return 176
+            return 44
         case .canvas:
-            return 240
+            return 92
         case .native(let spec, _):
             switch spec.normalizedType {
             case "kpi":
@@ -1345,6 +1345,7 @@ final class ChatVisualBlockView: UIView {
 
     override func layoutSubviews() {
         super.layoutSubviews()
+        clipsToBounds = true
         hostingController?.view.frame = bounds
     }
 }

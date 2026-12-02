@@ -9,15 +9,18 @@ enum CardStyleKit {
         let palette: String
         let oled: Bool
         let white: Bool
+        var paperOverride: String?
+        var raisedOverride: String?
+        var inkOverride: String?
         var accent = "#526b63"
 
         var signature: String { "\(scheme)|\(palette)|\(oled)|\(white)|\(accent)" }
 
         var variables: String {
             let dark = scheme == "dark"
-            let paper = dark ? (oled ? "#000000" : "#201e1b") : (white ? "#ffffff" : "#f6f2e9")
-            let raised = dark ? (oled ? "#141311" : "#2a2723") : "#fffdf7"
-            let ink = dark ? "#f0e9db" : "#27231e"
+            let paper = paperOverride ?? (dark ? (oled ? "#000000" : "#201e1b") : (white ? "#ffffff" : "#f6f2e9"))
+            let raised = raisedOverride ?? (dark ? (oled ? "#141311" : "#2a2723") : "#fffdf7")
+            let ink = inkOverride ?? (dark ? "#f0e9db" : "#27231e")
             let soft = dark ? "#c1b8a9" : "#655d52"
             let rule = dark ? "#463f35" : "#ddd4c5"
             let ok = dark ? "#6bb586" : "#3b7a57"

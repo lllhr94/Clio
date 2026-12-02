@@ -85,6 +85,10 @@
     "filesAndTerminal": "文件与终端"
   },
   "visualFigure": {
+    "drawing": "正在绘图…",
+    "openExternalLink": "打开外部链接",
+    "options": "图表选项",
+    "source": "查看源码",
     "chart": "图表",
     "data": "数据",
     "expand": "展开图表",
