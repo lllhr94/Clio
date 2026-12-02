@@ -1,10 +1,17 @@
 # 现状与交接
 
-## 正文交互图表与掉帧趋势阅读（12-02，PR #130 + 审查补修，已合入 `batch-0.38`）
+## 正文交互图表与掉帧趋势阅读 + iPhone 17 Pro 真机全量验收（12-02，PR #130 已合入 `batch-0.38`）
 
 - 新图表声明只占一行（`clio-chart:`）。旧图表围栏可继续解码完整数据，坏掉的声明回退到原文，后续标题、列表、代码和文件链接继续显示。
 - 正文图表贴着排版走，可点查数值。全屏支持交互与数据表，掉帧附件提供趋势、筛选、表格和原文。
-- 审查补修：纯日期 ISO 时间轴按 UTC 只显月日（避免时区偏移与无意义 `08:00`）、整数型 `x` 保留整数格式不追加 `.0`、横向柱状图按条数动态有界定高、饼图/环形图末扇区边界可点中、流式未闭合 ` ```clio-visual ` JSON 尾段保持占位卡而不刷裸 JSON。
+- PR #130 审查补修：纯日期 ISO 时间轴按 UTC 只显月日（避免时区偏移与无意义 `08:00`）、整数型 `x` 保留整数格式不追加 `.0`、横向柱状图按条数动态有界定高、饼图/环形图末扇区边界可点中、流式未闭合 ` ```clio-visual ` JSON 尾段保持占位卡而不刷裸 JSON。
+- **iPhone 17 Pro（iOS 27.3）真机全量巡检（38 页实拍 + 14/14 硬件自检全绿）与 4 处 UI 实拍修复**：
+  - 14 项硬件自检（`selftest`）全部通过：`SkillSourceValidator`、`BrandIcons`、设置搜索/深链、`ClioNetHub` 本地双入口、`Alpine ARM64` 启动与挂载、`killpg` 整组强杀（1.22s）、256KB 无换行防 OOM、`BackupCrypto v2`、`SQLiteEngine WAL`、`ArchiveReader`、`DocumentExtractor`、离线 Mermaid、VisualSpec/ExtraBody 与层二离线画布出图。
+  - 真机实拍发现并复测通过 4 处生产 UI 修复：
+    1. 无任务条时 `ChatDockAreaView` / `ChatDictationProblemView` 外层 `.padding` 导致两段 `Ink.Space.s` 空白、把书桌小宠抬高悬空 16pt → 移入非空分支后小宠双脚重新贴紧输入框上沿，有任务条时间距收紧为标准 8pt。
+    2. `ServicesHubPage` / `ServicePage` 端口号 `Text(":\(port)")` 被本地化加了千位逗号（`:3,425`）→ 改用 `Text(verbatim: ":\(port)")` 恢复 `:3425`。
+    3. `ServicePage` 顶部彩色饰条溢出卡片 28pt 圆角且右上角 `Toggle` 在 iOS 26 液态玻璃顶栏被压成蓝色圆点 → 补 `.clipShape` 并在顶栏改为原生状态胶囊按钮（`● 已启用 / ● 已暂停`）。
+    4. `NativeFigureChart` 分类 X 轴最右刻度标签溢出边界被 Swift Charts 吞掉（「三季度末」丢失）→ 按首/中/尾刻度分别指定 `.topLeading` / `.top` / `.topTrailing` 锚点，深浅双色完整显示。
 
 ## 0.38 独立排查与聊天体验修复（12-02，PR #126–#129 已合入 `batch-0.38`）
 

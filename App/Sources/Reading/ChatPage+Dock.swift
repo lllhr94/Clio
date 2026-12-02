@@ -936,6 +936,7 @@ struct ChatComposerBarView: View {
     let outgoingText: () -> String
     var onOpenPrompts: () -> Void = {}
     var onStartMultiSelect: () -> Void = {}
+    @State private var showingSubtasks = false
 
     var body: some View {
         VStack(spacing: Ink.Space.s) {
@@ -949,15 +950,14 @@ struct ChatComposerBarView: View {
                 viewportMetrics: viewportMetrics,
                 cardBudget: cardBudget,
                 dockOpen: $dockOpen,
+                showingSubtasks: $showingSubtasks,
                 typing: typing,
                 roaming: $roaming,
                 followState: followState,
                 onPresentApproval: onPresentApproval,
                 onToEnd: onToEnd
             )
-            .padding(.horizontal, Ink.Space.page)
             ChatDictationProblemView(dictationSlot: dictationSlot)
-                .padding(.horizontal, Ink.Space.page)
             ChatComposerMainCard(
                 chat: chat,
                 team: team,
@@ -993,6 +993,10 @@ struct ChatComposerBarView: View {
         }
         .frame(maxWidth: .infinity)
         .padding(.bottom, 8 * UIScale.factor)
+        .sheet(isPresented: $showingSubtasks) {
+            SubtaskThreadSheet(team: team, subtasks: team.subtasks, parentChat: chat.key)
+                .detentPaperBackdrop(initial: .medium, detents: [.medium, .large])
+        }
     }
 }
 
@@ -1007,6 +1011,7 @@ private struct ChatDockAreaView: View {
     var cardBudget: ChatDockCardBudget.Allocation? = nil
 
     @Binding var dockOpen: Bool
+    var showingSubtasks: Binding<Bool>? = nil
     let typing: Binding<Bool>
     @Binding var roaming: Bool
     let followState: ChatFollowState
@@ -1045,89 +1050,91 @@ private struct ChatDockAreaView: View {
         )
     }
 
-    @State private var showingSubtasks = false
-
     var body: some View {
         let visibleSubtasks = team.subtasks.threads(for: chat.key).filter {
             $0.status.isActive || $0.status == .interrupted || $0.status == .interruptedNeedsReconcile
         }
-        VStack(spacing: Ink.Space.xs) {
-            if !visibleSubtasks.isEmpty {
-                SubtaskCapsuleCard(threads: visibleSubtasks) {
-                    showingSubtasks = true
+        let hasPlanMode = team.isPlanModeActive(for: chat.key)
+        let plan = team.plans[chat.key]
+        let hasDockCards = !cards.isEmpty
+        if !visibleSubtasks.isEmpty || hasPlanMode || plan != nil || hasDockCards {
+            VStack(spacing: Ink.Space.xs) {
+                if !visibleSubtasks.isEmpty {
+                    SubtaskCapsuleCard(threads: visibleSubtasks) {
+                        showingSubtasks?.wrappedValue = true
+                    }
                 }
-            }
-            if team.isPlanModeActive(for: chat.key) {
-                HStack(spacing: Ink.Space.xs) {
-                    Image(systemName: "map")
-                        .font(.system(size: Ink.Size.micro, weight: .semibold))
-                        .foregroundStyle(Ink.accent)
-                    Text(L.t("plan.statusCapsule"))
-                        .font(.system(size: Ink.Size.micro, weight: .medium))
-                        .foregroundStyle(Ink.inkSoft)
-                    Spacer(minLength: 0)
-                    if !team.livePlanModeLedger.isInheritedReadOnly(chat.key) {
-                        Button {
-                            Haptics.light()
-                            team.setPlanMode(false, in: chat.key)
-                        } label: {
-                            Text(L.t("plan.exitAction"))
-                                .font(.system(size: Ink.Size.micro, weight: .semibold))
-                                .foregroundStyle(Ink.accent)
+                if hasPlanMode {
+                    HStack(spacing: Ink.Space.xs) {
+                        Image(systemName: "map")
+                            .font(.system(size: Ink.Size.micro, weight: .semibold))
+                            .foregroundStyle(Ink.accent)
+                        Text(L.t("plan.statusCapsule"))
+                            .font(.system(size: Ink.Size.micro, weight: .medium))
+                            .foregroundStyle(Ink.inkSoft)
+                        Spacer(minLength: 0)
+                        if !team.livePlanModeLedger.isInheritedReadOnly(chat.key) {
+                            Button {
+                                Haptics.light()
+                                team.setPlanMode(false, in: chat.key)
+                            } label: {
+                                Text(L.t("plan.exitAction"))
+                                    .font(.system(size: Ink.Size.micro, weight: .semibold))
+                                    .foregroundStyle(Ink.accent)
+                            }
+                            .buttonStyle(.plain)
                         }
-                        .buttonStyle(.plain)
+                    }
+                    .padding(.horizontal, Ink.Space.m)
+                    .padding(.vertical, Ink.Space.xs)
+                    .background(Ink.surfaceSubtle, in: Capsule(style: .continuous))
+                    .overlay {
+                        Capsule(style: .continuous)
+                            .strokeBorder(Ink.accent.opacity(0.28), lineWidth: 0.5)
+                            .allowsHitTesting(false)
                     }
                 }
-                .padding(.horizontal, Ink.Space.m)
-                .padding(.vertical, Ink.Space.xs)
-                .background(Ink.surfaceSubtle, in: Capsule(style: .continuous))
-                .overlay {
-                    Capsule(style: .continuous)
-                        .strokeBorder(Ink.accent.opacity(0.28), lineWidth: 0.5)
-                        .allowsHitTesting(false)
+                if let plan {
+                    let record = team.planRecords[chat.key]
+                    let fallbackMax = chatViewportHeight > 0 ? max(160, chatViewportHeight * 0.38) : nil
+                    let (resolvedPlanMax, forcePlanCollapsed): (CGFloat?, Bool) = {
+                        switch cardBudget?.planCard {
+                        case .expandable(let cap):
+                            return (cap, false)
+                        case .forcedCollapsedCapsule:
+                            return (nil, true)
+                        default:
+                            return (fallbackMax, false)
+                        }
+                    }()
+                    let canExecute = record.map {
+                        team.canExecutePlan(chat: chat.key, revision: $0.revision, turnID: $0.turnID)
+                    } ?? false
+                    PlanCard(
+                        steps: plan,
+                        maxHeight: resolvedPlanMax,
+                        forceCollapsed: forcePlanCollapsed,
+                        planMode: canExecute,
+                        revision: record?.revision ?? 0,
+                        turnID: record?.turnID ?? "",
+                        onExecutePlan: canExecute ? { rev, tid in
+                            _ = team.unlockPlanAndExecute(chat: chat.key, revision: rev, turnID: tid)
+                        } : nil,
+                        onRequestExpandWhenSqueezed: {
+                            typing.wrappedValue = false
+                            UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+                        }
+                    ) {
+                        team.clearPlan(chat.key)
+                    }
+                    .transition(calmPetMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
+                }
+                if hasDockCards {
+                    dockContent
                 }
             }
-            if let plan = team.plans[chat.key] {
-                let record = team.planRecords[chat.key]
-                let fallbackMax = chatViewportHeight > 0 ? max(160, chatViewportHeight * 0.38) : nil
-                let (resolvedPlanMax, forcePlanCollapsed): (CGFloat?, Bool) = {
-                    switch cardBudget?.planCard {
-                    case .expandable(let cap):
-                        return (cap, false)
-                    case .forcedCollapsedCapsule:
-                        return (nil, true)
-                    default:
-                        return (fallbackMax, false)
-                    }
-                }()
-                let canExecute = record.map {
-                    team.canExecutePlan(chat: chat.key, revision: $0.revision, turnID: $0.turnID)
-                } ?? false
-                PlanCard(
-                    steps: plan,
-                    maxHeight: resolvedPlanMax,
-                    forceCollapsed: forcePlanCollapsed,
-                    planMode: canExecute,
-                    revision: record?.revision ?? 0,
-                    turnID: record?.turnID ?? "",
-                    onExecutePlan: canExecute ? { rev, tid in
-                        _ = team.unlockPlanAndExecute(chat: chat.key, revision: rev, turnID: tid)
-                    } : nil,
-                    onRequestExpandWhenSqueezed: {
-                        typing.wrappedValue = false
-                        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
-                    }
-                ) {
-                    team.clearPlan(chat.key)
-                }
-                .transition(calmPetMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
-            }
-            dockContent
-        }
-        .animation(petDockMotion, value: waiting?.id)
-        .sheet(isPresented: $showingSubtasks) {
-            SubtaskThreadSheet(team: team, subtasks: team.subtasks, parentChat: chat.key)
-                .detentPaperBackdrop(initial: .medium, detents: [.medium, .large])
+            .padding(.horizontal, Ink.Space.page)
+            .animation(petDockMotion, value: waiting?.id)
         }
     }
 
@@ -1281,6 +1288,7 @@ private struct ChatActiveDictationProblemView: View {
             Text(problem)
                 .font(Ink.footnote)
                 .foregroundStyle(Ink.stop)
+                .padding(.horizontal, Ink.Space.page)
                 .onTapGesture { dictation.problem = nil }
         }
     }

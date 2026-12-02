@@ -87,10 +87,22 @@ struct ShotSettingsPage: View {
         case "prompts": PromptLibrarySheet(embedded: false)
         #if DEBUG
         case "selftest": DeviceSelfTestPage(team: team)
-        case "v038-native-dark": Visual038ShowcasePage(mode: .native).preferredColorScheme(.dark)
-        case "v038-native-light": Visual038ShowcasePage(mode: .native).preferredColorScheme(.light)
-        case "v038-canvas-dark": Visual038ShowcasePage(mode: .canvas).preferredColorScheme(.dark)
-        case "v038-canvas-light": Visual038ShowcasePage(mode: .canvas).preferredColorScheme(.light)
+        case "v038-native-dark":
+            Visual038ShowcasePage(mode: .native)
+                .environment(\.colorScheme, .dark)
+                .preferredColorScheme(.dark)
+        case "v038-native-light":
+            Visual038ShowcasePage(mode: .native)
+                .environment(\.colorScheme, .light)
+                .preferredColorScheme(.light)
+        case "v038-canvas-dark":
+            Visual038ShowcasePage(mode: .canvas)
+                .environment(\.colorScheme, .dark)
+                .preferredColorScheme(.dark)
+        case "v038-canvas-light":
+            Visual038ShowcasePage(mode: .canvas)
+                .environment(\.colorScheme, .light)
+                .preferredColorScheme(.light)
         case "connectors-audit": ConnectorsLiveAuditPage()
         case "connector-login-live": ConnectorLoginLiveTestPage()
         case "connectors-nondcr": ConnectorsNonDCRTestPage()

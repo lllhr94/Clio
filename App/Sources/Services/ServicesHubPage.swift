@@ -304,7 +304,7 @@ struct ServicesHubPage: View {
                         .foregroundStyle(endpoint.isActiveProtocol ? Ink.ok : Ink.stop)
                 }
                 if let port = URL(string: endpoint.baseURL)?.port {
-                    Text(":\(port)")
+                    Text(verbatim: ":\(port)")
                         .font(Ink.mono(Ink.Size.micro))
                         .foregroundStyle(Ink.inkFaint)
                 }

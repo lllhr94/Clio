@@ -171,7 +171,13 @@ struct NativeSwiftChartView: View {
             if axis == .category {
                 AxisMarks(values: tickLabels) { value in
                     if let key = value.as(Double.self), let label = labels[key] {
-                        AxisValueLabel { Text(label).lineLimit(1) }
+                        let anchor: UnitPoint = {
+                            guard tickLabels.count > 1 else { return .top }
+                            if key == tickLabels.first { return .topLeading }
+                            if key == tickLabels.last { return .topTrailing }
+                            return .top
+                        }()
+                        AxisValueLabel(anchor: anchor) { Text(label).lineLimit(1) }
                     }
                 }
             } else {

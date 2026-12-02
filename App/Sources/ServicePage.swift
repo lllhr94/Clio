@@ -79,11 +79,21 @@ struct ServicePage: View {
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 if let endpoint {
-                    Toggle("", isOn: activeBinding(for: endpoint))
-                        .labelsHidden()
-                        .tint(Ink.accent)
-                        .scaleEffect(0.84, anchor: .trailing)
-                        .accessibilityLabel(L.t("services.pauseService"))
+                    let paused = pausedOverride ?? ServiceExtras.isPaused(endpoint.id)
+                    Button {
+                        activeBinding(for: endpoint).wrappedValue = paused
+                    } label: {
+                        HStack(spacing: Ink.Space.xs) {
+                            Circle()
+                                .fill(paused ? Ink.warn : Ink.ok)
+                                .frame(width: 6 * UIScale.factor, height: 6 * UIScale.factor)
+                            Text(paused ? L.t("services.paused") : L.t("services.gatewayOnline"))
+                                .font(.system(size: Ink.Size.small, weight: .semibold))
+                                .foregroundStyle(paused ? Ink.warn : Ink.ink)
+                        }
+                    }
+                    .accessibilityLabel(L.t("services.pauseService"))
+                    .accessibilityValue(paused ? L.t("services.paused") : L.t("services.gatewayOnline"))
                 }
             }
         }
@@ -288,6 +298,7 @@ struct ServicePage: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
         }
+        .clipShape(RoundedRectangle(cornerRadius: Ink.Radius.card, style: .continuous))
         .paperCard()
     }
 
@@ -346,7 +357,7 @@ struct ServicePage: View {
             }
         } else if let port = URL(string: endpoint.baseURL)?.port {
             VStack(alignment: .trailing, spacing: 2) {
-                Text(":\(port)")
+                Text(verbatim: ":\(port)")
                     .font(Ink.mono(Ink.Size.sub, weight: .semibold))
                     .foregroundStyle(Ink.ink)
                 if isMagpie {
@@ -711,6 +722,7 @@ struct ServicePage: View {
                 .transition(.opacity)
             }
         }
+        .clipShape(RoundedRectangle(cornerRadius: Ink.Radius.card, style: .continuous))
         .paperCard()
     }
 
@@ -1778,6 +1790,7 @@ struct ModelSheet: View {
                 dismiss()
             }
         }
+        .clipShape(RoundedRectangle(cornerRadius: Ink.Radius.card, style: .continuous))
         .paperCard()
     }
 
