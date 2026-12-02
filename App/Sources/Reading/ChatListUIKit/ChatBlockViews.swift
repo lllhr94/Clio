@@ -277,7 +277,7 @@ final class ChatCodeBlockView: UIView {
 
     private func performCopy() {
         guard let raw = currentSlice?.rawText else { return }
-        ClipboardFeedback.copy(raw, normalizeSpaces: true, showToast: false)
+        guard ClipboardFeedback.copyCode(raw) else { return }
         isCopied = true
         updateCopyButtonAppearance()
         copiedWork?.cancel()

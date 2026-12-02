@@ -1105,11 +1105,25 @@ struct ChatPage: View {
             typingBinding.wrappedValue = true
             focusRef?.requestFocus(true)
         }
-        bridge.onOpenURL = { [weak teamRef, weak focusRef] url in
+        bridge.onOpenURL = { [weak teamRef, weak focusRef, weak bridge] url in
+            guard let bridge else { return }
+            bridge.fileLinkTask?.cancel()
             typingBinding.wrappedValue = false
             focusRef?.requestFocus(false)
-            if let teamRef { Task { await teamRef.browser.open(url) } }
-            roamingBinding.wrappedValue = true
+            if let path = ChatReplyContent.localPath(for: url) {
+                bridge.fileLinkTask = Task { [weak bridge] in
+                    let ref = await Task.detached(priority: .userInitiated) { WorkspaceFileRef.resolve(path) }.value
+                    guard let bridge, !Task.isCancelled else { return }
+                    if let ref, ref.isMountCurrent {
+                        bridge.onOpenFile(ref.url, ref.mount)
+                    } else {
+                        ToastCenter.shared.show(L.t("files.chatLinkMissing"), symbol: "doc.badge.ellipsis", tint: Ink.warn)
+                    }
+                }
+            } else {
+                if let teamRef { Task { await teamRef.browser.open(url) } }
+                roamingBinding.wrappedValue = true
+            }
         }
         bridge.onOpenFile = { url, mount in readingBinding.wrappedValue = ReadingFile(url: url, mount: mount) }
         bridge.onOpenLeaves = { leafingBinding.wrappedValue = true }
@@ -1330,6 +1344,11 @@ struct ChatPage: View {
 
     private func withLifecycleModifiers<Content: View>(_ content: Content) -> some View {
         content
+            .environment(\.openURL, OpenURLAction { url in
+                guard ChatReplyContent.localPath(for: url) != nil else { return .systemAction }
+                bridge.onOpenURL(url)
+                return .handled
+            })
             .onAppear {
                 handleAppear()
                 consumePendingCasualTrackIfNeeded()
@@ -1340,6 +1359,7 @@ struct ChatPage: View {
             .task(id: chat.key) { await loadDraftAsync(for: chat.key) }
             .onChange(of: chat.key) { _, _ in
                 chromeCoordinator.resetForChatSwitch()
+                bridge.fileLinkTask?.cancel()
                 trackMode = .formal
                 attachmentRevision = UUID()
                 draftAttachmentsLoaded = false
@@ -2007,6 +2027,7 @@ final class ChatDictationSlot {
 
 @MainActor
 final class ChatRowBridge {
+    var fileLinkTask: Task<Void, Never>?
     var matchedHeroID: String?
     var activeViewingPhotoID: String?
     var onDismissPhotoHero: ((String) -> Void)?
@@ -2032,6 +2053,8 @@ final class ChatRowBridge {
     var onToggleBatchSelect: (String) -> Void = { _ in }
 
     func unbind() {
+        fileLinkTask?.cancel()
+        fileLinkTask = nil
         matchedHeroID = nil
         activeViewingPhotoID = nil
         onDismissPhotoHero = nil

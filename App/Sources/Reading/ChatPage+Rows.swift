@@ -602,6 +602,11 @@ struct ChatBotFooterRow: View {
                     }
                 }
                 Menu {
+                    if let key = ChatReplyContent.singleSSHPublicKey(in: line.text) {
+                        Button(L.t("chat.copySSHPublicKey"), systemImage: "key") {
+                            ClipboardFeedback.copy(key, stripInvisible: false)
+                        }
+                    }
                     Button("朗读", systemImage: "speaker.wave.2") { bridge.onSpeak(line.text) }
                     Button("引用追问", systemImage: "text.quote") { bridge.onQuote(line.id, line.text) }
                     Button(L.t("saveNote.title"), systemImage: "square.and.arrow.down.on.square") { bridge.onSaveNote(line.id, line.text) }

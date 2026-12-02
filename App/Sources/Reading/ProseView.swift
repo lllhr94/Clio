@@ -1477,8 +1477,8 @@ private struct CodeBlock: View {
             }
             Spacer(minLength: Ink.Space.s)
             Button {
-                // As plain code: no-break and zero-width spaces some models write would break a pasted command.
-                ClipboardFeedback.copy(text, normalizeSpaces: true, showToast: false)
+                // Copy the source, including its original whitespace, independent of the renderer.
+                guard ClipboardFeedback.copyCode(text) else { return }
                 withAnimation(Ink.Motion.settle) { copied = true }
                 DispatchQueue.main.asyncAfter(deadline: .now() + 1.4) { withAnimation(Ink.Motion.settle) { copied = false } }
             } label: {
@@ -2553,7 +2553,10 @@ struct FileCard: View {
             // Only files: a web link stays a link in the text.
             let lower = path.lowercased()
             if lower.hasPrefix("http://") || lower.hasPrefix("https://") || lower.hasPrefix("mailto:") { return nil }
-            found.append((String(line[label]), path))
+            let withoutScheme = lower.hasPrefix("sandbox:")
+                ? URLComponents(string: path)?.percentEncodedPath
+                : nil
+            found.append((String(line[label]), withoutScheme ?? path))
         }
         return found.isEmpty ? nil : found
     }

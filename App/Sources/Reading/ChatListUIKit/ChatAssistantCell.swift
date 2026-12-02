@@ -802,6 +802,7 @@ final class ChatAssistantCell: UICollectionViewCell, ChatRevealDisplayClient {
             footerView.onCopy = {
                 ClipboardFeedback.copy(row.line.text)
             }
+            footerView.publicKeyForCopy = { ChatReplyContent.singleSSHPublicKey(in: row.line.text) }
             footerView.onSelectText = { [weak self] in
                 self?.beginTextSelection()
             }
