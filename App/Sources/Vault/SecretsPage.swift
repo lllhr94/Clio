@@ -49,12 +49,12 @@ struct SecretsPage: View {
             .navigationTitle(L.t("settings.vault"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                if !embedded {
-                    ToolbarItem(placement: .topBarTrailing) { Button(L.t("actions.done")) { dismiss() } }
-                }
                 ToolbarItem(placement: .topBarTrailing) {
                     Button { editing = Secrets.Item(title: "") } label: { Image(systemName: "plus") }
                         .accessibilityLabel("添加密码项目")
+                }
+                if !embedded {
+                    ToolbarItem(placement: .topBarTrailing) { Button(L.t("actions.done")) { dismiss() } }
                 }
             }
             .sheet(item: $editing) { item in SecretEditor(item: item) }

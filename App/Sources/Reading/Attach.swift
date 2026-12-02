@@ -264,7 +264,7 @@ struct PlusSheet: View {
                         divider
                         line("folder", "添加文件") { choose(.files) }
                         divider
-                        line("books.vertical", Words.t("从书案选文件")) { choose(.desk) }
+                        line("books.vertical", L.t("actions.chooseFromDeskFiles")) { choose(.desk) }
                     }
                     group {
                         line("checkmark.shield", Words.t("本事"), value: abilitiesSummary) { abilities = true }
@@ -281,14 +281,13 @@ struct PlusSheet: View {
             .toolbar {
                 if added.isEmpty {
                     ToolbarItem(placement: .topBarTrailing) {
+                        Button("所有照片") { choose(.photos) }
+                    }
+                    ToolbarItem(placement: .topBarTrailing) {
                         Button(L.t("actions.done")) { dismiss() }
                     }
-                }
-                ToolbarItem(placement: .topBarTrailing) {
-                    // Picked from the strip: the corner is where you say you're done, like any photo picker.
-                    if added.isEmpty {
-                        Button("所有照片") { choose(.photos) }
-                    } else {
+                } else {
+                    ToolbarItem(placement: .topBarTrailing) {
                         Button {
                             Haptics.light()
                             dismiss()

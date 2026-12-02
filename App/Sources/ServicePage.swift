@@ -1137,6 +1137,7 @@ private struct ServiceActiveModelsSection: View {
                 }
                 .buttonStyle(TapStyle())
             }
+            .clipShape(RoundedRectangle(cornerRadius: Ink.Radius.card, style: .continuous))
             .paperCard()
             Text(L.t("servicePage.activeModelsNote"))
                 .font(.system(size: Ink.Size.small))

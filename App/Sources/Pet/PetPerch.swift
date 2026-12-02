@@ -6,6 +6,9 @@ import UIKit
 /// this window passes touches through, and the window never takes keyboard focus.
 @MainActor @Observable
 final class PetPerch {
+    static let hostMenuWillOpenNotification = Notification.Name("ClioPetPerchHostMenuWillOpen")
+    static let hostMenuDidCloseNotification = Notification.Name("ClioPetPerchHostMenuDidClose")
+
     var mood: PetMood = .idle
     var workingCount: Int {
         if case .working(let count) = mood { return count }
@@ -111,6 +114,7 @@ struct PetPerchAnchor: UIViewRepresentable {
         private var covered = false
         private var quiet = false
         private var enabled = false
+        private var hostMenuOpen = false
         private var previousTop: CGFloat?
         private var travelStart: CGFloat?
         private var lastMove: CFTimeInterval = 0
@@ -128,9 +132,13 @@ struct PetPerchAnchor: UIViewRepresentable {
             super.init()
             NotificationCenter.default.addObserver(self, selector: #selector(keyboard),
                                                    name: UIResponder.keyboardWillChangeFrameNotification, object: nil)
-            for event in [UIWindow.didBecomeKeyNotification, UIWindow.didResignKeyNotification, UIWindow.didBecomeHiddenNotification] {
+            for event in [UIWindow.didBecomeKeyNotification, UIWindow.didResignKeyNotification, UIWindow.didBecomeHiddenNotification, UIWindow.didBecomeVisibleNotification] {
                 NotificationCenter.default.addObserver(self, selector: #selector(windowChanged), name: event, object: nil)
             }
+            NotificationCenter.default.addObserver(self, selector: #selector(hostMenuOpened),
+                                                   name: PetPerch.hostMenuWillOpenNotification, object: nil)
+            NotificationCenter.default.addObserver(self, selector: #selector(hostMenuClosed),
+                                                   name: PetPerch.hostMenuDidCloseNotification, object: nil)
         }
 
         func update(_ anchor: PetPerchAnchor) -> Bool {
@@ -186,6 +194,7 @@ struct PetPerchAnchor: UIViewRepresentable {
             link = nil
             window?.isHidden = true
             window = nil
+            hostMenuOpen = false
             previousTop = nil
             travelStart = nil
             catchUp = nil
@@ -208,6 +217,22 @@ struct PetPerchAnchor: UIViewRepresentable {
         }
 
         @objc private func windowChanged() { wake() }
+
+        @objc private func hostMenuOpened(_ note: Notification) {
+            if let menuWin = note.object as? UIWindow, let sourceWin = marker?.window, menuWin !== sourceWin {
+                return
+            }
+            hostMenuOpen = true
+            wake()
+        }
+
+        @objc private func hostMenuClosed(_ note: Notification) {
+            if let menuWin = note.object as? UIWindow, let sourceWin = marker?.window, menuWin !== sourceWin {
+                return
+            }
+            hostMenuOpen = false
+            wake()
+        }
 
         @objc private func sheetMoved(_ pan: UIPanGestureRecognizer) {
             guard let source = marker?.window,
@@ -283,7 +308,7 @@ struct PetPerchAnchor: UIViewRepresentable {
             } else {
                 isBottomSheet = showingSheet
             }
-            let blocked = covered || (presented != nil && !isBottomSheet)
+            let blocked = covered || hostMenuOpen || (presented != nil && !isBottomSheet)
             let watchSheet = host != nil && isBottomSheet && !blocked
             watchSheetDrag(in: source, active: watchSheet)
             if watchSheet, let host {

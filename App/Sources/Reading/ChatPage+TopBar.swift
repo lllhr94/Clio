@@ -5,6 +5,7 @@ import Craft
 import PhotosUI
 import Observation
 import SwiftUI
+import UIKit
 import UniformTypeIdentifiers
 import VisionKit
 
@@ -1344,83 +1345,120 @@ private struct ChatTopBarControlsView: View {
     }
 
     private var headerMoreMenu: some View {
-        Menu {
-            if isCasualTrack {
-                Section {
-                    Button {
-                        onDismissTyping()
-                        Haptics.light()
-                        trackMode = .formal
-                    } label: {
-                        Label(L.t("casual.trackFormal"), systemImage: "bubble.left.and.text.bubble.right")
-                    }
-                    if !isRoom {
-                        menuButton("chatHub.nameCard", icon: "person.text.rectangle") { cardOpen = true }
-                    }
-                }
-            } else {
-                Section {
-                    if historyInView {
-                        menuButton("chat.latest", icon: "arrow.down.to.line") {
-                            onReturnToLatest()
-                        }
-                    }
-                    menuButton("chat.newConversation", icon: "square.and.pencil") {
-                        side.fresh(isRoom ? nil : bot.id)
-                    }
-                    menuButton("chat.find", icon: "magnifyingglass") { onStartFinding() }
-                    menuButton("chat.outline", icon: "list.bullet.indent") {
-                        Task {
-                            outlinePairs = await onLoadOutlinePairs()
-                            outlining = true
-                        }
-                    }
-                }
-                Menu(L.t("chatMenu.workbench"), systemImage: "wrench.and.screwdriver") {
-                    menuButton("chat.files", icon: "folder") { filesOpen = true }
-                    menuButton("nav.terminal", icon: "terminal") { terminalOpen = true }
-                    menuButton("nav.browser", icon: "safari") { roaming = true }
-                    menuButton("agent.skills", icon: "books.vertical") { chatSkillsOpen = true }
-                    menuButton("chat.mcp", icon: "point.3.connected.trianglepath.dotted") { chatConnectorsOpen = true }
-                    if working {
-                        menuButton("alwaysOn.open", icon: "moon.stars") { AlwaysOn.show(chat: chat.key) }
-                    }
-                }
-                Menu(L.t("chatMenu.manageExport"), systemImage: "tray.full") {
-                    menuButton("chat.multiSelect", icon: "checklist") {
-                        onStartMultiSelect()
-                    }
-                    menuButton("chat.rename", icon: "pencil") {
-                        renameText = team.title(of: chat.key) ?? ""
-                        renaming = true
-                    }
-                    Menu(L.t("actions.export"), systemImage: "square.and.arrow.up") {
-                        menuButton("export.markdown", icon: "doc.text") { runChatExport(.markdown) }
-                        menuButton("export.pdf", icon: "doc.richtext") { runChatExport(.pdf) }
-                        menuButton("export.longImage", icon: "photo.on.rectangle") { runChatExport(.longImage) }
-                    }
-                    menuButton("chat.conversationHistory", icon: "book.pages") { leafing = true }
-                }
-                Section {
-                    Button(L.t("actions.clear"), systemImage: "trash", role: .destructive) {
-                        onDismissTyping()
-                        clearingChat = true
-                    }
-                }
-            }
-        } label: {
+        ZStack {
             Image(systemName: "ellipsis")
                 .font(.system(size: ChatBarMetrics.iconFontSize, weight: .medium))
                 .foregroundStyle(Ink.ink)
                 .frame(width: ChatBarMetrics.height, height: ChatBarMetrics.height)
                 .frostedChatChrome(in: Circle())
-                .contentShape(Circle())
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+
+            ChatTopBarNativeMenuTrigger(
+                accessibilityLabel: L.t("chat.menu"),
+                buildMenu: { makeMoreUIMenu() }
+            )
+            .frame(width: ChatBarMetrics.height, height: ChatBarMetrics.height)
+            .contentShape(Circle())
         }
-        .accessibilityLabel(L.t("chat.menu"))
     }
 
-    private func menuButton(_ key: String, icon: String, action: @escaping () -> Void) -> some View {
-        Button(L.t(key), systemImage: icon) {
+    private func makeMoreUIMenu() -> UIMenu {
+        if isCasualTrack {
+            var actions: [UIMenuElement] = [
+                uiMenuAction("casual.trackFormal", icon: "bubble.left.and.text.bubble.right") {
+                    Haptics.light()
+                    trackMode = .formal
+                }
+            ]
+            if !isRoom {
+                actions.append(uiMenuAction("chatHub.nameCard", icon: "person.text.rectangle") {
+                    cardOpen = true
+                })
+            }
+            return UIMenu(children: [UIMenu(options: .displayInline, children: actions)])
+        }
+
+        var primary: [UIMenuElement] = []
+        if historyInView {
+            primary.append(uiMenuAction("chat.latest", icon: "arrow.down.to.line") {
+                onReturnToLatest()
+            })
+        }
+        primary.append(contentsOf: [
+            uiMenuAction("chat.newConversation", icon: "square.and.pencil") {
+                side.fresh(isRoom ? nil : bot.id)
+            },
+            uiMenuAction("chat.find", icon: "magnifyingglass") {
+                onStartFinding()
+            },
+            uiMenuAction("chat.outline", icon: "list.bullet.indent") {
+                Task {
+                    outlinePairs = await onLoadOutlinePairs()
+                    outlining = true
+                }
+            },
+        ])
+
+        var workbenchItems: [UIMenuElement] = [
+            uiMenuAction("chat.files", icon: "folder") { filesOpen = true },
+            uiMenuAction("nav.terminal", icon: "terminal") { terminalOpen = true },
+            uiMenuAction("nav.browser", icon: "safari") { roaming = true },
+            uiMenuAction("agent.skills", icon: "books.vertical") { chatSkillsOpen = true },
+            uiMenuAction("chat.mcp", icon: "point.3.connected.trianglepath.dotted") { chatConnectorsOpen = true },
+        ]
+        if working {
+            workbenchItems.append(uiMenuAction("alwaysOn.open", icon: "moon.stars") {
+                AlwaysOn.show(chat: chat.key)
+            })
+        }
+        let workbenchMenu = UIMenu(
+            title: L.t("chatMenu.workbench"),
+            image: UIImage(systemName: "wrench.and.screwdriver"),
+            children: workbenchItems
+        )
+
+        let exportMenu = UIMenu(
+            title: L.t("actions.export"),
+            image: UIImage(systemName: "square.and.arrow.up"),
+            children: [
+                uiMenuAction("export.markdown", icon: "doc.text") { runChatExport(.markdown) },
+                uiMenuAction("export.pdf", icon: "doc.richtext") { runChatExport(.pdf) },
+                uiMenuAction("export.longImage", icon: "photo.on.rectangle") { runChatExport(.longImage) },
+            ]
+        )
+        let manageExportMenu = UIMenu(
+            title: L.t("chatMenu.manageExport"),
+            image: UIImage(systemName: "tray.full"),
+            children: [
+                uiMenuAction("chat.multiSelect", icon: "checklist") { onStartMultiSelect() },
+                uiMenuAction("chat.rename", icon: "pencil") {
+                    renameText = team.title(of: chat.key) ?? ""
+                    renaming = true
+                },
+                exportMenu,
+                uiMenuAction("chat.conversationHistory", icon: "book.pages") { leafing = true },
+            ]
+        )
+
+        let clearAction = UIAction(
+            title: L.t("actions.clear"),
+            image: UIImage(systemName: "trash"),
+            attributes: .destructive
+        ) { _ in
+            onDismissTyping()
+            clearingChat = true
+        }
+
+        return UIMenu(children: [
+            UIMenu(options: .displayInline, children: primary),
+            UIMenu(options: .displayInline, children: [workbenchMenu, manageExportMenu]),
+            UIMenu(options: .displayInline, children: [clearAction]),
+        ])
+    }
+
+    private func uiMenuAction(_ key: String, icon: String, action: @escaping () -> Void) -> UIAction {
+        UIAction(title: L.t(key), image: UIImage(systemName: icon)) { _ in
             onDismissTyping()
             action()
         }
@@ -1496,5 +1534,76 @@ private struct ChatDictationListeningObserver: View {
             .onDisappear {
                 if listening { listening = false }
             }
+    }
+}
+
+private struct ChatTopBarNativeMenuTrigger: UIViewRepresentable {
+    let accessibilityLabel: String
+    let buildMenu: () -> UIMenu
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(buildMenu: buildMenu)
+    }
+
+    func makeUIView(context: Context) -> MenuButton {
+        let button = MenuButton(type: .system)
+        button.backgroundColor = .clear
+        button.tintColor = .clear
+        button.showsMenuAsPrimaryAction = true
+        button.accessibilityLabel = accessibilityLabel
+        button.buildMenu = { context.coordinator.buildMenu() }
+        button.menu = context.coordinator.buildMenu()
+        return button
+    }
+
+    func updateUIView(_ uiView: MenuButton, context: Context) {
+        context.coordinator.buildMenu = buildMenu
+        uiView.buildMenu = { context.coordinator.buildMenu() }
+        uiView.menu = context.coordinator.buildMenu()
+        uiView.accessibilityLabel = accessibilityLabel
+    }
+
+    final class Coordinator {
+        var buildMenu: () -> UIMenu
+        init(buildMenu: @escaping () -> UIMenu) {
+            self.buildMenu = buildMenu
+        }
+    }
+
+    final class MenuButton: UIButton {
+        var buildMenu: (() -> UIMenu)?
+
+        override func contextMenuInteraction(
+            _ interaction: UIContextMenuInteraction,
+            configurationForMenuAtLocation location: CGPoint
+        ) -> UIContextMenuConfiguration? {
+            if let buildMenu { menu = buildMenu() }
+            return super.contextMenuInteraction(interaction, configurationForMenuAtLocation: location)
+        }
+
+        override func contextMenuInteraction(
+            _ interaction: UIContextMenuInteraction,
+            willDisplayMenuFor configuration: UIContextMenuConfiguration,
+            animator: UIContextMenuInteractionAnimating?
+        ) {
+            NotificationCenter.default.post(name: PetPerch.hostMenuWillOpenNotification, object: window)
+            super.contextMenuInteraction(interaction, willDisplayMenuFor: configuration, animator: animator)
+        }
+
+        override func contextMenuInteraction(
+            _ interaction: UIContextMenuInteraction,
+            willEndFor configuration: UIContextMenuConfiguration,
+            animator: UIContextMenuInteractionAnimating?
+        ) {
+            super.contextMenuInteraction(interaction, willEndFor: configuration, animator: animator)
+            let hostWindow = window
+            if let animator {
+                animator.addCompletion {
+                    NotificationCenter.default.post(name: PetPerch.hostMenuDidCloseNotification, object: hostWindow)
+                }
+            } else {
+                NotificationCenter.default.post(name: PetPerch.hostMenuDidCloseNotification, object: hostWindow)
+            }
+        }
     }
 }

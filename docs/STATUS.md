@@ -6,6 +6,17 @@
 - 精读时中文、英文和混排段落首行起笔一致，续行回到左边。流式与历史采用同一版式，原文与选区保持不变。标题、列表、引用、代码和图表沿用各自版式。
 - 待真机核对窄屏、大字号以及短答和长文的视觉节奏。
 
+## 全功能真机 WDA + 静态全面巡检与 6 项问题修复（12-02，`batch-0.38`）
+
+- **全量覆盖巡检（iPhone 17 Pro iOS 27.3 隔离包 + 静态审计）**：
+  - 静态扫描双词典（`zh-CN.daily.json` / `zh-CN.literary.json` 键集一致、无遗漏本地化键）、`isDragging` 状态门控、空按钮动作与未完成占位，均无阻断性遗留。
+  - 真机 WDA 走查主对话交互、附件面板、服务配置与多级设置页，发现并修复以下 6 项实际问题，并在 **Release** 真机包上复测截图验证通过：
+    1. **顶栏 `...` 菜单不再被桌宠窗遮挡**（`PetPerch.swift`、`ChatPage+TopBar.swift`）：`headerMoreMenu` 改用 `ChatTopBarNativeMenuTrigger`（`UIButton` + `UIContextMenuInteraction` 生命周期通知 `PetPerch`），键盘与进度条并存时打开菜单自动隐藏桌宠、收起后自动恢复，菜单项可正常触发。
+    2. **附件页「从文件选文件」病句修正**（`Attach.swift`、`Tone/zh-CN.*.json`）：改用 `actions.chooseFromDeskFiles`（日常「从已存文件里选」/ 书卷「从书案选文件」），避免 `Words.t` 二次替换产生重复字眼。
+    3. **弹出页右上角按钮顺序统一**（`Attach.swift`、`StudyPage.swift`、`Skills.swift`、`Routines.swift`、`SecretsPage.swift`）：所有操作按钮（`所有照片`、废纸篓、`+`）统一置于左侧，最右端固定为「完成」。
+    4. **服务/模型卡片高亮行直角溢出修复**（`ServicePage.swift`、`ManageModelsSheet.swift`）：在 `.paperCard()` 前补充连续 `Ink.Radius.card` 圆角裁剪，消除首行高亮背景直角外溢。
+    5. **局域网服务端口千分位逗号修复**（`HillsPage.swift`）：`hostRow` 改用 `String(host.port)` 输出裸端口号。
+    6. **日常模式「隐私与密码匣 / 箱」术语统一**（`Tone/zh-CN.daily.json`）：设置项统一为「隐私与密码箱」，与页内标题及入口一致。
 ## iPhone 17 Pro 真手指 WDA 实测与 iOS 26/27 惯性滑行回底修复（12-02，`batch-0.38`）
 
 - **真机系统级触摸实测发现并根治 iOS 26/27 惯性期 `isDragging` 粘滞缺陷**：

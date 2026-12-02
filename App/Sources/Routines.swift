@@ -203,9 +203,6 @@ struct RoutinesPage: View {
             .navigationTitle(embeddedTitle ?? L.t("agent.scheduledJobs"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                if !embedded {
-                    ToolbarItem(placement: .topBarTrailing) { Button(L.t("actions.done")) { dismiss() } }
-                }
                 ToolbarItem(placement: .topBarTrailing) {
                     Button {
                         Haptics.light()
@@ -216,6 +213,9 @@ struct RoutinesPage: View {
                     }
                     .accessibilityLabel("新建定时任务")
                     .disabled(team.bots.isEmpty)
+                }
+                if !embedded {
+                    ToolbarItem(placement: .topBarTrailing) { Button(L.t("actions.done")) { dismiss() } }
                 }
             }
             .confirmationDialog(

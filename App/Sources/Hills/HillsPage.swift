@@ -196,7 +196,7 @@ struct HillsPage: View {
                 IconBadge(symbol: "server.rack")
                 VStack(alignment: .leading, spacing: Ink.Space.xs / 2) {
                     Text(host.name).font(.system(size: Ink.Size.body, weight: .medium)).foregroundStyle(Ink.ink)
-                    Text("\(host.user)@\(host.address):\(host.port) · \(host.useKey ? "钥匙" : "密码")").font(Ink.footnote).foregroundStyle(Ink.inkSoft)
+                    Text("\(host.user)@\(host.address):\(String(host.port)) · \(host.useKey ? "钥匙" : "密码")").font(Ink.footnote).foregroundStyle(Ink.inkSoft)
                     if let jumpName {
                         Text(L.format("remote.viaJumpBadge", jumpName))
                             .font(.system(size: Ink.Size.micro, weight: .medium))
