@@ -239,7 +239,7 @@ private struct ArtifactLibraryPage: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar { ToolbarItem(placement: .topBarTrailing) { Button(L.t("actions.done"), action: close) } }
         .task(id: mountRevision) { await reload() }
-        .refreshable { await reload() }
+        .refreshable { await reload(force: true) }
         .onReceive(NotificationCenter.default.publisher(for: MountedFolders.changed)) { _ in
             records.removeAll { $0.version.mountID != nil }
             mountRevision = MountedFolders.revision
@@ -297,12 +297,12 @@ private struct ArtifactLibraryPage: View {
         .accessibilityHint(L.t("artifacts.openSource"))
     }
 
-    private func reload() async {
+    private func reload(force: Bool = false) async {
         loading = true
         failed = false
         let revision = MountedFolders.revision
         do {
-            let entries = try await ArtifactIndex.shared.refresh(live: team.entries, keeping: team.keeping)
+            let entries = try await ArtifactIndex.shared.refresh(live: team.entries, keeping: team.keeping, force: force)
             guard !Task.isCancelled, revision == MountedFolders.revision else { return }
             records = entries
         } catch {

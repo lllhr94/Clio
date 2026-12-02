@@ -76,7 +76,7 @@ enum SkillInstaller {
 
     /// Stages a local `.zip` / `.tar` / `.tar.gz` / `.tgz` archive chosen from the Files app into a temporary directory for user review.
     static func stageLocalZip(_ url: URL) async throws -> StagedBatch {
-        let scratch = makeScratchDir()
+        let scratch = makeScratchDir(create: false)
         do {
             let skippedLinks: [ArchiveReader.SkippedLink] = try await Task.detached(priority: .userInitiated) {
                 let accessing = url.startAccessingSecurityScopedResource()
@@ -713,11 +713,11 @@ enum SkillInstaller {
         if !buffer.isEmpty { try handle.write(contentsOf: buffer) }
     }
 
-    private static func makeScratchDir() -> URL {
+    private static func makeScratchDir(create: Bool = true) -> URL {
         let dir = FileManager.default.temporaryDirectory
             .resolvingSymlinksInPath()
             .appendingPathComponent("clio-skill-\(UUID().uuidString)", isDirectory: true)
-        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        if create { try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true) }
         return dir
     }
 

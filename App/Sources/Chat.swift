@@ -728,16 +728,16 @@ final class ChatModel {
 
     /// Changes something already said, and answers from there.
     @discardableResult
-    func resend(_ id: String, text: String, restoring: Bool = false) -> Bool {
+    func resend(_ id: String, text: String, photos: [Data] = [], restoring: Bool = false) -> Bool {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !demo, !trimmed.isEmpty else { return false }
+        guard !demo, !trimmed.isEmpty || !photos.isEmpty else { return false }
         guard team.canAcceptInput(for: key) else { return false }
         withAnimation(.smooth) { error = nil }
         uiKitCoalesce?.cancel()
         uiKitCoalesce = nil
         target = ""
         streaming = ""
-        return team.resend(key, entry: id, text: trimmed, restoring: restoring)
+        return team.resend(key, entry: id, text: trimmed, photos: photos, restoring: restoring)
     }
 
     func stop() {

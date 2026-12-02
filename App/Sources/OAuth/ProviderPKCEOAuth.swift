@@ -139,23 +139,24 @@ enum ProviderOAuthStore {
         Vault.load(ProviderOAuthSession.self, key: vaultKey(endpointID))
     }
 
-    nonisolated static func save(_ session: ProviderOAuthSession, for endpointID: String, defaults: UserDefaults = .standard) {
-        ProviderPKCEOAuth.invalidateSession(for: endpointID) {
-            saveUnlocked(session, for: endpointID, defaults: defaults)
-        }
+    @discardableResult
+    nonisolated static func save(_ session: ProviderOAuthSession, for endpointID: String, defaults: UserDefaults = .standard) -> Bool {
+        guard ProviderPKCEOAuth.commitSession(for: endpointID, persist: {
+            try saveUnlocked(session, for: endpointID, defaults: defaults)
+        }) else { return false }
+        postDidChange(endpointID)
+        return true
+    }
+
+    nonisolated static func saveInsideEpoch(_ session: ProviderOAuthSession, for endpointID: String, defaults: UserDefaults = .standard) throws {
+        try saveUnlocked(session, for: endpointID, defaults: defaults)
         postDidChange(endpointID)
     }
 
-    nonisolated static func saveInsideEpoch(_ session: ProviderOAuthSession, for endpointID: String, defaults: UserDefaults = .standard) {
-        saveUnlocked(session, for: endpointID, defaults: defaults)
-        postDidChange(endpointID)
-    }
-
-    private nonisolated static func saveUnlocked(_ session: ProviderOAuthSession, for endpointID: String, defaults: UserDefaults) {
-        Vault.save(session, as: vaultKey(endpointID))
-        if let data = try? JSONEncoder().encode(ProviderOAuthMeta(from: session)) {
-            defaults.set(data, forKey: metaKey(endpointID))
-        }
+    private nonisolated static func saveUnlocked(_ session: ProviderOAuthSession, for endpointID: String, defaults: UserDefaults) throws {
+        let data = try JSONEncoder().encode(ProviderOAuthMeta(from: session))
+        try Vault.saveResult(session, as: vaultKey(endpointID)).get()
+        defaults.set(data, forKey: metaKey(endpointID))
     }
 
     nonisolated static func markNeedsReauth(_ message: String?, for endpointID: String, defaults: UserDefaults = .standard) {
@@ -174,8 +175,7 @@ enum ProviderOAuthStore {
         if var session = loadSession(for: endpointID) {
             session.needsReauth = true
             session.lastError = message
-            saveUnlocked(session, for: endpointID, defaults: defaults)
-            return
+            if (try? saveUnlocked(session, for: endpointID, defaults: defaults)) != nil { return }
         }
         if var current = meta(for: endpointID, defaults: defaults) {
             current.needsReauth = true
@@ -265,6 +265,11 @@ enum ProviderPKCEOAuth {
     nonisolated static func invalidateGate(for endpointID: String) {
         let scoped = refreshGate.scoped(account: endpointID, issuer: "provider-pkce", resource: endpointID)
         scoped.invalidateSessionSynchronously()
+    }
+
+    nonisolated static func commitSession(for endpointID: String, persist: () throws -> Void) -> Bool {
+        let scoped = refreshGate.scoped(account: endpointID, issuer: "provider-pkce", resource: endpointID)
+        return (try? scoped.commitSignIn(scoped.beginSignIn(), persist: persist)) != nil
     }
 
     nonisolated static func invalidateSession(for endpointID: String, update: () -> Void) {
@@ -570,7 +575,7 @@ enum ProviderPKCEOAuth {
         guard let current = ProviderOAuthStore.loadSession(for: endpoint.id) else {
             return nil
         }
-        if current.needsReauth { return nil }
+        if current.needsReauth || ProviderOAuthStore.meta(for: endpoint.id)?.needsReauth == true { return nil }
         if !current.isExpiring() { return current.accessToken }
         guard let refresh = current.refreshToken, !refresh.isEmpty else {
             ProviderOAuthStore.markNeedsReauth(L.t("services.oauthTokenExpired"), for: endpoint.id)
@@ -586,7 +591,10 @@ enum ProviderPKCEOAuth {
                     guard let latest = ProviderOAuthStore.loadSession(for: endpointID) else {
                         throw Failure.tokenExchangeFailed(L.t("services.oauthTokenExpired"))
                     }
-                    if !latest.needsReauth && !latest.isExpiring() {
+                    guard !latest.needsReauth, ProviderOAuthStore.meta(for: endpointID)?.needsReauth != true else {
+                        throw Failure.tokenExchangeFailed(L.t("services.oauthReauthNeeded"))
+                    }
+                    if !latest.isExpiring() {
                         let exp = latest.expiresAt?.addingTimeInterval(-90) ?? Date().addingTimeInterval(300)
                         return SessionTokenGate.RefreshOutput(token: latest.accessToken, expiresAt: exp)
                     }
@@ -635,7 +643,14 @@ enum ProviderPKCEOAuth {
                     updated.needsReauth = false
                     updated.lastError = nil
                     try gate.withCurrentEpoch(epoch) { _ in
-                        ProviderOAuthStore.saveInsideEpoch(updated, for: endpointID)
+                        do {
+                            try ProviderOAuthStore.saveInsideEpoch(updated, for: endpointID)
+                        } catch {
+                            if let rotated = payload.refreshToken, rotated != latestRefresh {
+                                ProviderOAuthStore.markNeedsReauthInsideEpoch(L.t("services.oauthSaveFailed"), for: endpointID)
+                            }
+                            throw error
+                        }
                     }
                     let leaseExpiry = updated.expiresAt?.addingTimeInterval(-90) ?? Date().addingTimeInterval(300)
                     return SessionTokenGate.RefreshOutput(token: updated.accessToken, expiresAt: leaseExpiry)
@@ -1128,7 +1143,10 @@ struct ProviderPKCEOAuthSheet: View {
             do {
                 let session = try await ProviderPKCEOAuth.authorize(config: targetConfig)
                 if let existingEndpoint {
-                    await team.attachOAuthSession(session, to: existingEndpoint.id)
+                    guard await team.attachOAuthSession(session, to: existingEndpoint.id) else {
+                        errorNote = L.t("services.oauthSaveFailed")
+                        return
+                    }
                 } else if let normalizedBase = normalizedNewBase {
                     let id = "oauth-\(UUID().uuidString.lowercased())"
                     let title = trimmedName.isEmpty
@@ -1139,7 +1157,10 @@ struct ProviderPKCEOAuthSheet: View {
                     if let discovered = try? await ServiceOnboardingEngine.discover(draft, secret: session.accessToken, typed: "", service: nil) {
                         finalEndpoint = discovered
                     }
-                    await team.addOAuthEndpointAsync(finalEndpoint, session: session)
+                    guard await team.addOAuthEndpointAsync(finalEndpoint, session: session) else {
+                        errorNote = L.t("services.oauthSaveFailed")
+                        return
+                    }
                 }
                 Haptics.thud()
                 ToastCenter.shared.show(L.t("services.oauthSignedInNotice"), symbol: "checkmark.circle.fill", tint: Ink.ok)

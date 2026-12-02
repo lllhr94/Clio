@@ -167,21 +167,16 @@ struct ClioRoot: View {
 
     /// Consumes a handoff from `ClioShare` (shared Keychain draft, optional App Group inbox files, or URL query fallback).
     private func handleShareHandoff(_ url: URL) {
-        let preFailedCount = URLComponents(url: url, resolvingAgainstBaseURL: false)?
-            .queryItems?
-            .first(where: { $0.name == "failed" })?
-            .value
-            .flatMap(Int.init) ?? 0
+        let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems
+        let preFailedCount = min(9, max(0, Int(query?.first(where: { $0.name == "failed" })?.value ?? "") ?? 0))
+        let draftSource = query?.first(where: { $0.name == "source" })?.value
         let sharedDraftText: String = {
-            if let payload = Shelf.takeSharedDraft() {
+            if draftSource == "shelf", let payload = Shelf.takeSharedDraft() {
                 let formatted = payload.formattedDraft
                 if !formatted.isEmpty { return formatted }
             }
             return ShortcutText.fromURL(url)
         }()
-        if !sharedDraftText.isEmpty {
-            ShortcutDoor.knock(.ask(sharedDraftText))
-        }
         if let inbox = Shelf.appGroupSharedInboxURL(),
            let items = try? FileManager.default.contentsOfDirectory(at: inbox, includingPropertiesForKeys: nil),
            !items.isEmpty {
@@ -208,41 +203,23 @@ struct ClioRoot: View {
                         failed.append("分享阶段有文件未能传入（可能超过单次 9 个限制、超过 50 MB 或未下载）。")
                     }
                 }
-                if !imported.isEmpty || !failed.isEmpty {
+                if !imported.isEmpty || !failed.isEmpty || !sharedDraftText.isEmpty {
                     let importedPaths = imported
                     let failedMessages = failed
                     await MainActor.run {
-                        ShortcutDoor.knock(.importedFiles(paths: importedPaths, failed: failedMessages))
+                        ShortcutDoor.knock(.importedFiles(paths: importedPaths, failed: failedMessages, draft: sharedDraftText))
                     }
                 }
             }
-        } else if preFailedCount > 0 {
-            let failureReason = "分享阶段有 \(preFailedCount) 个文件未能传入（可能超过单次 9 个限制、超过 50 MB 或未下载）。"
-            if sharedDraftText.isEmpty {
+        } else {
+            if preFailedCount > 0 {
                 let failedItems = Array(
                     repeating: "分享阶段有文件未能传入（可能超过单次 9 个限制、超过 50 MB 或未下载）。",
                     count: preFailedCount
                 )
-                ShortcutDoor.knock(.importedFiles(paths: [], failed: failedItems))
-            } else {
-                FileImportDiag.logCommit(
-                    opID: FileImportDiag.newOpID(),
-                    source: .share,
-                    chatKey: "",
-                    revMatch: true,
-                    chatMatch: true,
-                    added: 0,
-                    failed: preFailedCount,
-                    totalFiles: 0,
-                    skipReason: "shareStageFailed"
-                )
-                Haptics.lock()
-                ToastCenter.shared.show(
-                    failureReason,
-                    symbol: "exclamationmark.triangle",
-                    tint: Ink.warn,
-                    duration: 4.4
-                )
+                ShortcutDoor.knock(.importedFiles(paths: [], failed: failedItems, draft: sharedDraftText))
+            } else if !sharedDraftText.isEmpty {
+                ShortcutDoor.knock(.ask(sharedDraftText))
             }
         }
     }

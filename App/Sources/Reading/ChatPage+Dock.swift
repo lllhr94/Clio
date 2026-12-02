@@ -127,7 +127,7 @@ extension ChatPage {
             onReturnToLatest: returnToLatest,
             onClearComposer: clearComposer,
             onListen: listen,
-            onRedoFrom: { entry, text in redo(from: entry, text: text) },
+            onRedoFrom: { entry, text, photos in redo(from: entry, text: text, photos: photos) },
             onPasteChange: { old, new in keepLongPaste(old, new) },
             onPasteImage: { data in
                 Task {
@@ -380,7 +380,7 @@ extension ChatPage {
             outgoingText: { outgoing },
             onListen: listen,
             onClearComposer: clearComposer,
-            onRedoFrom: { entry, text in redo(from: entry, text: text) }
+            onRedoFrom: { entry, text, photos in redo(from: entry, text: text, photos: photos) }
         )
     }
 }
@@ -437,7 +437,7 @@ struct ChatBottomStackView<FindBar: View>: View {
     let onReturnToLatest: () -> Void
     let onClearComposer: () -> Void
     let onListen: () -> Void
-    let onRedoFrom: (String, String) -> Bool
+    let onRedoFrom: (String, String, [Data]) -> Bool
     let onPasteChange: (String, String) -> Void
     var onPasteImage: ((Data) -> Void)? = nil
     let fileNote: () -> String
@@ -864,7 +864,7 @@ struct ChatComposerBarView: View {
     let onReturnToLatest: () -> Void
     let onClearComposer: () -> Void
     let onListen: () -> Void
-    let onRedoFrom: (String, String) -> Bool
+    let onRedoFrom: (String, String, [Data]) -> Bool
     let onPasteChange: (String, String) -> Void
     var onPasteImage: ((Data) -> Void)? = nil
     let fileNote: () -> String
@@ -1247,7 +1247,7 @@ private struct ChatComposerMainCard: View {
     var onPasteImage: ((Data) -> Void)? = nil
     let onListen: () -> Void
     let onClearComposer: () -> Void
-    let onRedoFrom: (String, String) -> Bool
+    let onRedoFrom: (String, String, [Data]) -> Bool
     let fileNote: () -> String
     let outgoingText: () -> String
     var onOpenPrompts: () -> Void = {}
@@ -1584,7 +1584,7 @@ private struct ChatComposerAccessoryRow: View {
     var onPasteImage: ((Data) -> Void)? = nil
     let onListen: () -> Void
     let onClearComposer: () -> Void
-    let onRedoFrom: (String, String) -> Bool
+    let onRedoFrom: (String, String, [Data]) -> Bool
     let fileNote: () -> String
     let outgoingText: () -> String
 
@@ -1680,7 +1680,7 @@ private struct ChatActiveComposerAccessoryRow: View {
     var onPasteImage: ((Data) -> Void)? = nil
     let onListen: () -> Void
     let onClearComposer: () -> Void
-    let onRedoFrom: (String, String) -> Bool
+    let onRedoFrom: (String, String, [Data]) -> Bool
     let fileNote: () -> String
     let outgoingText: () -> String
 
@@ -1745,7 +1745,7 @@ private struct ChatComposerAccessoryCore: View {
     var onPasteImage: ((Data) -> Void)? = nil
     let onListen: () -> Void
     let onClearComposer: () -> Void
-    let onRedoFrom: (String, String) -> Bool
+    let onRedoFrom: (String, String, [Data]) -> Bool
     let fileNote: () -> String
     let outgoingText: () -> String
 
@@ -2232,7 +2232,7 @@ private struct ChatActionButtonView: View {
     let outgoingText: () -> String
     let onListen: () -> Void
     let onClearComposer: () -> Void
-    let onRedoFrom: (String, String) -> Bool
+    let onRedoFrom: (String, String, [Data]) -> Bool
 
     var body: some View {
         if let dictation = dictationSlot.instance {
@@ -2297,7 +2297,7 @@ private struct ChatActiveActionButtonView: View {
     let outgoingText: () -> String
     let onListen: () -> Void
     let onClearComposer: () -> Void
-    let onRedoFrom: (String, String) -> Bool
+    let onRedoFrom: (String, String, [Data]) -> Bool
 
     var body: some View {
         ChatActionButtonCore(
@@ -2345,7 +2345,7 @@ private struct ChatActionButtonCore: View {
     let onCancelDictation: () -> Void
     let onListen: () -> Void
     let onClearComposer: () -> Void
-    let onRedoFrom: (String, String) -> Bool
+    let onRedoFrom: (String, String, [Data]) -> Bool
 
     private var working: Bool {
         team.workDetail(for: chat.key).words != nil || chat.hasStreaming
@@ -2407,7 +2407,7 @@ private struct ChatActionButtonCore: View {
                 Haptics.grab()
                 let accepted: Bool
                 if let editing {
-                    accepted = onRedoFrom(editing, draftState.text)
+                    accepted = onRedoFrom(editing, draftState.text + fileNote(), photos)
                     if accepted { self.editing = nil }
                 } else if let quote {
                     let quoted = quote.split(separator: "\n", omittingEmptySubsequences: false).map { "> " + $0 }.joined(separator: "\n")

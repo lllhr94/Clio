@@ -12,7 +12,7 @@ enum ShortcutAsk: Equatable {
     /// Turn a new leaf with the newest companion and wait at the composer.
     case fresh
     /// Files shared to Clio from another app, already copied safely into 书案/收件 while security scope was active.
-    case importedFiles(paths: [String], failed: [String])
+    case importedFiles(paths: [String], failed: [String], draft: String = "")
 }
 
 /// Hands a shortcut's request to the screens. Queued until taken, because a cold start draws the desk after the intent has run
@@ -50,9 +50,9 @@ enum ShortcutDoor {
     }
 
     private static func append(_ ask: ShortcutAsk, to list: inout [ShortcutAsk]) {
-        if case .importedFiles(let newPaths, let newFailed) = ask,
+        if case .importedFiles(let newPaths, let newFailed, "") = ask,
            let lastIndex = list.indices.last,
-           case .importedFiles(let oldPaths, let oldFailed) = list[lastIndex] {
+           case .importedFiles(let oldPaths, let oldFailed, "") = list[lastIndex] {
             list[lastIndex] = .importedFiles(paths: oldPaths + newPaths, failed: oldFailed + newFailed)
         } else {
             list.append(ask)

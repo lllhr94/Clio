@@ -38,7 +38,7 @@ actor ArtifactIndex {
         var id: String { entryID }
     }
 
-    struct LocatedFile: Sendable {
+    struct LocatedFile: Equatable, Sendable {
         let version: FileVersion
         let identity: String
         let kind: Kind
@@ -67,9 +67,16 @@ actor ArtifactIndex {
         let keeping: Bool
         let mountsRevision: UInt64
         let liveFingerprints: [String: String]
-        let filesFingerprint: [FileVersion]
+        let filesFingerprint: [LocatedFile]
     }
 
+    private struct FileScan {
+        let scannedAt: ContinuousClock.Instant
+        let mountsRevision: UInt64
+        let files: [LocatedFile]
+    }
+
+    private var lastFileScan: FileScan?
     private var persistedRecords: [String: Record]?
     private var diskSourcesCache: [String: CachedTranscriptSources] = [:]
     private var mutationEpoch: UInt64 = 0
@@ -81,6 +88,7 @@ actor ArtifactIndex {
     /// Marks workspace files dirty (e.g. after `write_file` / `edit_file` / delete / rename) so the next
     /// `refresh` reconciles files without re-decoding unchanged historical chats on disk.
     func markFilesDirty() {
+        lastFileScan = nil
         mutationEpoch &+= 1
         lastSignature = nil
     }
@@ -94,6 +102,7 @@ actor ArtifactIndex {
 
     /// Drops all in-memory caches (e.g. after backup restore).
     func invalidateAll() {
+        lastFileScan = nil
         persistedRecords = nil
         diskSourcesCache.removeAll()
         mutationEpoch &+= 1
@@ -156,24 +165,16 @@ actor ArtifactIndex {
     }
 
     func refresh(live: [String: [Entry]], keeping: Bool, force: Bool = false) throws -> [Record] {
-        // Always stat live workspace + mounted files so deletions/edits made via DeskTrash or Apple's Files app
-        // are reflected immediately with zero stale ghost artifacts; skip re-decoding unchanged historical chat JSONs.
-        let mounts = MountedFolders.all()
-        var files = try Self.files(root: Workspace.root, mount: nil)
-        for mount in mounts {
-            try Task.checkCancellation()
-            guard let opened = MountedFolders.openForUI(mount) else { continue }
-            defer { opened.token.stop() }
-            let located = try Self.files(root: opened.url, mount: mount)
-            if MountedFolders.isCurrent(mount) { files += located }
-        }
+        let revision = MountedFolders.revision
+        let files = try scanFiles(mountsRevision: revision, force: force)
+        guard revision == MountedFolders.revision else { throw CancellationError() }
 
         let signature = RefreshSignature(
             mutationEpoch: mutationEpoch,
             keeping: keeping,
-            mountsRevision: MountedFolders.revision,
+            mountsRevision: revision,
             liveFingerprints: Self.fingerprint(live: live),
-            filesFingerprint: files.map(\.version)
+            filesFingerprint: files
         )
         if !force, lastSignature == signature {
             return lastAvailable
@@ -219,6 +220,28 @@ actor ArtifactIndex {
         lastSignature = signature
         lastAvailable = result
         return result
+    }
+
+    private func scanFiles(mountsRevision: UInt64, force: Bool) throws -> [LocatedFile] {
+        try Task.checkCancellation()
+        // Coalesce repeat loads briefly. A pull-to-refresh and mutations bypass this snapshot.
+        let now = ContinuousClock.now
+        if !force, let scan = lastFileScan, scan.mountsRevision == mountsRevision,
+           now - scan.scannedAt < .seconds(2) {
+            return scan.files
+        }
+
+        var files = try Self.files(root: Workspace.root, mount: nil)
+        for mount in MountedFolders.all() {
+            try Task.checkCancellation()
+            guard let opened = MountedFolders.openForUI(mount) else { continue }
+            defer { opened.token.stop() }
+            let located = try Self.files(root: opened.url, mount: mount)
+            if MountedFolders.isCurrent(mount) { files += located }
+        }
+        try Task.checkCancellation()
+        lastFileScan = FileScan(scannedAt: ContinuousClock.now, mountsRevision: mountsRevision, files: files)
+        return files
     }
 
     private static func fingerprint(live: [String: [Entry]]) -> [String: String] {

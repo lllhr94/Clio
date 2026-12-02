@@ -805,7 +805,7 @@ enum Workspace {
                 "type": "object",
                 "properties": [
                     "path": pathParameter,
-                    "to": ["type": "string", "description": "可选：解压到书案里的相对目录路径，留空则在压缩包同级自动建同名文件夹"],
+                    "to": ["type": "string", "description": "可选：解压到书案里尚未存在的相对目录路径，留空则自动建新文件夹"],
                 ],
                 "required": ["path"],
             ],
@@ -856,6 +856,7 @@ enum Workspace {
                     destURL = candidate
                 }
                 let report = try ArchiveReader.extract(data: bytes.data, fileName: fileName, to: destURL)
+                Task { await ArtifactIndex.shared.markFilesDirty() }
                 let relDest = relative(report.destination)
                 var message = "已解压 \(report.extractedFiles.count) 个文件到 书案/\(relDest)（共 \(HostEdit.size(report.totalBytes))）。"
                 if !report.skippedLinks.isEmpty {

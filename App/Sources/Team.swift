@@ -1750,22 +1750,35 @@ final class TeamModel: ObservableObject {
 
     /// Changes something the user said and goes on from there; what came after it is dropped.
     @discardableResult
-    func resend(_ key: String, entry id: String, text: String, restoring: Bool = false) -> Bool {
-        guard phase != .demo, canAcceptInput(for: key) else { return false }
+    func resend(_ key: String, entry id: String, text: String, photos: [Data] = [], restoring: Bool = false) -> Bool {
+        guard phase != .demo, canAcceptInput(for: key), ensureChatReadableForWrite(key) else { return false }
+        let originalHistory = history(key)
+        guard let original = originalHistory.first(where: { $0.id == id && $0.message.role == .user }) else { return false }
+        var newPhotoNames: [String] = []
+        do {
+            for photo in photos { newPhotoNames.append(try Disk.writePhoto(photo)) }
+        } catch {
+            for name in newPhotoNames { try? FileManager.default.removeItem(at: Disk.url("media/\(name)")) }
+            ToastCenter.shared.show(L.t("chat.resendPhotoSaveFailed"), symbol: "exclamationmark.triangle", tint: Ink.warn)
+            return false
+        }
         stop(key)
         epochs[key, default: 0] += 1
         let turns = turnsToUndo(key, from: id)
-        let originalHistory = history(key)
-        let preEditSource = originalHistory.first(where: { $0.id == id }).map(resolvedEntryExperienceSource)
+        let preEditSource: ExperienceWriteSource? = resolvedEntryExperienceSource(original)
         guard let list = Turns.edited(originalHistory, id: id, change: { entry in
             var edited = entry
             if edited.experienceSource == nil, let preEditSource, preEditSource != .mainChat {
                 edited.experienceSource = preEditSource.rawValue
             }
             edited.message.text = text
+            edited.photos.append(contentsOf: newPhotoNames)
             edited.at = Now.ms
             return edited
-        }) else { return false }
+        }) else {
+            for name in newPhotoNames { try? FileManager.default.removeItem(at: Disk.url("media/\(name)")) }
+            return false
+        }
         entries[key] = list
         let turnSource = preEditSource ?? resolvedTriggerUserExperienceSource(in: list)
         pausedExperienceSource.removeValue(forKey: key)

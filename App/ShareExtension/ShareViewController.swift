@@ -138,6 +138,7 @@ final class ShareViewController: UIViewController {
 
         // If binary/image files were shared, try App Group SharedInbox first (off MainActor so iCloud hydration never freezes UI).
         var deferredFileFailureCount = 0
+        var stagedFileCount = 0
         if !fileURLs.isEmpty {
             if let inbox = Shelf.appGroupSharedInboxURL() {
                 let maxShareFiles = 9
@@ -146,26 +147,14 @@ final class ShareViewController: UIViewController {
                 let staged = await Task.detached(priority: .userInitiated) {
                     Self.stageFiles(leases, into: inbox)
                 }.value
-                let totalFailed = staged.failed + overflowCount
-                if staged.staged > 0 {
-                    var comps = URLComponents(string: "clio://share?source=group")!
-                    if totalFailed > 0 {
-                        comps.queryItems = [
-                            URLQueryItem(name: "source", value: "group"),
-                            URLQueryItem(name: "failed", value: String(totalFailed)),
-                        ]
-                    }
-                    openClio(comps.url ?? URL(string: "clio://share?source=group")!)
+                deferredFileFailureCount = staged.failed + overflowCount
+                stagedFileCount = staged.staged
+                if stagedFileCount == 0 && deferredFileFailureCount > 0 && collectedTexts.isEmpty && collectedURLs.isEmpty {
+                    showNotice(
+                        title: "没能传入所选文件",
+                        detail: staged.firstReason ?? "文件可能尚未从云端下载完成或超过单次 50 MB 上限，请稍后重试。"
+                    )
                     return
-                } else if totalFailed > 0 {
-                    if collectedTexts.isEmpty && collectedURLs.isEmpty {
-                        showNotice(
-                            title: "没能传入所选文件",
-                            detail: staged.firstReason ?? "文件可能尚未从云端下载完成或超过单次 50 MB 上限，请稍后重试。"
-                        )
-                        return
-                    }
-                    deferredFileFailureCount = totalFailed
                 }
             } else {
                 // Fallback for small UTF-8 text files when App Group is absent on wildcard sideloading.
@@ -204,6 +193,14 @@ final class ShareViewController: UIViewController {
         let firstURL = collectedURLs.first
 
         guard !joinedText.isEmpty || firstURL != nil else {
+            if stagedFileCount > 0 {
+                var components = URLComponents(string: "clio://share?source=group")!
+                if deferredFileFailureCount > 0 {
+                    components.queryItems?.append(URLQueryItem(name: "failed", value: String(deferredFileFailureCount)))
+                }
+                if let target = components.url { openClio(target) }
+                return
+            }
             showNotice(title: "未读取到可分享内容", detail: "请尝试先复制文字或链接，或从系统分享菜单选择「用 Clio 打开」。")
             return
         }

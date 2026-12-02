@@ -174,6 +174,38 @@ final class ArchiveReaderAndDocumentExtractorTests: XCTestCase {
         XCTAssertThrowsError(try ArchiveReader.list(data: gz, fileName: "bomb.txt.gz", limits: tight))
     }
 
+    func testExtractionDoesNotOverwriteExistingDestination() throws {
+        let parent = try makeExtractionTestDirectory()
+        defer { try? FileManager.default.removeItem(at: parent) }
+        let destination = parent.appendingPathComponent("existing", isDirectory: true)
+        try FileManager.default.createDirectory(at: destination, withIntermediateDirectories: false)
+        let file = destination.appendingPathComponent("report.txt")
+        let original = Data("original".utf8)
+        try original.write(to: file)
+
+        let archive = gzipCompress(Data("replacement".utf8))
+        XCTAssertThrowsError(try ArchiveReader.extract(data: archive, fileName: "report.txt.gz", to: destination))
+        XCTAssertEqual(try Data(contentsOf: file), original)
+    }
+
+    func testFailedExtractionDoesNotLeavePartiallyWrittenFiles() throws {
+        let parent = try makeExtractionTestDirectory()
+        defer { try? FileManager.default.removeItem(at: parent) }
+        let destination = parent.appendingPathComponent("output", isDirectory: true)
+        var archive = makeTarEntry(path: "first.txt", data: Data("first".utf8))
+        archive.append(makeTarEntry(path: "first.txt/second.txt", data: Data("second".utf8)))
+        archive.append(Data(count: 1024))
+
+        XCTAssertThrowsError(try ArchiveReader.extract(data: archive, fileName: "archive.tar", to: destination))
+        XCTAssertTrue(try FileManager.default.contentsOfDirectory(atPath: parent.path).isEmpty)
+    }
+
+    private func makeExtractionTestDirectory() throws -> URL {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("clio-extract-\(UUID())", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        return directory
+    }
+
     // MARK: - DocumentExtractor Tests
 
     func testDocumentExtractorHandlesDOCXXLSXPPTXEPUBRTFAndGBK() throws {

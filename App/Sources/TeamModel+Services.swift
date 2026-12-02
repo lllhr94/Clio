@@ -23,8 +23,8 @@ extension TeamModel {
     }
 
     nonisolated static func resolveEndpointKey(for endpoint: Endpoint) -> String? {
-        if ProviderOAuthStore.isOAuthEndpoint(endpoint.id) {
-            guard let session = ProviderOAuthStore.loadSession(for: endpoint.id),
+        if let meta = ProviderOAuthStore.meta(for: endpoint.id) {
+            guard !meta.needsReauth, let session = ProviderOAuthStore.loadSession(for: endpoint.id),
                   !session.needsReauth,
                   !session.accessToken.isEmpty else {
                 return nil
@@ -173,33 +173,35 @@ extension TeamModel {
 
     /// Adds a new OAuth-backed service, keeping OAuth tokens exclusively in `ProviderOAuthStore`
     /// (never duplicating them into static `EndpointKeyCoordinator` credential slots or backups).
-    func addOAuthEndpointAsync(_ endpoint: Endpoint, session: ProviderOAuthSession) async {
+    func addOAuthEndpointAsync(_ endpoint: Endpoint, session: ProviderOAuthSession) async -> Bool {
         await EndpointMutationGate.run(on: self) {
-            await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
-                Self.endpointEditQueue.async {
-                    Self.discardCredential(Self.credentialSnapshot(endpoint))
-                    _ = Self.writeAndVerifyBool(EndpointKeyCoordinator.boundMarkerSlot(for: endpoint.credentialID), true)
-                    ProviderOAuthStore.save(session, for: endpoint.id)
-                    continuation.resume()
-                }
-            }
+            guard await Self.persistOAuthSession(session, for: endpoint) else { return false }
             self.applyAddedEndpoint(endpoint)
+            return true
         }
     }
 
-    /// Attaches or refreshes an OAuth session on an existing endpoint, discarding any prior static API key.
-    func attachOAuthSession(_ session: ProviderOAuthSession, to endpointID: String) async {
+    /// Attaches or refreshes OAuth, keeping the prior API key if persistence fails.
+    func attachOAuthSession(_ session: ProviderOAuthSession, to endpointID: String) async -> Bool {
         await EndpointMutationGate.run(on: self) {
-            guard let endpoint = self.settings.endpoints.first(where: { $0.id == endpointID }) else { return }
-            await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
-                Self.endpointEditQueue.async {
-                    Self.discardCredential(Self.credentialSnapshot(endpoint))
-                    _ = Self.writeAndVerifyBool(EndpointKeyCoordinator.boundMarkerSlot(for: endpoint.credentialID), true)
-                    ProviderOAuthStore.save(session, for: endpoint.id)
-                    continuation.resume()
-                }
-            }
+            guard let endpoint = self.settings.endpoints.first(where: { $0.id == endpointID }),
+                  await Self.persistOAuthSession(session, for: endpoint) else { return false }
             self.objectWillChange.send()
+            return true
+        }
+    }
+
+    private static func persistOAuthSession(_ session: ProviderOAuthSession, for endpoint: Endpoint) async -> Bool {
+        await withCheckedContinuation { continuation in
+            Self.endpointEditQueue.async {
+                guard ProviderOAuthStore.save(session, for: endpoint.id) else {
+                    continuation.resume(returning: false)
+                    return
+                }
+                Self.discardCredential(Self.credentialSnapshot(endpoint))
+                _ = Self.writeAndVerifyBool(EndpointKeyCoordinator.boundMarkerSlot(for: endpoint.credentialID), true)
+                continuation.resume(returning: true)
+            }
         }
     }
 

@@ -177,12 +177,13 @@ extension ChatPage {
         /// Nil: a retry of the last answer. Otherwise the edited message.
         var entry: String?
         var text: String?
+        var photos: [Data] = []
         var files: [String]
     }
 
     /// 重来一次, or 改了重发: when that turn changed files, first ask whether they go back too.
     @discardableResult
-    func redo(from entry: String? = nil, text: String? = nil) -> Bool {
+    func redo(from entry: String? = nil, text: String? = nil, photos: [Data] = []) -> Bool {
         let followRef = followState
         return Self.performRedo(
             chat: chat,
@@ -190,7 +191,8 @@ extension ChatPage {
             following: Binding(get: { followRef.following }, set: { followRef.following = $0 }),
             undoAsk: $undoAsk,
             from: entry,
-            text: text
+            text: text,
+            photos: photos
         )
     }
 
@@ -201,28 +203,38 @@ extension ChatPage {
         following: Binding<Bool>,
         undoAsk: Binding<UndoAsk?>,
         from entry: String? = nil,
-        text: String? = nil
+        text: String? = nil,
+        photos: [Data] = []
     ) -> Bool {
         let sendingBlocked = team.phase != .demo && !team.canAcceptInput(for: chat.key)
         guard !sendingBlocked else { return false }
         following.wrappedValue = true
         let changed = team.changedFiles(chat.key, from: entry)
         guard !changed.isEmpty else {
-            if let entry, let text { return chat.resend(entry, text: text) }
+            if let entry, let text { return chat.resend(entry, text: text, photos: photos) }
             chat.retry()
             return true
         }
         undoAsk.wrappedValue = UndoAsk(
             entry: entry,
             text: text,
+            photos: photos,
             files: changed.map { WorkPlace(code: $0.place).title + "：" + $0.path }
         )
-        return true
+        // A pending confirmation must leave the editor and its attachments intact.
+        return entry == nil
     }
 
     func finishRedo(_ ask: UndoAsk, restoring: Bool) {
         following = true
-        if let entry = ask.entry, let text = ask.text { chat.resend(entry, text: text, restoring: restoring) } else { chat.retry(restoring: restoring) }
+        if let entry = ask.entry, let text = ask.text {
+            if chat.resend(entry, text: text, photos: ask.photos, restoring: restoring) {
+                editing = nil
+                clearComposer()
+            }
+        } else {
+            chat.retry(restoring: restoring)
+        }
     }
 
     func act(_ next: Explain.Next) {

@@ -866,7 +866,8 @@ struct ChatPage: View {
             listen()
         case .fresh:
             setComposerFocused(true)
-        case .importedFiles(let paths, let failed):
+        case .importedFiles(let paths, let failed, let sharedDraft):
+            if !sharedDraft.isEmpty { applyShortcut(.ask(sharedDraft)) }
             var addedCount = 0
             if !paths.isEmpty {
                 withAnimation(Ink.Motion.settle) {
@@ -1009,7 +1010,7 @@ struct ChatPage: View {
             onReturnToLatest: returnToLatest,
             onClearComposer: clearComposer,
             onListen: listen,
-            onRedoFrom: { entry, text in redo(from: entry, text: text) },
+            onRedoFrom: { entry, text, photos in redo(from: entry, text: text, photos: photos) },
             onPasteChange: { old, new in keepLongPaste(old, new) },
             onPasteImage: { data in
                 Task {

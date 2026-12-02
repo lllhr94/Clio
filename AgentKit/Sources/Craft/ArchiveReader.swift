@@ -1,5 +1,9 @@
+import CoreFoundation
 import Foundation
 import zlib
+#if canImport(Darwin)
+import Darwin
+#endif
 
 /// Pure-Swift + system `zlib` archive reader & safe extractor supporting `.zip`, `.tar`, `.tar.gz`, `.tgz`, and `.gz`.
 /// Zero third-party dependencies. Guards against compression bombs, path traversal, and symlink escapes:
@@ -346,12 +350,20 @@ public enum ArchiveReader {
         }
 
         let fm = FileManager.default
+        let parent = destination.deletingLastPathComponent()
+        guard !fm.fileExists(atPath: destination.path),
+              (try? fm.destinationOfSymbolicLink(atPath: destination.path)) == nil else {
+            throw ArchiveError.ioError("目标已存在，请选一个新文件夹。")
+        }
+        let staging = parent.appendingPathComponent(".clio-unpack-\(UUID().uuidString)", isDirectory: true)
         do {
-            try fm.createDirectory(at: destination, withIntermediateDirectories: true)
+            try fm.createDirectory(at: parent, withIntermediateDirectories: true)
+            try fm.createDirectory(at: staging, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
         } catch {
             throw ArchiveError.ioError(error.localizedDescription)
         }
-        let realDestRoot = destination.resolvingSymlinksInPath().standardizedFileURL
+        defer { try? fm.removeItem(at: staging) }
+        let realDestRoot = staging.resolvingSymlinksInPath().standardizedFileURL
 
         var extracted: [String] = []
         var skippedLinks: [SkippedLink] = []
@@ -391,7 +403,7 @@ public enum ArchiveReader {
                     let dir = rec.path.split(separator: "/").reduce(realDestRoot) {
                         $0.appendingPathComponent(String($1), isDirectory: true)
                     }
-                    try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
+                    try fm.createDirectory(at: dir, withIntermediateDirectories: true)
                     continue
                 }
                 let payload = try extractZipRecord(rec, from: data, maxBytes: limits.maxSingleFileBytes)
@@ -412,7 +424,7 @@ public enum ArchiveReader {
                     let dir = rec.entry.path.split(separator: "/").reduce(realDestRoot) {
                         $0.appendingPathComponent(String($1), isDirectory: true)
                     }
-                    try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
+                    try fm.createDirectory(at: dir, withIntermediateDirectories: true)
                     continue
                 }
                 try writeFile(relativePath: rec.entry.path, payload: rec.payload)
@@ -433,7 +445,7 @@ public enum ArchiveReader {
                     let dir = rec.entry.path.split(separator: "/").reduce(realDestRoot) {
                         $0.appendingPathComponent(String($1), isDirectory: true)
                     }
-                    try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
+                    try fm.createDirectory(at: dir, withIntermediateDirectories: true)
                     continue
                 }
                 try writeFile(relativePath: rec.entry.path, payload: rec.payload)
@@ -445,9 +457,24 @@ public enum ArchiveReader {
             try writeFile(relativePath: safeName, payload: raw)
         }
 
+        try Task.checkCancellation()
+        #if canImport(Darwin)
+        // Publish on the same volume without replacing a destination created during extraction.
+        let moveError: Int32? = try staging.withUnsafeFileSystemRepresentation { source in
+            try destination.withUnsafeFileSystemRepresentation { target in
+                guard let source, let target else { throw ArchiveError.ioError("无法读取解压路径。") }
+                return renamex_np(source, target, UInt32(RENAME_EXCL)) == 0 ? nil : errno
+            }
+        }
+        if let moveError {
+            throw ArchiveError.ioError(NSError(domain: NSPOSIXErrorDomain, code: Int(moveError)).localizedDescription)
+        }
+        #else
+        try fm.moveItem(at: staging, to: destination)
+        #endif
         return ExtractionReport(
             format: format,
-            destination: realDestRoot,
+            destination: destination.resolvingSymlinksInPath().standardizedFileURL,
             extractedFiles: extracted,
             skippedLinks: skippedLinks,
             totalBytes: totalBytes
