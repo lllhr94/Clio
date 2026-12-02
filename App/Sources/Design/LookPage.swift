@@ -224,15 +224,10 @@ struct ReadingSizePage: View {
     private var readingSection: some View {
         let theme = Theme.shared
         Section {
-            ReadingSamplePreview(
-                rawText: L.t("settingsHome.readingSample"),
-                size: theme.size,
-                lineHeight: theme.lineHeight,
-                paragraphGap: theme.paragraphGap,
-                headingWeight: theme.headingWeight,
-                face: theme.face,
-                code: theme.code
-            )
+            SelectableProse(text: L.t("settingsHome.readingSample"))
+                .observeProseStyle()
+                .allowsHitTesting(false)
+                .padding(.vertical, Ink.Space.s)
             fontChips
             presetRow(theme: theme)
             NavigationLink {
@@ -249,6 +244,9 @@ struct ReadingSizePage: View {
             StopRow(title: L.t("settingsHome.paragraphGap"), value: paragraphGapBinding, stops: Pref.paragraphGapStops.indices.map {
                 Stop(value: Pref.paragraphGapStops[$0], name: L.t("settingsHome.paragraphGap\($0)"), detail: "\(Int(Pref.paragraphGapStops[$0])) 点")
             }, defaultValue: Pref.defaultParagraphGap)
+            Toggle(L.t("settingsHome.paragraphIndent"), isOn: Binding(
+                get: { theme.indentParagraphs }, set: { theme.setIndentParagraphs($0) }
+            ))
         } header: { Text(L.t("settings.chatTextSize")) } footer: { Text(L.t("settingsHome.readingSizeNote")) }
     }
 
@@ -263,7 +261,8 @@ struct ReadingSizePage: View {
                         face: theme.face,
                         size: theme.size,
                         lineHeight: theme.lineHeight,
-                        paragraphGap: theme.paragraphGap
+                        paragraphGap: theme.paragraphGap,
+                        indentParagraphs: theme.indentParagraphs
                     ))
                 }
             }
@@ -403,161 +402,6 @@ struct ReadingSizePage: View {
         draggingDensity = false
         Theme.shared.resetReadingTypography()
         if UIScale.shared.value != UIScale.defaultFactor { UIScale.shared.value = UIScale.defaultFactor }
-    }
-}
-
-/// Lightweight in-place text preview for reading size/line-height stops (avoids rebuilding Markdown AST on drag).
-private struct ReadingSamplePreview: View {
-    let rawText: String
-    let size: Double
-    let lineHeight: Double
-    let paragraphGap: Double
-    let headingWeight: Pref.HeadingWeight
-    let face: Pref.Face
-    let code: Pref.Code
-
-    private struct SampleKey: Hashable {
-        let paragraphText: String
-        let size: Double
-        let headingWeight: Pref.HeadingWeight
-        let face: Pref.Face
-        let code: Pref.Code
-        let fontsArrived: Int
-    }
-
-    @MainActor private static var cache: [SampleKey: AttributedString] = [:]
-
-    var body: some View {
-        let fontsArrived = Theme.shared.fontsArrived
-        let bodyBox = SafeLineBox.resolve(userSize: CGFloat(size), contentMultiplier: CGFloat(lineHeight), face: face)
-        let paragraphs = rawText.components(separatedBy: "\n\n")
-        VStack(alignment: .leading, spacing: CGFloat(paragraphGap)) {
-            ForEach(Array(paragraphs.enumerated()), id: \.offset) { _, paragraph in
-                let attributed = Self.attributedSample(
-                    paragraphText: paragraph,
-                    size: size,
-                    headingWeight: headingWeight,
-                    face: face,
-                    code: code,
-                    fontsArrived: fontsArrived
-                )
-                Text(attributed)
-                    .font(Ink.face(face, bodyBox.effectivePointSize, bold: false))
-                    .tracking(bodyBox.trackingPoints)
-                    .foregroundStyle(Ink.ink)
-                    .lineSpacing(bodyBox.swiftUILineSpacing)
-            }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.vertical, Ink.Space.s)
-    }
-
-    @MainActor
-    private static func attributedSample(
-        paragraphText: String,
-        size: Double,
-        headingWeight: Pref.HeadingWeight,
-        face: Pref.Face,
-        code: Pref.Code,
-        fontsArrived: Int
-    ) -> AttributedString {
-        let key = SampleKey(
-            paragraphText: paragraphText,
-            size: size,
-            headingWeight: headingWeight,
-            face: face,
-            code: code,
-            fontsArrived: fontsArrived
-        )
-        if let hit = cache[key] { return hit }
-        let built = buildSample(paragraphText, size: size, headingWeight: headingWeight, face: face, code: code)
-        if cache.count >= 48 { cache.removeAll(keepingCapacity: true) }
-        cache[key] = built
-        return built
-    }
-
-    private static func buildSample(
-        _ rawText: String,
-        size: Double,
-        headingWeight: Pref.HeadingWeight,
-        face: Pref.Face,
-        code: Pref.Code
-    ) -> AttributedString {
-        var result = AttributedString()
-        let lines = rawText.split(separator: "\n", omittingEmptySubsequences: false)
-        let basePt = SafeLineBox.effectivePointSize(for: CGFloat(size), face: face)
-        let headingBase = SafeLineBox.headingSize(level: 2, readingSize: CGFloat(size))
-        let headingPt = SafeLineBox.effectivePointSize(for: headingBase, face: face)
-        let headingFont = Ink.face(face, headingPt, weight: headingWeight.swiftUIWeight)
-        let boldFont = Ink.face(face, basePt, bold: true)
-        let codeFont = Ink.mono(max(12, CGFloat(size) - 3), preference: code)
-
-        for (index, rawLine) in lines.enumerated() {
-            if index > 0 { result.append(AttributedString("\n")) }
-            var line = String(rawLine)
-            var isHeading = false
-            if line.hasPrefix("## ") {
-                isHeading = true
-                line = String(line.dropFirst(3))
-            } else if line.hasPrefix("- ") {
-                line = "• " + String(line.dropFirst(2))
-            }
-            var segment = parseInline(line, isHeading: isHeading, headingFont: headingFont, boldFont: boldFont, codeFont: codeFont)
-            if isHeading {
-                segment.font = headingFont
-            }
-            result.append(segment)
-        }
-        return result
-    }
-
-    private static func parseInline(
-        _ line: String,
-        isHeading: Bool,
-        headingFont: Font,
-        boldFont: Font,
-        codeFont: Font
-    ) -> AttributedString {
-        var out = AttributedString()
-        var cursor = line.startIndex
-        while cursor < line.endIndex {
-            let boldRange = line[cursor...].range(of: "**")
-            let codeRange = line[cursor...].range(of: "`")
-            let nextMarker: (isBold: Bool, range: Range<String.Index>)?
-            if let b = boldRange, let c = codeRange {
-                nextMarker = b.lowerBound < c.lowerBound ? (true, b) : (false, c)
-            } else if let b = boldRange {
-                nextMarker = (true, b)
-            } else if let c = codeRange {
-                nextMarker = (false, c)
-            } else {
-                nextMarker = nil
-            }
-            guard let marker = nextMarker else {
-                out.append(AttributedString(String(line[cursor...])))
-                break
-            }
-            if cursor < marker.range.lowerBound {
-                out.append(AttributedString(String(line[cursor..<marker.range.lowerBound])))
-            }
-            let delimiter = marker.isBold ? "**" : "`"
-            let searchStart = marker.range.upperBound
-            if let closeRange = line[searchStart...].range(of: delimiter) {
-                var span = AttributedString(String(line[searchStart..<closeRange.lowerBound]))
-                if marker.isBold {
-                    span.font = isHeading ? headingFont : boldFont
-                } else {
-                    span.font = codeFont
-                    span.backgroundColor = Ink.surfaceSubtle
-                }
-                out.append(span)
-                cursor = closeRange.upperBound
-            } else {
-                out.append(AttributedString(String(line[marker.range.lowerBound...])))
-                break
-            }
-        }
-        return out
     }
 }
 

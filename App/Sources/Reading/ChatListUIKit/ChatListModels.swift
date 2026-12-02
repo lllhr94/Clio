@@ -455,6 +455,7 @@ struct ChatListStyle: Equatable, Sendable {
     let size: Double
     let lineHeight: Double
     let paragraphGapValue: Double
+    let indentParagraphs: Bool
     let headingWeight: Pref.HeadingWeight
     let clreqSqueeze: Bool
     let readingWidth: Double
@@ -484,6 +485,7 @@ struct ChatListStyle: Equatable, Sendable {
         size: Double,
         lineHeight: Double,
         paragraphGapValue: Double,
+        indentParagraphs: Bool,
         headingWeight: Pref.HeadingWeight,
         clreqSqueeze: Bool,
         readingWidth: Double,
@@ -510,6 +512,7 @@ struct ChatListStyle: Equatable, Sendable {
         self.size = size
         self.lineHeight = lineHeight
         self.paragraphGapValue = paragraphGapValue
+        self.indentParagraphs = indentParagraphs
         self.headingWeight = headingWeight
         self.clreqSqueeze = clreqSqueeze
         self.readingWidth = readingWidth
@@ -527,7 +530,7 @@ struct ChatListStyle: Equatable, Sendable {
         self.contentSizeCategory = contentSizeCategory
         self.isPlainTone = isPlainTone
         self.inlineVisuals = inlineVisuals
-        self.layoutStyleKey = "\(face.rawValue)|\(code.rawValue)|\(size)|\(lineHeight)|\(paragraphGapValue)|\(headingWeight.rawValue)|\(clreqSqueeze)|\(readingWidth)|\(uiDensity.rawValue)|\(fade)|\(reduceMotion)|\(uiScale)|\(fontGeneration)|\(contentSizeCategory)|\(inlineVisuals)"
+        self.layoutStyleKey = "\(face.rawValue)|\(code.rawValue)|\(size)|\(lineHeight)|\(paragraphGapValue)|\(indentParagraphs)|\(headingWeight.rawValue)|\(clreqSqueeze)|\(readingWidth)|\(uiDensity.rawValue)|\(fade)|\(reduceMotion)|\(uiScale)|\(fontGeneration)|\(contentSizeCategory)|\(inlineVisuals)"
         self.styleKey = "\(self.layoutStyleKey)|\(themeKey)|\(white)|\(oled)|\(bubble)|\(isDark)|\(isPlainTone ? 1 : 0)"
         self.colors = colors
         self.metrics = metrics
@@ -562,7 +565,7 @@ struct ChatListStyle: Equatable, Sendable {
     }
 
     @MainActor
-    static func current(traits: UITraitCollection, reduceMotion: Bool = false) -> ChatListStyle {
+    static func current(traits: UITraitCollection, reduceMotion: Bool = false, indentParagraphs: Bool? = nil) -> ChatListStyle {
         let theme = Theme.shared
         let face = theme.face
         let code = theme.code
@@ -597,6 +600,7 @@ struct ChatListStyle: Equatable, Sendable {
             size: size,
             lineHeight: lineHeight,
             paragraphGapValue: paragraphGapValue,
+            indentParagraphs: indentParagraphs ?? theme.indentParagraphs,
             headingWeight: headingWeight,
             clreqSqueeze: clreqSqueeze,
             readingWidth: readingWidth,

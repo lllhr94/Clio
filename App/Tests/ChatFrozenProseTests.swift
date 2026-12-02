@@ -91,10 +91,10 @@ final class ChatFrozenProseTests: XCTestCase {
         XCTAssertFalse(view.subviews.contains { $0 is UITextView })
     }
 
-    func testChineseParagraphIndentMatchesAcrossChatRenderersAndKeepsCopyText() throws {
+    func testBookParagraphIndentMatchesAcrossChatRenderersAndKeepsCopyText() throws {
         let text = "「正文」从这里开始，接下来这一长行用来检验屏幕换行。\n有意换行后贴着左边读。"
-        let chatStyle = ChatListStyle.current(traits: UITraitCollection(userInterfaceStyle: .light))
-        let proseStyle = ProseStyle.current(dark: false)
+        let chatStyle = ChatListStyle.current(traits: UITraitCollection(userInterfaceStyle: .light), indentParagraphs: true)
+        let proseStyle = ProseStyle.current(dark: false, indentParagraphs: true)
         let settled = try XCTUnwrap(ChatProseBuilder().buildAssistantSlices(text, style: chatStyle, isStreaming: false)
             .compactMap { slice -> ChatRenderedProse? in
                 if case .richText(let rendered) = slice { return rendered }
@@ -131,21 +131,39 @@ final class ChatFrozenProseTests: XCTestCase {
         }
     }
 
-    func testFirstLineIndentLeavesHeadingsQuotesAndLatinParagraphsAligned() throws {
-        let style = ProseStyle.current(dark: false)
-        let cases: [(Prose.Block, Bool)] = [
-            (.heading(level: 2, text: "这是标题"), false),
-            (.paragraph("Clio 可以处理中英混排。"), false),
-            (.paragraph("这是引用。"), true),
-        ]
-        for (block, quoted) in cases {
-            let text = ProseWords.make(block, style: style, first: true, quoted: quoted)
+    func testBookStyleIndentsMixedLanguageAndKeepsStructuralBlocksAligned() throws {
+        let standard = ProseStyle.current(dark: false, indentParagraphs: false)
+        let book = ProseStyle.current(dark: false, indentParagraphs: true)
+        XCTAssertNotEqual(standard.formatKey, book.formatKey)
+        for sentence in ["这是第一段。", "Clio 可以处理中英混排。"] {
+            let plainText = ProseWords.make(.paragraph(sentence), style: standard, first: true)
+            let bookText = ProseWords.make(.paragraph(sentence), style: book, first: true)
+            XCTAssertEqual(try paragraphStyle(plainText, at: 0).firstLineHeadIndent, 0)
+            XCTAssertEqual(try paragraphStyle(bookText, at: 0).firstLineHeadIndent, 2 * book.bodyBox.effectivePointSize)
+        }
+
+        for (block, quoted) in [
+            (Prose.Block.heading(level: 2, text: "这是标题"), false),
+            (Prose.Block.paragraph("这是引用。"), true),
+        ] {
+            let text = ProseWords.make(block, style: book, first: true, quoted: quoted)
             let paragraph = try paragraphStyle(text, at: 0)
             XCTAssertEqual(paragraph.firstLineHeadIndent, paragraph.headIndent)
         }
-        XCTAssertTrue(ChineseParagraphIndent.startsWithHan("「两格」"))
-        XCTAssertTrue(ChineseParagraphIndent.startsWithHan("2026 年"))
-        XCTAssertFalse(ChineseParagraphIndent.startsWithHan("！\n后面才是中文"))
+    }
+
+    func testSwitchingReadingLayoutInvalidatesStreamingStyle() throws {
+        let traits = UITraitCollection(userInterfaceStyle: .light)
+        let standard = ChatListStyle.current(traits: traits, indentParagraphs: false)
+        let book = ChatListStyle.current(traits: traits, indentParagraphs: true)
+        XCTAssertNotEqual(standard.layoutStyleKey, book.layoutStyleKey)
+        let message = "Clio 正在回复。\n\n第二段刚开始"
+        let builder = ChatProseBuilder()
+        let plain = try XCTUnwrap(firstProse(builder, message, style: standard))
+        let indented = try XCTUnwrap(firstProse(builder, message, style: book))
+        XCTAssertEqual(plain.attributed.string, indented.attributed.string)
+        XCTAssertEqual(try paragraphStyle(plain.attributed, at: 0).firstLineHeadIndent, 0)
+        XCTAssertEqual(try paragraphStyle(indented.attributed, at: 0).firstLineHeadIndent, 2 * book.metrics.bodyBox.effectivePointSize)
     }
 
     private func paragraphStyle(_ text: NSAttributedString, at offset: Int) throws -> NSParagraphStyle {

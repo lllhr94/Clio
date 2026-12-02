@@ -100,17 +100,20 @@ enum Pref {
         var paragraphGap: Double {
             switch self {
             case .standard: 13
-            case .editorial: 13
+            case .editorial: 10
             case .compact: 10
             case .comfortable: 16
             }
         }
 
-        func matches(face: Face, size: Double, lineHeight: Double, paragraphGap: Double) -> Bool {
+        var indentParagraphs: Bool { self == .editorial }
+
+        func matches(face: Face, size: Double, lineHeight: Double, paragraphGap: Double, indentParagraphs: Bool) -> Bool {
             self.face == face
                 && abs(self.size - size) < 0.05
                 && abs(self.lineHeight - lineHeight) < 0.01
                 && abs(self.paragraphGap - paragraphGap) < 0.1
+                && self.indentParagraphs == indentParagraphs
         }
     }
 
@@ -212,6 +215,7 @@ enum Pref {
 
     static let paragraphGapStops: [Double] = [10, 13, 16, 20]
     static let defaultParagraphGap = 13.0
+    static let indentParagraphsKey = "look.indentParagraphs"
     static var paragraphGap: Double { Theme.shared.paragraphGap }
 
     static let readingWidthStops: [Double] = [560, 640, 700]

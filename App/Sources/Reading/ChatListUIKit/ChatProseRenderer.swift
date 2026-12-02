@@ -1321,7 +1321,7 @@ final class ChatProseBuilder: @unchecked Sendable {
                 style: style,
                 ink: style.colors.ink,
                 paragraph: pStyle,
-                indentChineseFirstLine: true
+                indentFirstLine: style.indentParagraphs
             )
             return BlockCacheEntry(
                 attributed: attr,
@@ -1546,7 +1546,7 @@ final class ChatProseBuilder: @unchecked Sendable {
         style: ChatListStyle,
         ink: UIColor,
         paragraph: NSParagraphStyle,
-        indentChineseFirstLine: Bool = false
+        indentFirstLine: Bool = false
     ) -> NSAttributedString {
         let parsed = PreparsedInline.parse(text)
         let accent = style.colors.accent
@@ -1598,7 +1598,7 @@ final class ChatProseBuilder: @unchecked Sendable {
             }
             out.append(NSAttributedString(string: run.text, attributes: attributes))
         }
-        if indentChineseFirstLine { box.applyChineseFirstLineIndent(to: out) }
+        if indentFirstLine { box.applyFirstLineIndent(to: out) }
         out.endEditing()
         ClioMixedScriptKerning.apply(
             to: out,
