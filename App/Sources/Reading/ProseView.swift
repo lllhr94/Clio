@@ -1011,6 +1011,7 @@ struct ProseStyle: Equatable {
     let size: Double
     let lineHeight: Double
     let paragraphGapSetting: Double
+    let indentParagraphs: Bool
     let headingWeight: Pref.HeadingWeight
     let clreqSqueeze: Bool
     let fade: Bool
@@ -1025,7 +1026,7 @@ struct ProseStyle: Equatable {
 
     var uiScaleFactor: CGFloat { CGFloat(uiScale) }
     var typographyKey: String {
-        "\(face.rawValue)-\(code.rawValue)-\(size)-\(lineHeight)-\(paragraphGapSetting)-\(headingWeight.rawValue)-\(clreqSqueeze)"
+        "\(face.rawValue)-\(code.rawValue)-\(size)-\(lineHeight)-\(paragraphGapSetting)-\(indentParagraphs)-\(headingWeight.rawValue)-\(clreqSqueeze)"
     }
     var formatKey: String {
         "\(typographyKey)-\(dark)-\(themeKey)-\(white)-\(oled)-\(fontGeneration)-\(uiScale)-\(inlineVisuals)"
@@ -1088,6 +1089,7 @@ struct ProseStyle: Equatable {
         size: Double,
         lineHeight: Double,
         paragraphGap: Double? = nil,
+        indentParagraphs: Bool? = nil,
         headingWeight rawHeadingWeight: String? = nil,
         clreqSqueeze: Bool? = nil,
         fade: Bool,
@@ -1102,6 +1104,7 @@ struct ProseStyle: Equatable {
             size: size,
             lineHeight: lineHeight,
             paragraphGapSetting: Stops.nearest(paragraphGap ?? theme.paragraphGap, in: Pref.paragraphGapStops),
+            indentParagraphs: indentParagraphs ?? theme.indentParagraphs,
             headingWeight: rawHeadingWeight.flatMap { Pref.HeadingWeight(rawValue: $0) } ?? theme.headingWeight,
             clreqSqueeze: clreqSqueeze ?? theme.clreqSqueeze,
             fade: fade,
@@ -1117,7 +1120,7 @@ struct ProseStyle: Equatable {
     }
 
     @MainActor
-    static func current(dark: Bool, reduceMotion: Bool = false) -> ProseStyle {
+    static func current(dark: Bool, reduceMotion: Bool = false, indentParagraphs: Bool? = nil) -> ProseStyle {
         let theme = Theme.shared
         return ProseStyle(
             face: theme.face,
@@ -1125,6 +1128,7 @@ struct ProseStyle: Equatable {
             size: theme.size,
             lineHeight: theme.lineHeight,
             paragraphGapSetting: theme.paragraphGap,
+            indentParagraphs: indentParagraphs ?? theme.indentParagraphs,
             headingWeight: theme.headingWeight,
             clreqSqueeze: theme.clreqSqueeze,
             fade: theme.fade,
@@ -1157,6 +1161,7 @@ private struct ProseStyleObserverModifier: ViewModifier {
     @AppStorage("look.size") private var size = 17.0
     @AppStorage("look.lineHeight") private var leading = Pref.defaultLineHeight
     @AppStorage("look.paragraphGap") private var paragraphGap = Pref.defaultParagraphGap
+    @AppStorage(Pref.indentParagraphsKey) private var indentParagraphs = false
     @AppStorage("look.headingWeight") private var headingWeight = Pref.HeadingWeight.semibold.rawValue
     @AppStorage("look.clreqSqueeze") private var clreqSqueeze = true
     @AppStorage("look.fade") private var fade = true
@@ -1171,6 +1176,7 @@ private struct ProseStyleObserverModifier: ViewModifier {
             size: size,
             lineHeight: leading,
             paragraphGap: paragraphGap,
+            indentParagraphs: indentParagraphs,
             headingWeight: headingWeight,
             clreqSqueeze: clreqSqueeze,
             fade: fade,
@@ -2778,7 +2784,10 @@ enum ProseWords {
                 face: proseStyle.face
             )
             let paragraph = style(using: box, spacing: proseStyle.paragraphGap, indent: quote)
-            return inline(text, preparsed: preInline, box: box, isHeading: false, proseStyle: proseStyle, ink: ink, paragraph: paragraph)
+            return inline(
+                text, preparsed: preInline, box: box, isHeading: false, proseStyle: proseStyle,
+                ink: ink, paragraph: paragraph, indentFirstLine: proseStyle.indentParagraphs && !isQuoted
+            )
         case .list(let items):
             let out = NSMutableAttributedString()
             let base = CGFloat(proseStyle.size)
@@ -2832,7 +2841,16 @@ enum ProseWords {
     }
 
     /// One block's words with their marks: bold, italics, code, links, strikethrough.
-    private static func inline(_ text: String, preparsed: PreparsedInline? = nil, box: SafeLineBoxMetrics, isHeading: Bool, proseStyle: ProseStyle, ink: UIColor, paragraph: NSParagraphStyle) -> NSAttributedString {
+    private static func inline(
+        _ text: String,
+        preparsed: PreparsedInline? = nil,
+        box: SafeLineBoxMetrics,
+        isHeading: Bool,
+        proseStyle: ProseStyle,
+        ink: UIColor,
+        paragraph: NSParagraphStyle,
+        indentFirstLine: Bool = false
+    ) -> NSAttributedString {
         let resolved = preparsed ?? PreparsedInline.parse(text)
         let out = NSMutableAttributedString()
         let profile = FontOpticalProfile.resolve(for: proseStyle.face)
@@ -2874,6 +2892,7 @@ enum ProseWords {
             }
             out.append(NSAttributedString(string: run.text, attributes: attributes))
         }
+        if indentFirstLine { box.applyFirstLineIndent(to: out) }
         ClioMixedScriptKerning.apply(
             to: out,
             fontSize: size,

@@ -92,6 +92,21 @@ final class Theme {
         writeDefaults { UserDefaults.standard.set(snapped, forKey: "look.paragraphGap") }
     }
 
+    func setIndentParagraphs(_ value: Bool) {
+        if indentParagraphs != value { indentParagraphs = value }
+        writeDefaults { UserDefaults.standard.set(value, forKey: Pref.indentParagraphsKey) }
+    }
+
+    func applyParagraphLayout(_ layout: Pref.ParagraphLayout) {
+        writeDefaults {
+            let defaults = UserDefaults.standard
+            defaults.set(layout.gap, forKey: "look.paragraphGap")
+            defaults.set(layout.indents, forKey: Pref.indentParagraphsKey)
+        }
+        if paragraphGap != layout.gap { paragraphGap = layout.gap }
+        if indentParagraphs != layout.indents { indentParagraphs = layout.indents }
+    }
+
     func setHeadingWeight(_ value: Pref.HeadingWeight) {
         if headingWeight != value { headingWeight = value }
         writeDefaults { UserDefaults.standard.set(value.rawValue, forKey: "look.headingWeight") }
@@ -119,17 +134,20 @@ final class Theme {
     }
 
     func applyReadingPreset(_ preset: Pref.ReadingPreset) {
+        let layout = preset.paragraphLayout
         writeDefaults {
             let defaults = UserDefaults.standard
             defaults.set(preset.face.rawValue, forKey: "look.face")
             defaults.set(preset.size, forKey: "look.size")
             defaults.set(preset.lineHeight, forKey: "look.lineHeight")
-            defaults.set(preset.paragraphGap, forKey: "look.paragraphGap")
+            defaults.set(layout.gap, forKey: "look.paragraphGap")
+            defaults.set(layout.indents, forKey: Pref.indentParagraphsKey)
         }
         if face != preset.face { face = preset.face }
         if abs(size - preset.size) > 0.05 { size = preset.size }
         if abs(lineHeight - preset.lineHeight) > 0.01 { lineHeight = preset.lineHeight }
-        if abs(paragraphGap - preset.paragraphGap) > 0.1 { paragraphGap = preset.paragraphGap }
+        if abs(paragraphGap - layout.gap) > 0.1 { paragraphGap = layout.gap }
+        if indentParagraphs != layout.indents { indentParagraphs = layout.indents }
     }
 
     func resetReadingTypography() {
@@ -138,6 +156,7 @@ final class Theme {
             defaults.set(17.0, forKey: "look.size")
             defaults.set(Pref.defaultLineHeight, forKey: "look.lineHeight")
             defaults.set(Pref.defaultParagraphGap, forKey: "look.paragraphGap")
+            defaults.set(false, forKey: Pref.indentParagraphsKey)
             defaults.set(Pref.HeadingWeight.semibold.rawValue, forKey: "look.headingWeight")
             defaults.set(true, forKey: "look.clreqSqueeze")
             defaults.set(Pref.defaultReadingWidth, forKey: "look.readingWidth")
@@ -145,6 +164,7 @@ final class Theme {
         if size != 17.0 { size = 17.0 }
         if lineHeight != Pref.defaultLineHeight { lineHeight = Pref.defaultLineHeight }
         if paragraphGap != Pref.defaultParagraphGap { paragraphGap = Pref.defaultParagraphGap }
+        if indentParagraphs { indentParagraphs = false }
         if headingWeight != .semibold { headingWeight = .semibold }
         if !clreqSqueeze { clreqSqueeze = true }
         if readingWidth != Pref.defaultReadingWidth { readingWidth = Pref.defaultReadingWidth }
@@ -189,6 +209,7 @@ final class Theme {
     private(set) var size: Double = Theme.number("look.size", 17)
     private(set) var lineHeight: Double = Theme.number("look.lineHeight", Pref.defaultLineHeight)
     private(set) var paragraphGap: Double = Theme.snappedNumber("look.paragraphGap", stops: Pref.paragraphGapStops, fallback: Pref.defaultParagraphGap)
+    private(set) var indentParagraphs = UserDefaults.standard.bool(forKey: Pref.indentParagraphsKey)
     private(set) var headingWeight: Pref.HeadingWeight = Pref.HeadingWeight(rawValue: UserDefaults.standard.string(forKey: "look.headingWeight") ?? "") ?? .semibold
     private(set) var clreqSqueeze: Bool = UserDefaults.standard.object(forKey: "look.clreqSqueeze") as? Bool ?? true
     private(set) var readingWidth: Double = Theme.snappedNumber("look.readingWidth", stops: Pref.readingWidthStops, fallback: Pref.defaultReadingWidth)
@@ -243,6 +264,8 @@ final class Theme {
         if line != lineHeight { lineHeight = line }
         let nextGap = Self.snappedNumber("look.paragraphGap", stops: Pref.paragraphGapStops, fallback: Pref.defaultParagraphGap)
         if nextGap != paragraphGap { paragraphGap = nextGap }
+        let nextIndent = defaults.bool(forKey: Pref.indentParagraphsKey)
+        if nextIndent != indentParagraphs { indentParagraphs = nextIndent }
         let nextWeight = Pref.HeadingWeight(rawValue: defaults.string(forKey: "look.headingWeight") ?? "") ?? .semibold
         if nextWeight != headingWeight { headingWeight = nextWeight }
         let nextSqueeze = defaults.object(forKey: "look.clreqSqueeze") as? Bool ?? true

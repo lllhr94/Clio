@@ -709,7 +709,7 @@ struct ChatUIKitContainer<TopBar: View, BottomDock: View, Minimap: View>: View {
     private var styleSignal: String {
         let darkFlag = colorScheme == .dark ? 1 : 0
         let motionFlag = Ink.Motion.prefersReduced(reduceMotion) ? 1 : 0
-        return "\(darkFlag)|\(motionFlag)|\(dynamicTypeSize)"
+        return "\(darkFlag)|\(motionFlag)|\(dynamicTypeSize)|\(Theme.shared.indentParagraphs)"
     }
 
     private var doing: String? {

@@ -104,6 +104,17 @@ struct SafeLineBoxMetrics: Equatable, Sendable {
         }
         return (pStyle.copy() as? NSParagraphStyle) ?? pStyle
     }
+
+    /// Two fullwidth character cells at the effective reading size. A Markdown paragraph
+    /// can contain explicit line breaks, so only its first native paragraph gets the indent.
+    nonisolated func applyFirstLineIndent(to text: NSMutableAttributedString) {
+        guard text.length > 0,
+              let baseStyle = text.attribute(.paragraphStyle, at: 0, effectiveRange: nil) as? NSParagraphStyle,
+              let paragraph = baseStyle.mutableCopy() as? NSMutableParagraphStyle else { return }
+        let first = (text.string as NSString).paragraphRange(for: NSRange(location: 0, length: 0))
+        paragraph.firstLineHeadIndent = baseStyle.headIndent + 2 * effectivePointSize
+        text.addAttribute(.paragraphStyle, value: paragraph, range: first)
+    }
 }
 
 /// Single source of truth for Clio DS 2.0 typography scale, optical compensation, and safe line boxes.

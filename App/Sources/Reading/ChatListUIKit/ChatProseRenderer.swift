@@ -1320,11 +1320,14 @@ final class ChatProseBuilder: @unchecked Sendable {
                 bold: false,
                 style: style,
                 ink: style.colors.ink,
-                paragraph: pStyle
+                paragraph: pStyle,
+                indentFirstLine: style.indentParagraphs
             )
             return BlockCacheEntry(
                 attributed: attr,
-                trailingSeparatorStyle: pStyle,
+                trailingSeparatorStyle: attr.length > 0
+                    ? (attr.attribute(.paragraphStyle, at: attr.length - 1, effectiveRange: nil) as? NSParagraphStyle ?? pStyle)
+                    : pStyle,
                 inlineCodeOffsets: extractInlineCodeRanges(in: attr),
                 quoteSpan: nil,
                 isRule: false
@@ -1542,7 +1545,8 @@ final class ChatProseBuilder: @unchecked Sendable {
         headingLevel: Int = 0,
         style: ChatListStyle,
         ink: UIColor,
-        paragraph: NSParagraphStyle
+        paragraph: NSParagraphStyle,
+        indentFirstLine: Bool = false
     ) -> NSAttributedString {
         let parsed = PreparsedInline.parse(text)
         let accent = style.colors.accent
@@ -1594,6 +1598,7 @@ final class ChatProseBuilder: @unchecked Sendable {
             }
             out.append(NSAttributedString(string: run.text, attributes: attributes))
         }
+        if indentFirstLine { box.applyFirstLineIndent(to: out) }
         out.endEditing()
         ClioMixedScriptKerning.apply(
             to: out,

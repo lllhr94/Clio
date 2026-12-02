@@ -65,6 +65,26 @@ enum Pref {
         var note: String { self == .maple ? "圆头，柔和，已内置" : "SF Mono，苹果自带" }
     }
 
+    /// Paragraph layouts change spacing and indentation independently of type size and face.
+    enum ParagraphLayout: String, CaseIterable, Identifiable {
+        case standard, compact, book, airy
+        var id: String { rawValue }
+
+        var gap: Double {
+            switch self {
+            case .standard: Pref.defaultParagraphGap
+            case .compact, .book: 10
+            case .airy: 16
+            }
+        }
+
+        var indents: Bool { self == .book }
+
+        static func matching(gap: Double, indents: Bool) -> Self? {
+            allCases.first { $0.gap == gap && $0.indents == indents }
+        }
+    }
+
     /// Quick starter bundles for typography; orthogonal to color palette/theme.
     enum ReadingPreset: String, CaseIterable, Identifiable {
         case standard, editorial, compact, comfortable
@@ -97,20 +117,21 @@ enum Pref {
             }
         }
 
-        var paragraphGap: Double {
+        var paragraphLayout: ParagraphLayout {
             switch self {
-            case .standard: 13
-            case .editorial: 13
-            case .compact: 10
-            case .comfortable: 16
+            case .standard: .standard
+            case .editorial: .book
+            case .compact: .compact
+            case .comfortable: .airy
             }
         }
 
-        func matches(face: Face, size: Double, lineHeight: Double, paragraphGap: Double) -> Bool {
+        func matches(face: Face, size: Double, lineHeight: Double, paragraphGap: Double, indentParagraphs: Bool) -> Bool {
             self.face == face
                 && abs(self.size - size) < 0.05
                 && abs(self.lineHeight - lineHeight) < 0.01
-                && abs(self.paragraphGap - paragraphGap) < 0.1
+                && abs(paragraphLayout.gap - paragraphGap) < 0.1
+                && paragraphLayout.indents == indentParagraphs
         }
     }
 
@@ -212,6 +233,7 @@ enum Pref {
 
     static let paragraphGapStops: [Double] = [10, 13, 16, 20]
     static let defaultParagraphGap = 13.0
+    static let indentParagraphsKey = "look.indentParagraphs"
     static var paragraphGap: Double { Theme.shared.paragraphGap }
 
     static let readingWidthStops: [Double] = [560, 640, 700]
