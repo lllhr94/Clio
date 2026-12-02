@@ -437,6 +437,7 @@ enum ChatExportEngine {
         var out: [PreparedMessage] = []
         out.reserveCapacity(items.count)
         let cardTheme = CardStyleKit.Theme.current(dark: palette.isDark)
+        let showVisuals = Pref.inlineVisuals
 
         for item in items {
             let photos: [UIImage] = item.photoRefs.prefix(4).compactMap { ref in
@@ -485,7 +486,7 @@ enum ChatExportEngine {
                         rows: table.rows.map { $0.map(stripInlineMarks) }
                     ))
                 case .code(let lang, let code, let closed):
-                    if let payload = InlineVisualDetector.classify(language: lang, text: code, closed: closed) {
+                    if showVisuals, let payload = InlineVisualDetector.classify(language: lang, text: code, closed: closed) {
                         if let rendered = await renderVisualPayload(payload, width: renderWidth, dark: palette.isDark, theme: cardTheme) {
                             blocks.append(.image(rendered))
                             continue

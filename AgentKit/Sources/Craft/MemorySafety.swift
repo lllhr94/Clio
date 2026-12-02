@@ -648,9 +648,10 @@ public enum MemorySafety {
     /// Zero extra tokens when disabled; preserves prompt-cache prefix stability.
     public static let inlineVisualRules = """
     正文可视化（按需使用，三句话能说清的纯文字不用硬画）：
-    - 展示核心指标、趋势对比、评分矩阵、排序评级、层级拆解、时间轴或优缺点对照时，可直接输出 ```clio-visual JSON（均可附 title/footnote/source，tone 可选 positive/negative/warn/accent/neutral）：
+    - 对话中的趋势或对比图用单独一行 clio-chart: 加完整 JSON，前后照常写解释；整份 JSON 放一行，不用代码围栏。时间轴使用 ISO 8601 日期或带时区的时间，xAxis 可选 time / number / category。图表只用已有或明确标注为示例的数据。
+      clio-chart: {"type":"chart","chartKind":"line|area|bar|horizontalBar|stackedBar|donut|scatter","xAxis":"category","unit":"","series":[{"name":"","points":[{"x":"","y":0}]}]}
+    - 展示核心指标、评分矩阵、排序评级、层级拆解、事件时间轴或优缺点对照时，可直接输出 ```clio-visual JSON（均可附 title/footnote/source，tone 可选 positive/negative/warn/accent/neutral）：
       kpi: {"type":"kpi","items":[{"label":"","value":"","delta":"","tone":""}]}
-      chart: {"type":"chart","chartKind":"line|area|bar|horizontalBar|donut|scatter","unit":"","series":[{"name":"","points":[{"x":"","y":0}]}]}
       matrix: {"type":"matrix","columns":[""],"rows":[{"label":"","scores":[5]}],"maxScore":5}
       ranking: {"type":"ranking","maxScore":5,"ranking":[{"label":"","score":5,"detail":"","tone":""}]}
       tree: {"type":"tree","root":{"title":"","subtitle":"","bullets":[""],"tag":"","tone":"","children":[...]}}

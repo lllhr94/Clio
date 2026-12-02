@@ -64,24 +64,64 @@ enum PastedTextAttachment {
     }
 
     struct FrameReport: Sendable {
+        struct Entry: Identifiable, Sendable {
+            let id: Int
+            let stamp: String
+            let milliseconds: Int
+            let refreshHz: Int?
+            let page: String
+            let activity: String
+            let original: String
+        }
+
         let summary: String
-        let rows: [[String]]
+        let entries: [Entry]
+        let positions: [Double]?
+        var rows: [[String]] {
+            entries.map { [$0.stamp, String($0.milliseconds), $0.page, $0.activity] }
+        }
 
         init?(_ text: String) {
             guard let start = text.range(of: "掉帧记录：共 "), start.lowerBound == text.startIndex || text[..<start.lowerBound].last?.isNewline == true else { return nil }
             let lines = text[start.lowerBound...].split(whereSeparator: \.isNewline)
             guard let header = lines.first else { return nil }
-            let rowPattern = /^(.*[0-9]{2}:[0-9]{2}:[0-9]{2})  +([0-9]+) ms(?: @ [0-9]+ Hz)?  +(.+)$/
-            var rows: [[String]] = []
+            let pattern = /^(.*[0-9]{2}:[0-9]{2}:[0-9]{2})  +([0-9]+) ms(?: @ ([0-9]+) Hz)?  +(.+)$/
+            var entries: [Entry] = []
             for line in lines.dropFirst() {
-                guard let match = line.wholeMatch(of: rowPattern) else { break }
-                let details = match.3.split(separator: "  · ", maxSplits: 1, omittingEmptySubsequences: false)
+                guard let match = line.wholeMatch(of: pattern), let ms = Int(match.2) else { break }
+                let details = match.4.split(separator: "  · ", maxSplits: 1, omittingEmptySubsequences: false)
                 let action = details.count > 1 ? String(details[1]) : ""
-                rows.append([String(match.1), String(match.2), String(details[0]), action])
+                entries.append(Entry(id: entries.count, stamp: String(match.1), milliseconds: ms,
+                                     refreshHz: match.3.flatMap { Int($0) }, page: String(details[0]),
+                                     activity: action, original: String(line)))
             }
-            guard !rows.isEmpty else { return nil }
+            guard !entries.isEmpty else { return nil }
             self.summary = String(header)
-            self.rows = rows
+            self.entries = entries
+            self.positions = Self.parseTimes(entries)
+        }
+
+        /// These exports omit the year. Use one common calendar and infer the end-of-year rollover
+        /// from the documented newest-first row order.
+        private static func parseTimes(_ entries: [Entry]) -> [Double]? {
+            let pattern = /^([0-9]{1,2})(?:月|[\/-])([0-9]{1,2})日?[ ,]+([0-9]{2}):([0-9]{2}):([0-9]{2})$/
+            var calendar = Calendar(identifier: .gregorian)
+            calendar.timeZone = TimeZone(secondsFromGMT: 0)!
+            var year = 2000
+            var previousMonth: Int?
+            var raw: [Double] = []
+            for entry in entries {
+                guard let time = entry.stamp.wholeMatch(of: pattern), let month = Int(time.1),
+                      let day = Int(time.2), let hour = Int(time.3), let minute = Int(time.4), let second = Int(time.5),
+                      (1...12).contains(month), (1...31).contains(day), hour < 24, minute < 60, second < 60 else { return nil }
+                if let previousMonth, month - previousMonth > 6 { year -= 1 }
+                let parts = DateComponents(year: year, month: month, day: day, hour: hour, minute: minute, second: second)
+                guard let date = calendar.date(from: parts), calendar.component(.day, from: date) == day else { return nil }
+                raw.append(date.timeIntervalSinceReferenceDate)
+                previousMonth = month
+            }
+            guard let origin = raw.min() else { return nil }
+            return raw.map { $0 - origin }
         }
     }
 }

@@ -58,6 +58,7 @@ public enum Prose {
     private static func parse(_ lines: inout ArraySlice<String>, depth: Int = 0) -> [Block] {
         var blocks: [Block] = []
         var paragraph: [String] = []
+        var orphanedVisualFence: (marker: Character, count: Int)?
 
         func flush() {
             let joined = paragraph.joined(separator: "\n").trimmingCharacters(in: .whitespaces)
@@ -74,7 +75,47 @@ public enum Prose {
                 continue
             }
 
+            if depth == 0, !line.hasPrefix("    "), !line.hasPrefix("\t"),
+               trimmed.hasPrefix(InlineVisualDetector.chartDirective) {
+                flush()
+                let source = String(trimmed.dropFirst(InlineVisualDetector.chartDirective.count))
+                    .trimmingCharacters(in: .whitespaces)
+                if let spec = InlineVisualDetector.parseVisualSpec(source), spec.isChart, spec.hasRenderableData {
+                    blocks.append(.code(language: "clio-chart", text: source, closed: true))
+                } else {
+                    blocks.append(.paragraph(line))
+                }
+                lines = lines.dropFirst()
+                continue
+            }
+
+            if let orphan = orphanedVisualFence,
+               isClosingFence(trimmed, marker: orphan.marker, count: orphan.count),
+               isLoneLegacyCloser(in: lines, marker: orphan.marker, count: orphan.count) {
+                flush()
+                blocks.append(.paragraph(line))
+                orphanedVisualFence = nil
+                lines = lines.dropFirst()
+                continue
+            }
+
+            if let fence = fence(trimmed), InlineVisualDetector.isNativeFence(fence.language) {
+                flush()
+                lines = lines.dropFirst()
+                if let frame = nativeVisualFence(in: lines, marker: fence.char, count: fence.count) {
+                    blocks.append(.code(language: fence.language, text: frame.body, closed: true))
+                    lines = lines[lines.index(after: frame.closer)...]
+                    orphanedVisualFence = nil
+                } else {
+                    // A broken chart opener has no authority over subsequent Markdown.
+                    blocks.append(.paragraph(line))
+                    orphanedVisualFence = (fence.char, fence.count)
+                }
+                continue
+            }
+
             if let fence = fence(trimmed) {
+                orphanedVisualFence = nil
                 flush()
                 lines = lines.dropFirst()
                 // A fence indented under a list item: its lines carry the same indent, which is not part of the code.
@@ -209,6 +250,45 @@ public enum Prose {
         let rest = line.dropFirst(count).trimmingCharacters(in: .whitespaces)
         if first == "`", rest.contains("`") { return nil }
         return (first, count, String(rest.prefix { !$0.isWhitespace }))
+    }
+
+    private static func nativeVisualFence(
+        in lines: ArraySlice<String>, marker: Character, count: Int
+    ) -> (body: String, closer: Int)? {
+        var pieces: [String] = []
+        var bytes = 0
+        for index in lines.indices {
+            let line = lines[index]
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            if isClosingFence(trimmed, marker: marker, count: count) {
+                let body = pieces.joined(separator: "\n")
+                guard InlineVisualDetector.parseVisualSpec(body) != nil else { return nil }
+                return (body, index)
+            }
+            // Stop at another fence, even if the model forgot this chart's closure.
+            guard fence(trimmed) == nil else { return nil }
+            bytes += line.utf8.count + 1
+            guard bytes <= 256_000 else { return nil }
+            pieces.append(line)
+        }
+        return nil
+    }
+
+    /// A bare fence left over from a malformed visual is kept as text. An even run of bare
+    /// delimiters still belongs to later code blocks, so let the ordinary parser pair them.
+    private static func isLoneLegacyCloser(
+        in lines: ArraySlice<String>, marker: Character, count: Int
+    ) -> Bool {
+        var bareFences = 0
+        for line in lines {
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            if isClosingFence(trimmed, marker: marker, count: count) {
+                bareFences += 1
+            } else if fence(trimmed) != nil {
+                break
+            }
+        }
+        return !bareFences.isMultiple(of: 2)
     }
 
     private static func isClosingFence(_ line: String, marker: Character, count: Int) -> Bool {

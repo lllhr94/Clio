@@ -471,6 +471,7 @@ struct ChatListStyle: Equatable, Sendable {
     let isDark: Bool
     let contentSizeCategory: String
     let isPlainTone: Bool
+    let inlineVisuals: Bool
     let styleKey: String
     let layoutStyleKey: String
     let colors: ChatResolvedColors
@@ -499,6 +500,7 @@ struct ChatListStyle: Equatable, Sendable {
         isDark: Bool,
         contentSizeCategory: String,
         isPlainTone: Bool,
+        inlineVisuals: Bool,
         colors: ChatResolvedColors,
         metrics: ChatResolvedMetrics,
         fonts: ChatResolvedFonts
@@ -524,7 +526,8 @@ struct ChatListStyle: Equatable, Sendable {
         self.isDark = isDark
         self.contentSizeCategory = contentSizeCategory
         self.isPlainTone = isPlainTone
-        self.layoutStyleKey = "\(face.rawValue)|\(code.rawValue)|\(size)|\(lineHeight)|\(paragraphGapValue)|\(headingWeight.rawValue)|\(clreqSqueeze)|\(readingWidth)|\(uiDensity.rawValue)|\(fade)|\(reduceMotion)|\(uiScale)|\(fontGeneration)|\(contentSizeCategory)"
+        self.inlineVisuals = inlineVisuals
+        self.layoutStyleKey = "\(face.rawValue)|\(code.rawValue)|\(size)|\(lineHeight)|\(paragraphGapValue)|\(headingWeight.rawValue)|\(clreqSqueeze)|\(readingWidth)|\(uiDensity.rawValue)|\(fade)|\(reduceMotion)|\(uiScale)|\(fontGeneration)|\(contentSizeCategory)|\(inlineVisuals)"
         self.styleKey = "\(self.layoutStyleKey)|\(themeKey)|\(white)|\(oled)|\(bubble)|\(isDark)|\(isPlainTone ? 1 : 0)"
         self.colors = colors
         self.metrics = metrics
@@ -610,6 +613,7 @@ struct ChatListStyle: Equatable, Sendable {
             isDark: isDark,
             contentSizeCategory: traits.preferredContentSizeCategory.rawValue,
             isPlainTone: theme.plain,
+            inlineVisuals: Pref.inlineVisuals,
             colors: colors,
             metrics: metrics,
             fonts: fonts

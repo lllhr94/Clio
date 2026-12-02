@@ -35,6 +35,7 @@ public enum ProseStreamRepairCore {
         var inFence = false
         var fenceChar: Character = "`"
         var fenceLen = 0
+        var nativeVisualFence = false
 
         for line in lines.dropLast() {
             let trimmed = line.drop(while: { $0 == " " })
@@ -48,6 +49,9 @@ public enum ProseStreamRepairCore {
                         inFence = true
                         fenceChar = fc
                         fenceLen = fl
+                        let language = rest.trimmingCharacters(in: .whitespaces)
+                            .prefix { !$0.isWhitespace }
+                        nativeVisualFence = InlineVisualDetector.isNativeFence(String(language))
                     }
                 }
             } else {
@@ -66,9 +70,19 @@ public enum ProseStreamRepairCore {
         var withheld = ""
         var working = raw
 
+        if inFence && nativeVisualFence {
+            return ProseRepairOutput(repaired: raw, withheldSuffix: "", appliedClosers: [])
+        }
+
         if !inFence {
             let strippedStr = String(trimmedLast)
             let strippedTrimmed = strippedStr.trimmingCharacters(in: .whitespaces)
+
+            if strippedTrimmed.hasPrefix(InlineVisualDetector.chartDirective) {
+                let prefix = lines.dropLast().joined(separator: "\n")
+                let held = (lines.count > 1 ? "\n" : "") + lastLine
+                return ProseRepairOutput(repaired: prefix, withheldSuffix: held, appliedClosers: [])
+            }
 
             // 1a. Partial or un-newlined opening fence header (` ``` `, ` ```swi `, `~`, `~~`, `~~~py`):
             // hold back the incomplete opening fence line so raw backticks/info strings never flash for 1-2 frames.
