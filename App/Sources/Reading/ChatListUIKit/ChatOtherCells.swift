@@ -21,6 +21,7 @@ final class ChatUserCell: UICollectionViewCell, UIContextMenuInteractionDelegate
     private let timeGapLabel = UILabel()
     private let meAvatar = ChatMeAvatarView()
     private var photoViews: [ChatRemotePhotoView] = []
+    private var pastedViews: [UIView] = []
 
     private let bubbleView = UIView()
     private let sheenLayer = CAGradientLayer()
@@ -87,6 +88,8 @@ final class ChatUserCell: UICollectionViewCell, UIContextMenuInteractionDelegate
         super.prepareForReuse()
         currentRow = nil
         currentEntry = nil
+        pastedViews.forEach { $0.removeFromSuperview() }
+        pastedViews.removeAll()
         actions = nil
         richTextView.resetForReuse()
         bubbleView.alpha = 1
@@ -145,6 +148,22 @@ final class ChatUserCell: UICollectionViewCell, UIContextMenuInteractionDelegate
         hostViewController: UIViewController?,
         actions: ChatListActions
     ) {
+        if currentEntry?.pastedPaths != entry.pastedPaths {
+            pastedViews.forEach { $0.removeFromSuperview() }
+            pastedViews = entry.pastedPaths.map { path in
+                let view = UIHostingConfiguration {
+                    PastedTextCard(path: path) { [weak self] in
+                        guard let url = Workspace.resolve(path) else { return }
+                        self?.actions?.bridge.onOpenFile(url, nil)
+                    }
+                }
+                .margins(.all, 0)
+                .makeContentView()
+                contentView.addSubview(view)
+                return view
+            }
+        }
+        pastedViews.forEach { $0.isUserInteractionEnabled = !row.isMultiSelecting }
         self.currentRow = row
         self.currentEntry = entry
         self.actions = actions
@@ -329,6 +348,12 @@ final class ChatUserCell: UICollectionViewCell, UIContextMenuInteractionDelegate
             y += entry.bubbleHeight
         }
 
+        for view in pastedViews {
+            if y > rowTopY { y += Ink.Space.s }
+            view.frame = CGRect(x: rightEdge - entry.pastedCardWidth, y: y,
+                                width: entry.pastedCardWidth, height: entry.pastedCardHeight)
+            y += entry.pastedCardHeight
+        }
         if row.faces && row.opens {
             y = max(y, rowTopY + ChatCellMetrics.faceSize)
         }

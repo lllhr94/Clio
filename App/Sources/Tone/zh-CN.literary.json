@@ -84,6 +84,18 @@
     "settings": "调弦",
     "filesAndTerminal": "书案与斗室"
   },
+  "pasteReader": {
+    "title": "粘贴的文本",
+    "open": "打开全文",
+    "remove": "移除粘贴的文本",
+    "organized": "查看表格",
+    "find": "搜索全文",
+    "options": "文本操作",
+    "time": "时间",
+    "duration": "耗时（ms）",
+    "page": "页面",
+    "activity": "当时操作"
+  },
   "chat": {
     "compressionFailed": "上下文压缩失败",
     "compressionRetry": "重试压缩",

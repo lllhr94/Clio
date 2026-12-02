@@ -49,6 +49,7 @@ extension ChatPage {
 
     func clearComposer() {
         pasteTask?.cancel()
+        preparingLongPaste = false
         invalidatePhotoSelection()
         settleJump?.cancel()
         viewport.advanceNavigation()

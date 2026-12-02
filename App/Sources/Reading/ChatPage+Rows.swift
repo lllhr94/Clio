@@ -240,14 +240,15 @@ extension ChatPage {
                         }
                     }
                 }
-                if !line.text.isEmpty {
+                let pasted = PastedTextAttachment.display(line.text)
+                if !pasted.body.isEmpty {
                     let isEditing = editing == line.id
                     let userBox = SafeLineBox.resolve(
                         userSize: CGFloat(Pref.size),
                         contentMultiplier: SafeLineBox.userBubbleMultiplier(for: CGFloat(Pref.lineHeight)),
                         face: Pref.face
                     )
-                    Text(line.text)
+                    Text(pasted.body)
                         .font(Ink.face(Pref.face, userBox.effectivePointSize))
                         .foregroundStyle(Ink.ink)
                         .lineSpacing(userBox.swiftUILineSpacing)
@@ -281,6 +282,12 @@ extension ChatPage {
                                 performDeleteMessages(ids: [line.id])
                             }
                         }
+                }
+                ForEach(pasted.paths, id: \.self) { path in
+                    PastedTextCard(path: path) {
+                        if let url = Workspace.resolve(path) { reading = ReadingFile(url: url) }
+                    }
+                    .frame(maxWidth: 260 * UIScale.factor)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .trailing)

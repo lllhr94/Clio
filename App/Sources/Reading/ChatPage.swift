@@ -48,6 +48,7 @@ struct ChatPage: View {
     @State var picks: [PhotosPickerItem] = []
     @State var attachmentRevision = UUID()
     @State var pasteTask: Task<Void, Never>?
+    @State var preparingLongPaste = false
     @State var takingPhoto = false
     @State var approving: Approval?
     @State var viewing: String?
@@ -1701,6 +1702,7 @@ struct ChatPage: View {
         earlierTask?.cancel()
         cancelFindTasks()
         pasteTask?.cancel()
+        preparingLongPaste = false
         for task in fileImportTasks.values { task.cancel() }
         fileImportTasks.removeAll()
         fileImportCountsByTask.removeAll()
@@ -1823,7 +1825,7 @@ struct ChatPage: View {
     @State var pickerShown = false
     @State var fileImportRequest: ChatFileImportRequest?
     @State var fileImportCountsByTask: [UUID: Int] = [:]
-    var importingFileCount: Int { fileImportCountsByTask.values.reduce(0, +) }
+    var importingFileCount: Int { fileImportCountsByTask.values.reduce(0, +) + (preparingLongPaste ? 1 : 0) }
     @State var fileImportTasks: [UUID: Task<Void, Never>] = [:]
     @State var casualDraftBox = ChatCasualDraftBox()
     @State var files: [String] = []
@@ -2732,10 +2734,11 @@ enum DraftInput {
     }
 
     static func longInsertion(from old: String, to new: String) -> String? {
-        guard new.count - old.count > pasteLimit else { return nil }
+        guard new.utf8.count > pasteLimit else { return nil }
         let start = zip(old, new).prefix { $0 == $1 }.count
         let tail = zip(old.dropFirst(start).reversed(), new.dropFirst(start).reversed()).prefix { $0 == $1 }.count
-        return String(new.dropFirst(start).dropLast(tail))
+        let inserted = new.dropFirst(start).dropLast(tail)
+        return inserted.utf8.count > pasteLimit ? String(inserted) : nil
     }
 }
 
