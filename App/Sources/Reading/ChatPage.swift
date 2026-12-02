@@ -958,7 +958,8 @@ struct ChatPage: View {
         typing focusBinding: Binding<Bool>,
         effectiveBottomOcclusion: CGFloat,
         hostViewportHeight: CGFloat,
-        topBarHeight: CGFloat
+        topBarHeight: CGFloat,
+        isUIKitHosted: Bool = false
     ) -> some View {
         ChatBottomStackView(
             chat: chat,
@@ -1029,6 +1030,16 @@ struct ChatPage: View {
             onStartMultiSelect: {
                 startMultiSelect(initialID: nil)
             },
+            topHitHeadroom: isUIKitHosted ? ChatBottomDockHitPolicy.jumpHitHeadroom : 0,
+            onHitHeadroomChanged: isUIKitHosted ? { headroom in
+                listProxy.controller?.updateBottomDockHitHeadroom(headroom)
+            } : nil,
+            onHitRectChanged: isUIKitHosted ? { slot, rect in
+                listProxy.controller?.updateBottomDockHitRect(slot, rect: rect)
+            } : nil,
+            onImmersiveModeChanged: isUIKitHosted ? { immersive in
+                listProxy.controller?.updateBottomDockImmersiveControls(immersive)
+            } : nil,
             multiSelectBar: { AnyView(multiSelectBar) },
             findBar: { findBar }
         )

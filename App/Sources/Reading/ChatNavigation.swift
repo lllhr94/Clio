@@ -99,6 +99,8 @@ struct ChatFloatingJumpOverlay: View {
     let inHistory: Bool
     let following: Bool
     var suppressed: Bool = false
+    var useNegativeOffset: Bool = true
+    var onJumpHitRectChanged: ((CGRect) -> Void)? = nil
     let onLatest: () -> Void
 
     private var latestIsFloating: Bool {
@@ -119,10 +121,19 @@ struct ChatFloatingJumpOverlay: View {
             if showLatest {
                 latestButton
                     .transition(.opacity.combined(with: .scale(scale: 0.92)))
+                    .onGeometryChange(for: CGRect.self) { $0.frame(in: .named("chatBottomDock")) } action: { rect in
+                        onJumpHitRectChanged?(rect)
+                    }
+                    .onDisappear {
+                        onJumpHitRectChanged?(.zero)
+                    }
             }
         }
         .frame(maxWidth: .infinity, alignment: .trailing)
-        .offset(y: -(ChatBarMetrics.jumpSize + Ink.Space.s))
+        .offset(y: useNegativeOffset ? -(ChatBarMetrics.jumpSize + Ink.Space.s) : 0)
+        .onChange(of: showLatest, initial: true) { _, visible in
+            if !visible { onJumpHitRectChanged?(.zero) }
+        }
         .onChange(of: latestIsFloating, initial: true) { _, _ in updateKeepOut() }
         .onChange(of: suppressed, initial: true) { _, _ in updateKeepOut() }
         .onChange(of: UIScale.factor) { _, _ in updateKeepOut() }

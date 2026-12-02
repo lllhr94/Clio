@@ -204,8 +204,17 @@ struct ChatScrollArbiterCore: Equatable, Sendable {
         let maxY = metrics.maxBottomOffsetY
 
         // Tier 2 explicit jump / history pagination directly owns anchor when no active user finger drag is running.
+        // History pagination prepends older content above the viewport during active drag/deceleration and MUST
+        // shift contentOffset by the prepended delta to keep the reader's visual anchor locked under their finger.
         switch source {
-        case .explicitJump, .explicitLatest, .historyPagination:
+        case .historyPagination:
+            if let anchorY = metrics.anchorTargetOffsetY {
+                let clamped = min(maxY, max(minY, anchorY))
+                return SynthesisDecision(targetOffsetY: clamped, wroteOffset: true, reason: "tier2-pagination-anchor")
+            }
+            return SynthesisDecision(targetOffsetY: nil, wroteOffset: false, reason: "tier2-no-target")
+
+        case .explicitJump, .explicitLatest:
             guard !isUserTouchScrolling else {
                 return SynthesisDecision(targetOffsetY: nil, wroteOffset: false, reason: "tier1-user-drag-veto")
             }

@@ -498,7 +498,8 @@ extension ChatPage {
                     typing: focusBinding,
                     effectiveBottomOcclusion: occlusion,
                     hostViewportHeight: hostHeight,
-                    topBarHeight: topH
+                    topBarHeight: topH,
+                    isUIKitHosted: true
                 )
             },
             minimap: { minimap }

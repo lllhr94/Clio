@@ -458,6 +458,10 @@ struct ChatBottomStackView<FindBar: View>: View {
     let outgoingText: () -> String
     var onOpenPrompts: () -> Void = {}
     var onStartMultiSelect: () -> Void = {}
+    var topHitHeadroom: CGFloat = 0
+    var onHitHeadroomChanged: ((CGFloat) -> Void)? = nil
+    var onHitRectChanged: ((Int, CGRect) -> Void)? = nil
+    var onImmersiveModeChanged: ((Bool) -> Void)? = nil
     var multiSelectBar: (() -> AnyView)? = nil
     @ViewBuilder let findBar: () -> FindBar
 
@@ -510,17 +514,45 @@ struct ChatBottomStackView<FindBar: View>: View {
 
     var body: some View {
         let p = chromeCoordinator.visualProgress
+        let isImmersiveControls = p >= 0.5
         let fabAlpha = max(0, min(1, (Double(p) - 0.45) / 0.55))
         let budget = sharedCardBudget
         ZStack(alignment: .bottom) {
             VStack(spacing: 0) {
-                PetPerchSpace(
-                    face: nil,
-                    viewport: CGSize(
-                        width: viewportMetrics.size.width,
-                        height: hostViewportHeight > 0 ? hostViewportHeight : viewportMetrics.size.height
-                    )
-                )
+                ZStack(alignment: .bottom) {
+                    VStack(spacing: 0) {
+                        if topHitHeadroom > 0 {
+                            Color.clear
+                                .frame(height: topHitHeadroom)
+                                .allowsHitTesting(false)
+                                .accessibilityHidden(true)
+                        }
+                        PetPerchSpace(
+                            face: nil,
+                            viewport: CGSize(
+                                width: viewportMetrics.size.width,
+                                height: hostViewportHeight > 0 ? hostViewportHeight : viewportMetrics.size.height
+                            )
+                        )
+                    }
+                    if topHitHeadroom > 0 {
+                        ChatDockedJumpOverlaySlot(
+                            chatKey: chat.key,
+                            team: team,
+                            asker: asker,
+                            chrome: chrome,
+                            petPerch: petPerch,
+                            inHistory: historyInView,
+                            followState: followState,
+                            useNegativeOffset: false,
+                            onJumpHitRectChanged: { rect in
+                                onHitRectChanged?(1, rect)
+                            },
+                            onLatest: onReturnToLatest
+                        )
+                        .padding(.bottom, Ink.Space.s)
+                    }
+                }
                 VStack(spacing: 0) {
                     ChatDockedFormSlot(
                         chatKey: chat.key,
@@ -586,6 +618,9 @@ struct ChatBottomStackView<FindBar: View>: View {
                         )
                     }
                 }
+                .onGeometryChange(for: CGRect.self) { $0.frame(in: .named("chatBottomDock")) } action: { rect in
+                    onHitRectChanged?(0, rect)
+                }
                 .background(alignment: .bottom) {
                     FrostedEdgeMist(edge: .bottom)
                         .padding(.top, -26)
@@ -594,16 +629,18 @@ struct ChatBottomStackView<FindBar: View>: View {
                         .allowsHitTesting(false)
                 }
                 .overlay(alignment: .top) {
-                    ChatDockedJumpOverlaySlot(
-                        chatKey: chat.key,
-                        team: team,
-                        asker: asker,
-                        chrome: chrome,
-                        petPerch: petPerch,
-                        inHistory: historyInView,
-                        followState: followState,
-                        onLatest: onReturnToLatest
-                    )
+                    if topHitHeadroom <= 0 {
+                        ChatDockedJumpOverlaySlot(
+                            chatKey: chat.key,
+                            team: team,
+                            asker: asker,
+                            chrome: chrome,
+                            petPerch: petPerch,
+                            inHistory: historyInView,
+                            followState: followState,
+                            onLatest: onReturnToLatest
+                        )
+                    }
                 }
                 .background(alignment: .top) {
                     ChatPetPerchAnchorView(
@@ -622,8 +659,8 @@ struct ChatBottomStackView<FindBar: View>: View {
             }
             .offset(y: calmPetMotion ? 0 : 96 * p)
             .opacity(max(0, 1 - Double(p) * 1.18))
-            .allowsHitTesting(p < 0.5)
-            .accessibilityHidden(p >= 0.5)
+            .allowsHitTesting(!isImmersiveControls)
+            .accessibilityHidden(isImmersiveControls)
 
             ChatImmersiveBottomBar(
                 chat: chat,
@@ -634,14 +671,24 @@ struct ChatBottomStackView<FindBar: View>: View {
                 onRestore: { chromeCoordinator.restore() },
                 onLatest: onReturnToLatest
             )
+            .onGeometryChange(for: CGRect.self) { $0.frame(in: .named("chatBottomDock")) } action: { rect in
+                onHitRectChanged?(2, rect)
+            }
             .frame(maxWidth: .infinity, alignment: .trailing)
             .padding(.trailing, Ink.Space.page)
             .padding(.bottom, 8 * ChatBarMetrics.scale)
             .opacity(fabAlpha)
             .offset(y: calmPetMotion ? 0 : CGFloat(1 - fabAlpha) * 12)
             .scaleEffect(calmPetMotion ? 1 : CGFloat(0.88 + 0.12 * fabAlpha))
-            .allowsHitTesting(p >= 0.5)
-            .accessibilityHidden(p < 0.5)
+            .allowsHitTesting(isImmersiveControls)
+            .accessibilityHidden(!isImmersiveControls)
+        }
+        .coordinateSpace(name: "chatBottomDock")
+        .onChange(of: topHitHeadroom, initial: true) { _, next in
+            onHitHeadroomChanged?(next)
+        }
+        .onChange(of: isImmersiveControls, initial: true) { _, next in
+            onImmersiveModeChanged?(next)
         }
         .animation(petDockMotion, value: finding)
         .confirmationDialog(L.t("chat.stopAsk"), isPresented: $askingStop, titleVisibility: .visible) {
@@ -937,6 +984,7 @@ struct ChatComposerBarView: View {
                 onListen: onListen,
                 onClearComposer: onClearComposer,
                 onRedoFrom: onRedoFrom,
+                onReturnToLatest: onReturnToLatest,
                 fileNote: fileNote,
                 outgoingText: outgoingText,
                 onOpenPrompts: onOpenPrompts,
@@ -1266,6 +1314,7 @@ private struct ChatComposerMainCard: View {
     let onListen: () -> Void
     let onClearComposer: () -> Void
     let onRedoFrom: (String, String, [Data]) -> Bool
+    var onReturnToLatest: () -> Void = {}
     let fileNote: () -> String
     let outgoingText: () -> String
     var onOpenPrompts: () -> Void = {}
@@ -1332,6 +1381,7 @@ private struct ChatComposerMainCard: View {
                 onListen: onListen,
                 onClearComposer: onClearComposer,
                 onRedoFrom: onRedoFrom,
+                onReturnToLatest: onReturnToLatest,
                 fileNote: fileNote,
                 outgoingText: outgoingText
             )
@@ -1628,6 +1678,7 @@ private struct ChatComposerAccessoryRow: View {
     let onListen: () -> Void
     let onClearComposer: () -> Void
     let onRedoFrom: (String, String, [Data]) -> Bool
+    var onReturnToLatest: () -> Void = {}
     let fileNote: () -> String
     let outgoingText: () -> String
 
@@ -1659,6 +1710,7 @@ private struct ChatComposerAccessoryRow: View {
                 onListen: onListen,
                 onClearComposer: onClearComposer,
                 onRedoFrom: onRedoFrom,
+                onReturnToLatest: onReturnToLatest,
                 fileNote: fileNote,
                 outgoingText: outgoingText
             )
@@ -1689,6 +1741,7 @@ private struct ChatComposerAccessoryRow: View {
                 onListen: onListen,
                 onClearComposer: onClearComposer,
                 onRedoFrom: onRedoFrom,
+                onReturnToLatest: onReturnToLatest,
                 fileNote: fileNote,
                 outgoingText: outgoingText
             )
@@ -1724,6 +1777,7 @@ private struct ChatActiveComposerAccessoryRow: View {
     let onListen: () -> Void
     let onClearComposer: () -> Void
     let onRedoFrom: (String, String, [Data]) -> Bool
+    var onReturnToLatest: () -> Void = {}
     let fileNote: () -> String
     let outgoingText: () -> String
 
@@ -1754,6 +1808,7 @@ private struct ChatActiveComposerAccessoryRow: View {
             onListen: onListen,
             onClearComposer: onClearComposer,
             onRedoFrom: onRedoFrom,
+            onReturnToLatest: onReturnToLatest,
             fileNote: fileNote,
             outgoingText: outgoingText
         )
@@ -1789,6 +1844,7 @@ private struct ChatComposerAccessoryCore: View {
     let onListen: () -> Void
     let onClearComposer: () -> Void
     let onRedoFrom: (String, String, [Data]) -> Bool
+    var onReturnToLatest: () -> Void = {}
     let fileNote: () -> String
     let outgoingText: () -> String
 
@@ -1883,7 +1939,8 @@ private struct ChatComposerAccessoryCore: View {
                     outgoingText: outgoingText,
                     onListen: onListen,
                     onClearComposer: onClearComposer,
-                    onRedoFrom: onRedoFrom
+                    onRedoFrom: onRedoFrom,
+                    onReturnToLatest: onReturnToLatest
                 )
             }
         }
@@ -2276,6 +2333,7 @@ private struct ChatActionButtonView: View {
     let onListen: () -> Void
     let onClearComposer: () -> Void
     let onRedoFrom: (String, String, [Data]) -> Bool
+    var onReturnToLatest: () -> Void = {}
 
     var body: some View {
         if let dictation = dictationSlot.instance {
@@ -2295,7 +2353,8 @@ private struct ChatActionButtonView: View {
                 outgoingText: outgoingText,
                 onListen: onListen,
                 onClearComposer: onClearComposer,
-                onRedoFrom: onRedoFrom
+                onRedoFrom: onRedoFrom,
+                onReturnToLatest: onReturnToLatest
             )
         } else {
             ChatActionButtonCore(
@@ -2318,7 +2377,8 @@ private struct ChatActionButtonView: View {
                 onCancelDictation: {},
                 onListen: onListen,
                 onClearComposer: onClearComposer,
-                onRedoFrom: onRedoFrom
+                onRedoFrom: onRedoFrom,
+                onReturnToLatest: onReturnToLatest
             )
         }
     }
@@ -2341,6 +2401,7 @@ private struct ChatActiveActionButtonView: View {
     let onListen: () -> Void
     let onClearComposer: () -> Void
     let onRedoFrom: (String, String, [Data]) -> Bool
+    var onReturnToLatest: () -> Void = {}
 
     var body: some View {
         ChatActionButtonCore(
@@ -2363,7 +2424,8 @@ private struct ChatActiveActionButtonView: View {
             onCancelDictation: { dictation.cancel() },
             onListen: onListen,
             onClearComposer: onClearComposer,
-            onRedoFrom: onRedoFrom
+            onRedoFrom: onRedoFrom,
+            onReturnToLatest: onReturnToLatest
         )
     }
 }
@@ -2389,6 +2451,7 @@ private struct ChatActionButtonCore: View {
     let onListen: () -> Void
     let onClearComposer: () -> Void
     let onRedoFrom: (String, String, [Data]) -> Bool
+    var onReturnToLatest: () -> Void = {}
 
     private var working: Bool {
         team.workDetail(for: chat.key).words != nil || chat.hasStreaming
@@ -2500,7 +2563,10 @@ private struct ChatActionButtonCore: View {
                 }
                 Button("中断并发送", systemImage: "bolt") {
                     Haptics.thud()
-                    if chat.sendNow(outgoingText(), photos: photos) { onClearComposer() }
+                    if chat.sendNow(outgoingText(), photos: photos) {
+                        onClearComposer()
+                        onReturnToLatest()
+                    }
                 }
                 Button("排队：这轮做完再发", systemImage: "tray") {
                     if chat.send(outgoingText(), photos: photos) { onClearComposer() }
@@ -2518,6 +2584,8 @@ private struct ChatDockedJumpOverlaySlot: View {
     let petPerch: PetPerch
     let inHistory: Bool
     let followState: ChatFollowState
+    var useNegativeOffset: Bool = true
+    var onJumpHitRectChanged: ((CGRect) -> Void)? = nil
     let onLatest: () -> Void
 
     private var hasInlineAsk: Bool {
@@ -2537,6 +2605,8 @@ private struct ChatDockedJumpOverlaySlot: View {
             inHistory: inHistory,
             following: followState.following,
             suppressed: hasInlineAsk || hasPendingApproval,
+            useNegativeOffset: useNegativeOffset,
+            onJumpHitRectChanged: onJumpHitRectChanged,
             onLatest: onLatest
         )
         .padding(.horizontal, Ink.Space.page)

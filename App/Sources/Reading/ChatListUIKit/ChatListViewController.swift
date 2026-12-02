@@ -120,15 +120,77 @@ final class ChatScrollLockingCollectionView: UICollectionView {
     }
 }
 
+/// Pure hit-testing & height-accounting policy for the UIKit-hosted bottom dock container.
+/// Reserves transparent top headroom above the composer so the floating `↓` jump button always stays
+/// inside both `PassThroughBottomDockContainerView.bounds` and `_UIHostingView.bounds` (even when
+/// the desk pet is hidden or small), while passing all non-button touches straight through to `UICollectionView`.
+enum ChatBottomDockHitPolicy {
+    @MainActor
+    static var jumpHitHeadroom: CGFloat {
+        ceil(ChatBarMetrics.jumpSize + Ink.Space.s + 12 * ChatBarMetrics.scale)
+    }
+
+    nonisolated static func measuredDockHeight(containerHeight: CGFloat, hitHeadroom: CGFloat) -> CGFloat {
+        max(0, containerHeight.rounded(.up) - max(0, hitHeadroom))
+    }
+
+    nonisolated static func visualDockFrame(containerFrame: CGRect, hitHeadroom: CGFloat) -> CGRect {
+        let trim = max(0, min(hitHeadroom, containerFrame.height))
+        return CGRect(
+            x: containerFrame.minX,
+            y: containerFrame.minY + trim,
+            width: containerFrame.width,
+            height: max(0, containerFrame.height - trim)
+        )
+    }
+
+    /// Slots: `0` = composer/forms stack, `1` = floating latest `↓` button, `2` = immersive bottom bar.
+    nonisolated static func shouldAcceptHit(
+        at pointInHost: CGPoint,
+        hostBounds: CGRect,
+        hitHeadroom: CGFloat,
+        isImmersiveControls: Bool,
+        interactiveRects: [Int: CGRect]
+    ) -> Bool {
+        guard hostBounds.contains(pointInHost) else { return false }
+        if isImmersiveControls {
+            guard let immersiveRect = interactiveRects[2], !immersiveRect.isEmpty else { return false }
+            return immersiveRect.insetBy(dx: -4, dy: -4).contains(pointInHost)
+        }
+        if let jumpRect = interactiveRects[1], !jumpRect.isEmpty,
+           jumpRect.insetBy(dx: -4, dy: -4).contains(pointInHost) {
+            return true
+        }
+        if let composerRect = interactiveRects[0], !composerRect.isEmpty {
+            return composerRect.insetBy(dx: -2, dy: -2).contains(pointInHost)
+        }
+        return pointInHost.y >= max(0, hitHeadroom)
+    }
+}
+
 /// Pass-through container hosting the same-host SwiftUI bottom composer above `UICollectionView`.
-/// Transparent areas fall through straight to the full-screen `UICollectionView` below.
+/// Transparent areas above the composer fall through straight to the full-screen `UICollectionView` below,
+/// while keeping the floating `↓` button inside the hit-testable coordinate bounds.
 private final class PassThroughBottomDockContainerView: UIView {
+    weak var hostView: UIView?
     var onMeasuredHeightChanged: ((CGFloat) -> Void)?
+    var interactiveRects: [Int: CGRect] = [:]
+    var isImmersiveControls = false
+    var hitHeadroom: CGFloat = 0 {
+        didSet {
+            guard abs(hitHeadroom - oldValue) > 0.5 else { return }
+            reportMeasuredHeightIfNeeded()
+        }
+    }
     private var lastReportedHeight: CGFloat = 0
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        let h = bounds.height.rounded(.up)
+        reportMeasuredHeightIfNeeded()
+    }
+
+    private func reportMeasuredHeightIfNeeded() {
+        let h = ChatBottomDockHitPolicy.measuredDockHeight(containerHeight: bounds.height, hitHeadroom: hitHeadroom)
         if abs(h - lastReportedHeight) > 0.5 {
             lastReportedHeight = h
             onMeasuredHeightChanged?(h)
@@ -138,6 +200,17 @@ private final class PassThroughBottomDockContainerView: UIView {
     override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
         let hit = super.hitTest(point, with: event)
         guard let hit, hit !== self else { return nil }
+        let pointInHost = hostView.map { $0.convert(point, from: self) } ?? point
+        let hostBounds = hostView?.bounds ?? bounds
+        guard ChatBottomDockHitPolicy.shouldAcceptHit(
+            at: pointInHost,
+            hostBounds: hostBounds,
+            hitHeadroom: hitHeadroom,
+            isImmersiveControls: isImmersiveControls,
+            interactiveRects: interactiveRects
+        ) else {
+            return nil
+        }
         return hit
     }
 }
@@ -594,6 +667,14 @@ final class ChatListViewController: UIViewController, UICollectionViewDelegate, 
         interactiveKeyboardPostDragDeadline = 0
         cancelSmoothJump()
         flickAccelerator.resetAfterDecelerationEnded()
+        if isTrackingUserScroll || scrollArbiter.isUserTouchScrolling {
+            isTrackingUserScroll = false
+            scrollArbiter.endUserTouchScroll(shouldPinToBottom: isPinnedToBottom)
+            actions.onScrollPhaseChanged("静止")
+            actions.onTouchScrollingChanged(false, false)
+            actions.chat.setBrowsingHistory(false)
+            actions.onScrollingChanged(false)
+        }
         stopInsetDisplayLink()
         cancelAllSendFlightOverlays()
         clearReplyPerchClearance()
@@ -637,6 +718,7 @@ final class ChatListViewController: UIViewController, UICollectionViewDelegate, 
         let container = PassThroughBottomDockContainerView()
         container.backgroundColor = .clear
         container.clipsToBounds = false
+        container.hitHeadroom = ChatBottomDockHitPolicy.jumpHitHeadroom
         container.translatesAutoresizingMaskIntoConstraints = false
         container.onMeasuredHeightChanged = { [weak self] height in
             guard let self, !self.isDismantled else { return }
@@ -676,6 +758,7 @@ final class ChatListViewController: UIViewController, UICollectionViewDelegate, 
             host.view.bottomAnchor.constraint(equalTo: container.bottomAnchor),
         ])
         host.didMove(toParent: self)
+        container.hostView = host.view
 
         if let topEdge = topEdgeContainerView {
             view.bringSubviewToFront(topEdge)
@@ -685,6 +768,18 @@ final class ChatListViewController: UIViewController, UICollectionViewDelegate, 
         bottomDockHostingController = host
         bottomDockDockedConstraint = docked
         bottomDockManualBottomConstraint = manual
+    }
+
+    func updateBottomDockHitHeadroom(_ headroom: CGFloat) {
+        bottomDockContainerView?.hitHeadroom = max(0, headroom)
+    }
+
+    func updateBottomDockHitRect(_ slot: Int, rect: CGRect) {
+        bottomDockContainerView?.interactiveRects[slot] = rect
+    }
+
+    func updateBottomDockImmersiveControls(_ immersive: Bool) {
+        bottomDockContainerView?.isImmersiveControls = immersive
     }
 
     func updateTopBarHitRect(_ slot: Int, rect: CGRect) {
@@ -1588,6 +1683,7 @@ final class ChatListViewController: UIViewController, UICollectionViewDelegate, 
         guard let prev else { return }
 
         if prev.isEquivalent(to: next) {
+            performPendingLatestJump()
             return
         }
 
@@ -1614,6 +1710,7 @@ final class ChatListViewController: UIViewController, UICollectionViewDelegate, 
 
         if !structuralChanged {
             applyInPlaceUpdates(prev: prev, next: next, nextRowMap: nextRowMap)
+            performPendingLatestJump()
             return
         }
 
@@ -2053,7 +2150,7 @@ final class ChatListViewController: UIViewController, UICollectionViewDelegate, 
                   prependedCount == 0,
                   !switchedHistoryView,
                   next.chatKey == prev.chatKey,
-                  next.rows.count == prev.rows.count + 1,
+                  next.rows.count > prev.rows.count,
                   let lastRow = next.rows.last,
                   lastRow.line.kind == .user,
                   oldRowMap[lastRow.line.id] == nil else { return nil }
@@ -2179,6 +2276,9 @@ final class ChatListViewController: UIViewController, UICollectionViewDelegate, 
 
     private static func emptyContentChanged(prev: ChatListState, next: ChatListState) -> Bool {
         guard prev.loaded == next.loaded,
+              prev.working == next.working,
+              prev.isCompressing == next.isCompressing,
+              prev.queuedItems.isEmpty == next.queuedItems.isEmpty,
               prev.reach == next.reach,
               prev.emptyPetState == next.emptyPetState,
               prev.starters.count == next.starters.count else {
@@ -2720,7 +2820,8 @@ final class ChatListViewController: UIViewController, UICollectionViewDelegate, 
               frame.minY.isFinite, frame.height.isFinite, frame.height > 1,
               abs(frame.minY - dock.frame.minY) > 0.25 || abs(frame.height - dock.frame.height) > 0.25
         else { return nil }
-        return frame
+        let visual = ChatBottomDockHitPolicy.visualDockFrame(containerFrame: frame, hitHeadroom: dock.hitHeadroom)
+        return visual.height > 1 ? visual : nil
     }
 
     private var isKeyboardTransitionOrPostDragActive: Bool {
@@ -3471,23 +3572,61 @@ final class ChatListViewController: UIViewController, UICollectionViewDelegate, 
     func requestLatestJump() {
         pendingLatestJump = true
         pendingScrollRequest = nil
-        if isViewLoaded, collectionView.isDecelerating, !collectionView.isDragging {
-            collectionView.stopScrollingAndZooming()
-            if isTrackingUserScroll && !collectionView.isDecelerating {
-                handleUserScrollEnded(collectionView)
+        var bypassDeceleratingCheck = false
+        if isViewLoaded, collectionView != nil, !collectionView.isDragging {
+            if collectionView.isDecelerating || isTrackingUserScroll || scrollArbiter.isUserTouchScrolling {
+                collectionView.stopScrollingAndZooming()
+                let wasProgrammatic = isProgrammaticScroll
+                isProgrammaticScroll = true
+                collectionView.setContentOffset(collectionView.contentOffset, animated: false)
+                isProgrammaticScroll = wasProgrammatic
+                endUserScrollForExplicitJump()
+                bypassDeceleratingCheck = true
             }
         }
-        performPendingLatestJump()
+        performPendingLatestJump(ignoreDeceleratingFlag: bypassDeceleratingCheck)
+    }
+
+    private func endUserScrollForExplicitJump() {
+        isTrackingUserScroll = false
+        flickAccelerator.resetAfterDecelerationEnded()
+        actions.onScrollPhaseChanged("静止")
+        actions.onTouchScrollingChanged(false, false)
+        actions.chat.setBrowsingHistory(false)
+        actions.onScrollingChanged(false)
+        scrollArbiter.endUserTouchScroll(shouldPinToBottom: true)
+        bottomDockFocusBridge?.suppressFocusHaptic = false
+        if insetDisplayLink != nil && !isKeyboardTransitionOrPostDragActive {
+            stopInsetDisplayLink()
+            updateCollectionInsetsIfNeeded()
+        }
+        actions.onScrollEnded()
+    }
+
+    private func revealSettlingAssistantCellsImmediately() {
+        settlingRevealID = nil
+        lastKnownRevealLimit = nil
+        pendingRevealTransfers.removeAll()
+        for cell in collectionView.visibleCells {
+            (cell as? ChatAssistantCell)?.revealAll()
+        }
     }
 
     @discardableResult
-    private func performPendingLatestJump() -> Bool {
+    private func performPendingLatestJump(ignoreDeceleratingFlag: Bool = false) -> Bool {
+        let touchBlocked = ignoreDeceleratingFlag ? (collectionView?.isDragging ?? false) : isUserTouchScrolling
         guard pendingLatestJump, !isDismantled, isViewLoaded, collectionView.bounds.width > 0,
-              currentState?.historyInView == false, !isUserTouchScrolling else { return false }
+              currentState?.historyInView == false, !touchBlocked else { return false }
         pendingLatestJump = false
         cancelSmoothJump()
         clearAllSelections()
+        if scrollArbiter.isUserTouchScrolling && !collectionView.isDragging {
+            scrollArbiter.endUserTouchScroll(shouldPinToBottom: true)
+        }
         scrollArbiter.setTextSelectionActive(false)
+        if currentState?.hasStreaming != true {
+            revealSettlingAssistantCellsImmediately()
+        }
         _ = scrollArbiter.beginExplicitJump()
         isPinnedToBottom = true
         collectionView.layoutIfNeeded()
@@ -3605,7 +3744,15 @@ final class ChatListViewController: UIViewController, UICollectionViewDelegate, 
         }
         if let id = settlingRevealID,
            state.rows.last(where: { $0.line.kind == .user || $0.line.kind == .bot })?.line.id == id {
-            return (.line(id), id)
+            if pendingRevealTransfers[id] != nil {
+                return (.line(id), id)
+            }
+            if let section = itemIndexByID[.line(id)],
+               let cell = collectionView?.cellForItem(at: IndexPath(item: 0, section: section)) as? ChatAssistantCell,
+               cell.hasActiveReveal {
+                return (.line(id), id)
+            }
+            return nil
         }
         return nil
     }
@@ -3997,6 +4144,34 @@ final class ChatListViewController: UIViewController, UICollectionViewDelegate, 
         publishVisibleAndFooterMetricsNow()
     }
 
+    nonisolated static func shouldAutoLoadEarlier(
+        isProgrammaticScroll: Bool,
+        isInHostUpdate: Bool,
+        touching: Bool,
+        isDragging: Bool,
+        isPinnedToBottom: Bool,
+        isLoadingEarlierRequest: Bool,
+        hasActiveSelection: Bool,
+        canLoadEarlier: Bool,
+        movingUp: Bool,
+        distanceFromTop: CGFloat,
+        elapsedSinceLastAutoPrepend: CFTimeInterval
+    ) -> Bool {
+        guard !isProgrammaticScroll,
+              !isInHostUpdate,
+              touching,
+              !isLoadingEarlierRequest,
+              !hasActiveSelection,
+              canLoadEarlier,
+              distanceFromTop < 240,
+              elapsedSinceLastAutoPrepend > 0.35 else {
+            return false
+        }
+        let pullingPastTop = isDragging && distanceFromTop < -4
+        guard movingUp || pullingPastTop else { return false }
+        return !isPinnedToBottom || pullingPastTop
+    }
+
     func scrollViewDidScroll(_ scrollView: UIScrollView) {
         guard hasPerformedInitialScroll, !isDismantled else { return }
 
@@ -4066,16 +4241,19 @@ final class ChatListViewController: UIViewController, UICollectionViewDelegate, 
 
         let distanceFromTop = currentY + insets.top
         let movingUp = currentY < prevY
-        if !isProgrammaticScroll,
-           !isInHostUpdate,
-           touching,
-           !isPinnedToBottom,
-           !isLoadingEarlierRequest,
-           selectingOwnerIDs.isEmpty,
-           (currentState?.canLoadEarlier ?? false),
-           movingUp,
-           distanceFromTop < 240,
-           CACurrentMediaTime() - lastAutoPrependTime > 0.35 {
+        if Self.shouldAutoLoadEarlier(
+            isProgrammaticScroll: isProgrammaticScroll,
+            isInHostUpdate: isInHostUpdate,
+            touching: touching,
+            isDragging: scrollView.isDragging,
+            isPinnedToBottom: isPinnedToBottom,
+            isLoadingEarlierRequest: isLoadingEarlierRequest,
+            hasActiveSelection: !selectingOwnerIDs.isEmpty,
+            canLoadEarlier: currentState?.canLoadEarlier ?? false,
+            movingUp: movingUp,
+            distanceFromTop: distanceFromTop,
+            elapsedSinceLastAutoPrepend: CACurrentMediaTime() - lastAutoPrependTime
+        ) {
             lastAutoPrependTime = CACurrentMediaTime()
             requestLoadEarlier()
         }
