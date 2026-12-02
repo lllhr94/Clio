@@ -874,7 +874,7 @@ struct ProseView: View {
             reduceMotion: reduceMotion,
             inlineVisuals: inlineVisuals
         )
-        let blocks = streaming ? Prose.parse(Prose.mend(text)) : ParsedCache.blocks(text)
+        let blocks = streaming ? Prose.parse(Prose.mend(text), streaming: true) : ParsedCache.blocks(text)
         // Paragraphs a little under one line apart, as in the reading apps that read best.
         VStack(alignment: .leading, spacing: style.paragraphGap) {
             ForEach(Array(blocks.enumerated()), id: \.offset) { index, block in
@@ -905,7 +905,7 @@ struct StreamingProse: View {
 
     var body: some View {
         let style = envStyle ?? ProseStyle.current(dark: scheme == .dark, reduceMotion: reduceMotion)
-        let blocks = scanner.receivedBytes == 0 ? Prose.parse(Prose.mend(text)) : sealed + tail
+        let blocks = scanner.receivedBytes == 0 ? Prose.parse(Prose.mend(text), streaming: true) : sealed + tail
         ReplyProseLayout(text: text, blocks: blocks, style: style, streaming: true)
             .onChange(of: text, initial: true) { _, new in
                 // A shortened stream starts over; the caller gives every new reply its own identity.
@@ -919,7 +919,7 @@ struct StreamingProse: View {
                 for source in scanner.finished.dropFirst(count) {
                     sealed.append(contentsOf: ParsedCache.blocks(source))
                 }
-                tail = Prose.parse(Prose.mend(scanner.tail))
+                tail = Prose.parse(Prose.mend(scanner.tail), streaming: true)
             }
     }
 }

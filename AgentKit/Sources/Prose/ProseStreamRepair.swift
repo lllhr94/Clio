@@ -35,7 +35,7 @@ public enum ProseStreamRepairCore {
         var inFence = false
         var fenceChar: Character = "`"
         var fenceLen = 0
-        var nativeVisualFence = false
+        var preservesFence = false
 
         for line in lines.dropLast() {
             let trimmed = line.drop(while: { $0 == " " })
@@ -51,7 +51,9 @@ public enum ProseStreamRepairCore {
                         fenceLen = fl
                         let language = rest.trimmingCharacters(in: .whitespaces)
                             .prefix { !$0.isWhitespace }
-                        nativeVisualFence = InlineVisualDetector.isNativeFence(String(language))
+                        let name = String(language).lowercased()
+                        preservesFence = InlineVisualDetector.isNativeFence(name)
+                            || InlineVisualDetector.isCanvasFence(name) || name == "html"
                     }
                 }
             } else {
@@ -70,7 +72,7 @@ public enum ProseStreamRepairCore {
         var withheld = ""
         var working = raw
 
-        if inFence && nativeVisualFence {
+        if inFence && preservesFence {
             return ProseRepairOutput(repaired: raw, withheldSuffix: "", appliedClosers: [])
         }
 

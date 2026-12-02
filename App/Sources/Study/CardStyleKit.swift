@@ -1,3 +1,4 @@
+import Prose
 import Foundation
 
 enum CardStyleKit {
@@ -27,55 +28,7 @@ enum CardStyleKit {
         }
     }
 
-    private static let tokens = try! NSRegularExpression(
-        pattern: #"<!--[\s\S]*?(?:--!?>|$)|<![^>]*>|<\?[^>]*>|</?([a-z][^\t\n\f\r />]*)(?:\"[^\"]*\"|'[^']*'|[^'\">])*>"#,
-        options: .caseInsensitive
-    )
-    private static let attributes = try! NSRegularExpression(
-        pattern: #"[^\t\n\f\r />=]+(?:[\t\n\f\r ]*=[\t\n\f\r ]*(?:\"([^\"]*)\"|'([^']*)'|([^\t\n\f\r >]+)))?"#
-    )
-    private static let rawText: Set<String> = [
-        "script", "style", "textarea", "title", "xmp", "iframe", "noembed", "noframes", "noscript"
-    ]
-
-    static func isOptedIn(_ html: String) -> Bool {
-        let source = html as NSString
-        let length = source.length
-        var cursor = 0
-        var inert: [String] = []
-        while cursor < length, let token = tokens.firstMatch(in: html, range: NSRange(location: cursor, length: length - cursor)) {
-            cursor = NSMaxRange(token.range)
-            let nameRange = token.range(at: 1)
-            guard nameRange.location != NSNotFound else { continue }
-            let name = source.substring(with: nameRange).lowercased()
-            let closing = source.character(at: token.range.location + 1) == 47
-            if ["template", "svg", "math"].contains(name) {
-                if closing {
-                    if inert.last == name { inert.removeLast() }
-                } else if name == "template" || source.character(at: cursor - 2) != 47 {
-                    inert.append(name)
-                }
-            }
-            if !closing && name == "plaintext" { return false }
-            if !closing && rawText.contains(name) {
-                let end = try! NSRegularExpression(pattern: "</\(name)(?=[\\t\\n\\f\\r />])[^>]*>", options: .caseInsensitive)
-                guard let match = end.firstMatch(in: html, range: NSRange(location: cursor, length: length - cursor)) else { return false }
-                cursor = NSMaxRange(match.range)
-                continue
-            }
-            guard !closing, name == "meta", inert.isEmpty else { continue }
-            let start = NSMaxRange(nameRange)
-            var fields: [String: String] = [:]
-            for field in attributes.matches(in: html, range: NSRange(location: start, length: cursor - start - 1)) {
-                let key = source.substring(with: field.range).prefix { !" \t\r\n\u{000C}=".contains($0) }.lowercased()
-                guard fields[key] == nil else { continue }
-                let value = (1...3).map { field.range(at: $0) }.first { $0.location != NSNotFound }
-                fields[key] = value.map { source.substring(with: $0) } ?? ""
-            }
-            if fields["name"]?.lowercased() == "clio-card", fields["content"] == "1" { return true }
-        }
-        return false
-    }
+    static func isOptedIn(_ html: String) -> Bool { InlineVisualDetector.isOptedIn(html) }
 
     static func injection(theme: Theme) -> String {
         "<style>\(theme.variables)\(css)</style><script>\(javascript)</script>"

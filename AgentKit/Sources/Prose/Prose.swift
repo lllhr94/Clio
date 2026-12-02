@@ -48,14 +48,14 @@ public enum Prose {
         }
     }
 
-    public static func parse(_ text: String) -> [Block] {
+    public static func parse(_ text: String, streaming: Bool = false) -> [Block] {
         var lines = text.replacingOccurrences(of: "\r\n", with: "\n").components(separatedBy: "\n")[...]
-        return parse(&lines)
+        return parse(&lines, streaming: streaming)
     }
 
     // MARK: Lines
 
-    private static func parse(_ lines: inout ArraySlice<String>, depth: Int = 0) -> [Block] {
+    private static func parse(_ lines: inout ArraySlice<String>, depth: Int = 0, streaming: Bool = false) -> [Block] {
         var blocks: [Block] = []
         var paragraph: [String] = []
         var orphanedVisualFence: (marker: Character, count: Int)?
@@ -71,6 +71,21 @@ public enum Prose {
 
             if trimmed.isEmpty {
                 flush()
+                lines = lines.dropFirst()
+                continue
+            }
+
+            if depth == 0, !line.hasPrefix("    "), !line.hasPrefix("\t"),
+               trimmed.hasPrefix(InlineVisualDetector.widgetDirective) {
+                flush()
+                let json = String(trimmed.dropFirst(InlineVisualDetector.widgetDirective.count))
+                if streaming && lines.count == 1 {
+                    blocks.append(.code(language: "clio-card", text: "", closed: false))
+                } else if let html = InlineVisualDetector.widgetHTML(json) {
+                    blocks.append(.code(language: "clio-card", text: html, closed: true))
+                } else {
+                    blocks.append(.code(language: "clio-widget", text: line, closed: true))
+                }
                 lines = lines.dropFirst()
                 continue
             }
@@ -117,6 +132,38 @@ public enum Prose {
                     orphanedVisualFence = (fence.char, fence.count)
                 }
                 continue
+            }
+
+            if let opener = fence(trimmed),
+               InlineVisualDetector.isCanvasFence(opener.language) || opener.language.lowercased() == "html" {
+                let bodyLines = lines.dropFirst()
+                let closer = bodyLines.firstIndex {
+                    isClosingFence($0.trimmingCharacters(in: .whitespaces), marker: opener.char, count: opener.count)
+                }
+                let prefix = bodyLines[..<(closer ?? bodyLines.endIndex)]
+                let markedHTML = opener.language.lowercased() == "html"
+                    && InlineVisualDetector.isOptedIn(prefix.joined(separator: "\n"))
+                if InlineVisualDetector.isCanvasFence(opener.language) || markedHTML {
+                    if let closer {
+                        flush()
+                        blocks.append(.code(language: opener.language, text: prefix.joined(separator: "\n"), closed: true))
+                        lines = lines[lines.index(after: closer)...]
+                        continue
+                    }
+                    let boundary = prefix.indices.first { index in
+                        let line = prefix[index].trimmingCharacters(in: .whitespaces)
+                        guard index > prefix.startIndex else { return false }
+                        let previous = prefix[prefix.index(before: index)].trimmingCharacters(in: .whitespaces)
+                        return fence(line) != nil || line.hasPrefix(InlineVisualDetector.widgetDirective)
+                            || (previous.isEmpty && (heading(line) != nil || line.hasPrefix("- ") || line.hasPrefix("> ")))
+                    } ?? prefix.endIndex
+                    flush()
+                    let pending = streaming && boundary == prefix.endIndex
+                    blocks.append(.code(language: pending ? "clio-card" : "clio-widget",
+                                        text: prefix[..<boundary].joined(separator: "\n"), closed: !pending))
+                    lines = lines[boundary...]
+                    continue
+                }
             }
 
             if let fence = fence(trimmed) {

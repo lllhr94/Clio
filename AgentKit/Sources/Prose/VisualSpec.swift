@@ -433,6 +433,24 @@ public enum InlineVisualPayload: Equatable, Hashable, Sendable {
 public enum InlineVisualDetector {
     public static let chartDirective = "clio-chart:"
 
+    public static let widgetDirective = "clio-widget:"
+
+    static func isCanvasFence(_ language: String) -> Bool {
+        ["clio-card", "clio-html", "svg", "mermaid"].contains(language.lowercased())
+    }
+
+    struct Widget: Decodable {
+        let html: String
+    }
+
+    static func widgetHTML(_ json: String) -> String? {
+        guard json.utf8.count <= 1_024_000,
+              let widget = try? JSONDecoder().decode(Widget.self, from: Data(json.utf8)),
+              !widget.html.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              widget.html.utf8.count <= 512_000 else { return nil }
+        return widget.html
+    }
+
     static func isNativeFence(_ language: String) -> Bool {
         ["clio-visual", "visual", "chart", "clio-chart"].contains(language.lowercased())
     }
@@ -473,7 +491,7 @@ public enum InlineVisualDetector {
             return .canvas(.html, source: trimmed)
 
         case "html":
-            guard looksLikeVisualHTML(trimmed) else { return nil }
+            guard isOptedIn(trimmed) else { return nil }
             if !closed {
                 return .streaming(label: "正在绘制交互画布…", badge: "交互图")
             }
@@ -485,17 +503,54 @@ public enum InlineVisualDetector {
         }
     }
 
-    /// Distinguishes self-contained visual HTML cards/widgets from short HTML code examples.
-    private static func looksLikeVisualHTML(_ trimmed: String) -> Bool {
-        let lower = trimmed.lowercased()
-        if lower.contains("clio-card") || lower.contains("data-clio-chart") || lower.contains("data-clio-calculate") {
-            return true
+    private static let tokens = try! NSRegularExpression(
+        pattern: #"<!--[\s\S]*?(?:--!?>|$)|<![^>]*>|<\?[^>]*>|</?([a-z][^\t\n\f\r />]*)(?:\"[^\"]*\"|'[^']*'|[^'\">])*>"#,
+        options: .caseInsensitive
+    )
+    private static let attributes = try! NSRegularExpression(
+        pattern: #"[^\t\n\f\r />=]+(?:[\t\n\f\r ]*=[\t\n\f\r ]*(?:\"([^\"]*)\"|'([^']*)'|([^\t\n\f\r >]+)))?"#
+    )
+    private static let rawText: Set<String> = [
+        "script", "style", "textarea", "title", "xmp", "iframe", "noembed", "noframes", "noscript"
+    ]
+
+    public static func isOptedIn(_ html: String) -> Bool {
+        let source = html as NSString
+        let length = source.length
+        var cursor = 0
+        var inert: [String] = []
+        while cursor < length, let token = tokens.firstMatch(in: html, range: NSRange(location: cursor, length: length - cursor)) {
+            cursor = NSMaxRange(token.range)
+            let nameRange = token.range(at: 1)
+            guard nameRange.location != NSNotFound else { continue }
+            let name = source.substring(with: nameRange).lowercased()
+            let closing = source.character(at: token.range.location + 1) == 47
+            if ["template", "svg", "math"].contains(name) {
+                if closing {
+                    if inert.last == name { inert.removeLast() }
+                } else if name == "template" || source.character(at: cursor - 2) != 47 {
+                    inert.append(name)
+                }
+            }
+            if !closing && name == "plaintext" { return false }
+            if !closing && rawText.contains(name) {
+                let end = try! NSRegularExpression(pattern: "</\(name)(?=[\\t\\n\\f\\r />])[^>]*>", options: .caseInsensitive)
+                guard let match = end.firstMatch(in: html, range: NSRange(location: cursor, length: length - cursor)) else { return false }
+                cursor = NSMaxRange(match.range)
+                continue
+            }
+            guard !closing, name == "meta", inert.isEmpty else { continue }
+            let start = NSMaxRange(nameRange)
+            var fields: [String: String] = [:]
+            for field in attributes.matches(in: html, range: NSRange(location: start, length: cursor - start - 1)) {
+                let key = source.substring(with: field.range).prefix { !" \t\r\n\u{000C}=".contains($0) }.lowercased()
+                guard fields[key] == nil else { continue }
+                let value = (1...3).map { field.range(at: $0) }.first { $0.location != NSNotFound }
+                fields[key] = value.map { source.substring(with: $0) } ?? ""
+            }
+            if fields["name"]?.lowercased() == "clio-card", fields["content"] == "1" { return true }
         }
-        let lineCount = trimmed.split(separator: "\n", omittingEmptySubsequences: false).count
-        guard lineCount >= 6 else { return false }
-        let hasVisualElement = lower.contains("<svg") || lower.contains("<canvas")
-            || (lower.contains("<style") && (lower.contains("<div") || lower.contains("<section") || lower.contains("<table")))
-        return hasVisualElement
+        return false
     }
 
     public static func parseVisualSpec(_ raw: String) -> VisualCardSpec? {
