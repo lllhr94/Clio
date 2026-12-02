@@ -185,6 +185,7 @@ private enum DraftAttachments {
 @MainActor
 private final class FlowFixture {
     var pasteTask: Task<Void, Never>?
+    var preparingLongPaste = false
     var draft = "你好"
     var photos = ["photo"]
     var files = ["file"]
@@ -799,6 +800,10 @@ private enum ChatFlowTests {
         let large = String(repeating: "👋🏽", count: 2501)
         try check(DraftInput.longInsertion(from: "首尾", to: "首" + large + "尾"), large, "A large Unicode paste inside a draft")
         try check(DraftInput.longInsertion(from: "首尾", to: "首👋🏽尾"), nil, "An ordinary edit is not a paste")
+        let chinese = String(repeating: "字", count: 900)
+        try check(DraftInput.longInsertion(from: "首尾", to: "首" + chinese + "尾"), chinese, "The paste threshold uses UTF-8 bytes")
+        let alreadyLong = String(repeating: "字", count: 1500)
+        try check(DraftInput.longInsertion(from: alreadyLong, to: alreadyLong + "尾"), nil, "Typing one character in a long draft stays inline")
     }
 
     @MainActor

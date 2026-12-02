@@ -62,7 +62,7 @@ extension ChatPage {
             roaming: $roaming,
             followState: followState,
             onPresentApproval: { approval in presentApproval(approval) },
-            onToEnd: { toEnd() }
+            onToEnd: returnToLatest
         )
     }
 
@@ -123,7 +123,7 @@ extension ChatPage {
             files: $files,
             importingFileCount: importingFileCount,
             onPresentApproval: { approval in presentApproval(approval) },
-            onToEnd: { toEnd() },
+            onToEnd: returnToLatest,
             onReturnToLatest: returnToLatest,
             onClearComposer: clearComposer,
             onListen: listen,
@@ -223,16 +223,30 @@ extension ChatPage {
     func returnToLatest() {
         Haptics.light()
         chromeCoordinator.restore()
-        chromeCoordinator.markProgrammaticScroll(duration: 0.35)
+        chromeCoordinator.markProgrammaticScroll(duration: 0.45)
+        followPending?.cancel()
+        followPending = nil
+        settleEnd?.cancel()
         settleJump?.cancel()
+        viewport.advanceNavigation()
         viewport.recordJump("回到最新")
+        let leavingHistory = historyPage != nil
+        historyPage = nil
         following = true
         jumpedTo = nil
-        if historyPage == nil {
-            toEnd(animated: true)
+        if useUIKitChatList {
+            listProxy.scrollToLatest()
+        } else if leavingHistory {
+            // Let the live rows replace the search page before scrolling to its footer.
+            let generation = viewport.navigationGeneration
+            followPending = Task { @MainActor in
+                defer { if !Task.isCancelled { followPending = nil } }
+                do { try await Task.sleep(for: .milliseconds(32)) } catch { return }
+                guard generation == viewport.navigationGeneration else { return }
+                toEnd(animated: true, explicit: true)
+            }
         } else {
-            historyPage = nil
-            followToEnd()
+            toEnd(animated: true, explicit: true)
         }
     }
 
@@ -323,8 +337,8 @@ extension ChatPage {
         Int((ClioSmoothScrollSpring.defaultDuration * 1_000).rounded(.up)) + 50
     }
 
-    func toEnd(animated: Bool = false) {
-        guard historyPage == nil, selecting.isEmpty, let scroller,
+    func toEnd(animated: Bool = false, explicit: Bool = false) {
+        guard historyPage == nil, explicit || selecting.isEmpty, let scroller,
               animated || !listProxy.isSmoothJumpActive else { return }
         chromeCoordinator.markProgrammaticScroll(duration: animated ? 0.45 : 0.16)
         settleJump?.cancel()
@@ -455,7 +469,11 @@ struct ChatBottomStackView<FindBar: View>: View {
     private var estimatedComposerHeight: CGFloat {
         var h = ChatBarMetrics.height + 16 * UIScale.factor
         if !photos.isEmpty { h += 64 }
-        if !files.isEmpty || importingFileCount > 0 { h += 38 }
+        if files.contains(where: PastedTextAttachment.path) {
+            h += PastedTextAttachment.cardHeight(scale: UIScale.factor) + Ink.Space.s
+        } else if !files.isEmpty || importingFileCount > 0 {
+            h += 38
+        }
         if quote != nil || editing != nil { h += 34 }
         return h
     }
@@ -1506,6 +1524,7 @@ private struct ChatComposerPhotoThumb: View {
 private struct ChatComposerFilesRow: View {
     @Binding var files: [String]
     var importingCount: Int = 0
+    @State private var reading: ChatPage.ReadingFile?
 
     var body: some View {
         if !files.isEmpty || importingCount > 0 {
@@ -1527,33 +1546,57 @@ private struct ChatComposerFilesRow: View {
                         .accessibilityLabel(L.format("chat.importingFiles", importingCount))
                     }
                     ForEach(files, id: \.self) { path in
-                        HStack(spacing: 4) {
-                            Image(systemName: "doc")
-                                .font(.system(size: Ink.Size.small))
-                                .layoutPriority(1)
-                            Text((path as NSString).lastPathComponent)
-                                .font(.system(size: Ink.Size.small, weight: .medium))
-                                .lineLimit(1)
-                                .truncationMode(.middle)
-                            Button {
-                                withAnimation(Ink.Motion.settle) { files.removeAll { $0 == path } }
-                            } label: {
-                                Image(systemName: "xmark").font(.system(size: Ink.Size.micro, weight: .bold))
+                        if PastedTextAttachment.path(path) {
+                            HStack(spacing: Ink.Space.xs) {
+                                PastedTextCard(path: path) {
+                                    if let url = Workspace.resolve(path) {
+                                        reading = ChatPage.ReadingFile(url: url)
+                                    }
+                                }
+                                .frame(width: 200 * UIScale.factor)
+                                Button {
+                                    withAnimation(Ink.Motion.settle) { files.removeAll { $0 == path } }
+                                } label: {
+                                    Image(systemName: "xmark")
+                                        .font(.system(size: Ink.Size.micro, weight: .bold))
+                                        .foregroundStyle(Ink.inkSoft)
+                                        .frame(width: Ink.Space.xxl, height: Ink.Space.xxl)
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityLabel(L.t("pasteReader.remove"))
                             }
-                            .buttonStyle(TapStyle(grow: 8))
-                            .layoutPriority(1)
-                            .accessibilityLabel("移除文件：\((path as NSString).lastPathComponent)")
+                        } else {
+                            HStack(spacing: 4) {
+                                Image(systemName: "doc")
+                                    .font(.system(size: Ink.Size.small))
+                                    .layoutPriority(1)
+                                Text((path as NSString).lastPathComponent)
+                                    .font(.system(size: Ink.Size.small, weight: .medium))
+                                    .lineLimit(1)
+                                    .truncationMode(.middle)
+                                Button {
+                                    withAnimation(Ink.Motion.settle) { files.removeAll { $0 == path } }
+                                } label: {
+                                    Image(systemName: "xmark").font(.system(size: Ink.Size.micro, weight: .bold))
+                                }
+                                .buttonStyle(TapStyle(grow: 8))
+                                .layoutPriority(1)
+                                .accessibilityLabel("移除文件：\((path as NSString).lastPathComponent)")
+                            }
+                            .foregroundStyle(Ink.ink)
+                            .padding(.horizontal, Ink.Space.m)
+                            .frame(height: 30)
+                            .frame(maxWidth: 180 * UIScale.factor)
+                            .background(Ink.mine, in: Capsule(style: .continuous))
                         }
-                        .foregroundStyle(Ink.ink)
-                        .padding(.horizontal, Ink.Space.m)
-                        .frame(height: 30)
-                        .frame(maxWidth: 180 * UIScale.factor)
-                        .background(Ink.mine, in: Capsule(style: .continuous))
                     }
                 }
                 .padding(.top, 6)
             }
             .scrollIndicators(.hidden)
+            .sheet(item: $reading) { file in
+                NavigationStack { StudyFile(url: file.url, showsDone: true) }
+            }
         }
     }
 }

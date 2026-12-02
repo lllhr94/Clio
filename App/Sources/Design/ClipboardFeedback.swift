@@ -39,6 +39,16 @@ enum ClipboardFeedback {
     }
 
     @MainActor
+    static func copyCode(_ raw: String) -> Bool {
+        guard !ChatReplyContent.isElidedPublicKey(raw) else {
+            ToastCenter.shared.show(L.t("chat.incompleteSSHPublicKey"), symbol: "key", tint: Ink.warn)
+            return false
+        }
+        copy(raw, stripInvisible: false, showToast: false)
+        return true
+    }
+
+    @MainActor
     @discardableResult
     static func copy(
         _ raw: String,

@@ -240,14 +240,15 @@ extension ChatPage {
                         }
                     }
                 }
-                if !line.text.isEmpty {
+                let pasted = PastedTextAttachment.display(line.text)
+                if !pasted.body.isEmpty {
                     let isEditing = editing == line.id
                     let userBox = SafeLineBox.resolve(
                         userSize: CGFloat(Pref.size),
                         contentMultiplier: SafeLineBox.userBubbleMultiplier(for: CGFloat(Pref.lineHeight)),
                         face: Pref.face
                     )
-                    Text(line.text)
+                    Text(pasted.body)
                         .font(Ink.face(Pref.face, userBox.effectivePointSize))
                         .foregroundStyle(Ink.ink)
                         .lineSpacing(userBox.swiftUILineSpacing)
@@ -281,6 +282,12 @@ extension ChatPage {
                                 performDeleteMessages(ids: [line.id])
                             }
                         }
+                }
+                ForEach(pasted.paths, id: \.self) { path in
+                    PastedTextCard(path: path) {
+                        if let url = Workspace.resolve(path) { reading = ReadingFile(url: url) }
+                    }
+                    .frame(maxWidth: 260 * UIScale.factor)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .trailing)
@@ -488,12 +495,13 @@ extension ChatPage {
 /// Isolated empty/loading header so `conversationContent` does not subscribe to `chat.hasStreaming` or `idleMood`.
 struct ChatEmptyStatusView<EmptyContent: View>: View {
     let chat: ChatModel
+    var waitingForFirstTurn = false
     @ViewBuilder let emptyContent: () -> EmptyContent
 
     var body: some View {
         if !chat.loaded {
             ProgressView().frame(maxWidth: .infinity)
-        } else if chat.lines.isEmpty && !chat.hasStreaming {
+        } else if chat.lines.isEmpty && !chat.hasStreaming && !waitingForFirstTurn {
             emptyContent()
         }
     }
@@ -595,6 +603,11 @@ struct ChatBotFooterRow: View {
                     }
                 }
                 Menu {
+                    if let key = ChatReplyContent.singleSSHPublicKey(in: line.text) {
+                        Button(L.t("chat.copySSHPublicKey"), systemImage: "key") {
+                            ClipboardFeedback.copy(key, stripInvisible: false)
+                        }
+                    }
                     Button("朗读", systemImage: "speaker.wave.2") { bridge.onSpeak(line.text) }
                     Button("引用追问", systemImage: "text.quote") { bridge.onQuote(line.id, line.text) }
                     Button(L.t("saveNote.title"), systemImage: "square.and.arrow.down.on.square") { bridge.onSaveNote(line.id, line.text) }

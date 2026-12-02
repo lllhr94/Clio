@@ -777,10 +777,13 @@ extension ChatPage {
     /// Keep the pasted text until its attachment is ready and the same draft is still on screen.
     func keepLongPaste(_ old: String, _ new: String) {
         pasteTask?.cancel()
+        preparingLongPaste = false
         guard !Disk.frozen, new.utf8.count > DraftInput.pasteLimit else { return }
         let largeChange = new.utf8.count - old.utf8.count > DraftInput.pasteLimit
+        preparingLongPaste = largeChange
         let revision = attachmentRevision
         pasteTask = Task {
+            defer { if !Task.isCancelled { preparingLongPaste = false } }
             if !largeChange {
                 do { try await Task.sleep(for: .milliseconds(150)) } catch { return }
             }

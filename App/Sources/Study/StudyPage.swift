@@ -1003,6 +1003,7 @@ struct StudyFile: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.displayScale) private var displayScale
     @State private var text: String?
+    @State private var originalText: String?
     @State private var csvRows: [[String]]?
     @State private var csvColumns = 0
     @State private var csvColumnChars: [Int] = []
@@ -1017,18 +1018,28 @@ struct StudyFile: View {
     @State private var quickLookURL: URL?
     @State private var transcribingAudio = false
     @State private var audioTranscript: String?
+    @State private var frameReport: PastedTextAttachment.FrameReport?
+    @State private var showingFrameReport = false
+    @State private var findRequest = 0
 
     private var ext: String { url.pathExtension.lowercased() }
+    private var isPastedText: Bool {
+        mount == nil && PastedTextAttachment.path("收件/" + url.lastPathComponent)
+            && url.deletingLastPathComponent().lastPathComponent == "收件"
+    }
     private var isArchive: Bool { ArchiveReader.isArchiveURL(url) }
     private var isStructuredDoc: Bool { DocumentExtractor.structuredExtensions.contains(ext) }
     private var isAudioFile: Bool { VoiceTranscription.isAudioURL(url) }
     private var interactive: Bool { InteractiveDocument.supports(url) }
     private var taskKey: String { (mount?.id ?? "desk") + "|" + url.path + "|\(initialPage ?? 0)" }
     private var markdown: Bool { ["md", "markdown", "txt"].contains(ext) }
+    private var copiesText: Bool { Self.copyableTextExtensions.contains(ext) }
+    nonisolated private static let copyableTextExtensions: Set<String> = ["txt", "md", "markdown", "pub", "log"]
     private var table: Bool { ["csv", "tsv"].contains(ext) }
     private var longPlainText: String? {
         // Keep the formatted preview for short snippets. A large TXT or huge Markdown dump can create thousands of prose views.
         guard let text else { return nil }
+        if isPastedText { return text }
         if ext == "txt" {
             if text.utf8.count >= 4 * 1024 || text.utf8.lazy.filter({ $0 == UInt8(ascii: "\n") }).prefix(60).count >= 60 {
                 return text
@@ -1073,11 +1084,26 @@ struct StudyFile: View {
                         .scaledToFit()
                         .containerRelativeFrame(.horizontal)
                 }
+            } else if showingFrameReport, let frameReport {
+                VStack(alignment: .leading, spacing: Ink.Space.s) {
+                    Text(frameReport.summary)
+                        .font(Ink.secondary)
+                        .foregroundStyle(Ink.ink)
+                        .textSelection(.enabled)
+                        .padding(.horizontal, Ink.Space.page)
+                        .padding(.top, Ink.Space.s)
+                    TableGrid(
+                        rows: [[L.t("pasteReader.time"), L.t("pasteReader.duration"), L.t("pasteReader.page"), L.t("pasteReader.activity")]] + frameReport.rows,
+                        columns: 4,
+                        columnChars: [19, 8, 9, 26]
+                    )
+                }
             } else if let longPlainText {
                 LongTextPreview(
                     text: longPlainText,
                     isPlainProseText: ext == "txt",
-                    themeSignature: longTextStyleSignature
+                    themeSignature: longTextStyleSignature,
+                    findRequest: isPastedText ? findRequest : nil
                 )
                     .id(url)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -1116,10 +1142,41 @@ struct StudyFile: View {
             }
         }
         .hitchPage("书案文件")
-        .navigationTitle(url.lastPathComponent)
+        .navigationTitle(isPastedText ? L.t("pasteReader.title") : url.lastPathComponent)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItemGroup(placement: .topBarTrailing) {
+                if copiesText, let text {
+                    if isPastedText {
+                        Button(L.t("pasteReader.find"), systemImage: "magnifyingglass") {
+                            showingFrameReport = false
+                            findRequest += 1
+                        }
+                    }
+                    Menu {
+                        if frameReport != nil {
+                            Button(L.t(showingFrameReport ? "files.showSource" : "pasteReader.organized"), systemImage: "tablecells") {
+                                findRequest = 0
+                                showingFrameReport.toggle()
+                            }
+                        }
+                        if let key = ChatReplyContent.singleSSHPublicKey(in: originalText ?? text) {
+                            Button(L.t("chat.copySSHPublicKey"), systemImage: "key") {
+                                ClipboardFeedback.copy(key, stripInvisible: false)
+                            }
+                        }
+                        Button(L.t((isPastedText || originalText != nil) ? "files.copyOriginal" : "actions.copy"),
+                               systemImage: "doc.on.doc") {
+                            ClipboardFeedback.copy(originalText ?? text, stripInvisible: false)
+                        }
+                        if let resolvedShareURL {
+                            ShareLink(item: resolvedShareURL) { Label(L.t("files.shareFile"), systemImage: "square.and.arrow.up") }
+                        }
+                    } label: {
+                        Image(systemName: "ellipsis")
+                    }
+                    .accessibilityLabel(L.t("pasteReader.options"))
+                }
                 if (markdown || table) && text != nil && longPlainText == nil {
                     Button(plain ? (table ? L.t("files.showTable") : L.t("files.showFormatted")) : L.t("files.showSource")) { plain.toggle() }
                 } else if isStructuredDoc && text != nil && quickLookURL != nil {
@@ -1143,7 +1200,7 @@ struct StudyFile: View {
                     }
                     .disabled(transcribingAudio)
                 }
-                if let resolvedShareURL {
+                if (!copiesText || text == nil), let resolvedShareURL {
                     ShareLink(item: resolvedShareURL) { Image(systemName: "square.and.arrow.up") }
                         .accessibilityLabel(L.t("files.shareFile"))
                 }
@@ -1155,6 +1212,7 @@ struct StudyFile: View {
         .task(id: taskKey) {
             let url = self.url
             let mount = self.mount
+            let isPastedText = self.isPastedText
             let screenWidth = UIApplication.shared.connectedScenes
                 .compactMap { $0 as? UIWindowScene }
                 .map { $0.screen.bounds.width }
@@ -1163,6 +1221,10 @@ struct StudyFile: View {
 
             picture = nil
             text = nil
+            originalText = nil
+            frameReport = nil
+            showingFrameReport = false
+            findRequest = 0
             csvRows = nil
             csvColumns = 0
             csvColumnChars = []
@@ -1220,12 +1282,17 @@ struct StudyFile: View {
             }
             resolvedShareURL = resolvedInfo.resolvedURL
 
-            let result = await Task.detached(priority: .utility) {
-                Self.readPreview(url, root: effectiveRoot, maxPixelSize: maxPixelSize)
+            let (result, report) = await Task.detached(priority: .utility) {
+                let preview = Self.readPreview(url, root: effectiveRoot, maxPixelSize: maxPixelSize, verbatimPaste: isPastedText)
+                let report = isPastedText ? preview.text.flatMap(PastedTextAttachment.FrameReport.init) : nil
+                return (preview, report)
             }.value
             guard !Task.isCancelled else { return }
             picture = result.picture
             text = result.text
+            originalText = result.originalText
+            frameReport = report
+            showingFrameReport = report != nil
             csvRows = result.csvRows
             csvColumns = result.csvColumns
             csvColumnChars = result.csvColumnChars
@@ -1271,22 +1338,31 @@ struct StudyFile: View {
     private struct PreviewResult: Sendable {
         var picture: UIImage?
         var text: String?
+        var originalText: String?
         var csvRows: [[String]]?
         var csvColumns: Int = 0
         var csvColumnChars: [Int] = []
     }
 
-    nonisolated private static func readPreview(_ url: URL, root baseRoot: URL, maxPixelSize: Int) -> PreviewResult {
+    nonisolated private static func readPreview(_ url: URL, root baseRoot: URL, maxPixelSize: Int, verbatimPaste: Bool) -> PreviewResult {
         guard Workspace.isInsideRealRoot(url, root: baseRoot) else { return PreviewResult() }
         let fileExt = url.pathExtension.lowercased()
         if ["png", "jpg", "jpeg", "heic", "gif", "webp", "bmp", "tiff"].contains(fileExt),
            let image = WorkspaceFileRef.decodePreview(at: url, maxPixelSize: maxPixelSize) {
             return PreviewResult(picture: image)
         }
-        let maxPreviewBytes = DocumentExtractor.structuredExtensions.contains(fileExt) ? 24_000_000 : 2_000_000
-        guard let size = try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize, size < maxPreviewBytes,
-              let data = try? Data(contentsOf: url), data.count < maxPreviewBytes,
-              let extracted = DocumentExtractor.extract(data: data, fileName: url.lastPathComponent) else { return PreviewResult() }
+        let maxPreviewBytes: Int
+        if verbatimPaste {
+            maxPreviewBytes = 8_000_000
+        } else {
+            maxPreviewBytes = DocumentExtractor.structuredExtensions.contains(fileExt) ? 24_000_000 : 2_000_000
+        }
+        guard let size = try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize, size <= maxPreviewBytes,
+              let data = try? Data(contentsOf: url), data.count <= maxPreviewBytes else { return PreviewResult() }
+        if verbatimPaste {
+            return PreviewResult(text: String(data: data, encoding: .utf8))
+        }
+        guard let extracted = DocumentExtractor.extract(data: data, fileName: url.lastPathComponent) else { return PreviewResult() }
         let decoded = extracted.text
         if ["csv", "tsv"].contains(fileExt) {
             let rows = CSV.rows(decoded, separator: fileExt == "tsv" ? "\t" : ",")
@@ -1301,7 +1377,10 @@ struct StudyFile: View {
             }
             return PreviewResult(text: decoded, csvRows: rows, csvColumns: columns, csvColumnChars: colChars)
         }
-        return PreviewResult(text: decoded)
+        let original = copyableTextExtensions.contains(fileExt) && extracted.encodingName == "UTF-8"
+            ? String(decoding: data, as: UTF8.self)
+            : nil
+        return PreviewResult(text: decoded, originalText: original)
     }
 }
 
@@ -1310,6 +1389,7 @@ private struct LongTextPreview: UIViewRepresentable {
     let text: String
     var isPlainProseText = false
     var themeSignature = ""
+    var findRequest: Int?
     @Environment(\.colorScheme) private var colorScheme
 
     func makeCoordinator() -> Coordinator { Coordinator() }
@@ -1318,6 +1398,7 @@ private struct LongTextPreview: UIViewRepresentable {
         let view = UITextView(usingTextLayoutManager: true)
         view.isEditable = false
         view.isSelectable = true
+        view.isFindInteractionEnabled = findRequest != nil
         view.alwaysBounceVertical = true
         view.backgroundColor = .clear
         view.textContainer.lineFragmentPadding = 0
@@ -1332,6 +1413,12 @@ private struct LongTextPreview: UIViewRepresentable {
     }
 
     func updateUIView(_ view: UITextView, context: Context) {
+        if let findRequest, findRequest > context.coordinator.lastFindRequest {
+            context.coordinator.lastFindRequest = findRequest
+            DispatchQueue.main.async { [weak view] in
+                view?.findInteraction?.presentFindNavigator(showingReplace: false)
+            }
+        }
         let style = resolvedStyle()
         if context.coordinator.lastStyleSignature != style.signature {
             applyStyle(style, to: view)
@@ -1364,6 +1451,7 @@ private struct LongTextPreview: UIViewRepresentable {
     }
 
     final class Coordinator {
+        var lastFindRequest = 0
         var lastText = ""
         var lastStyleSignature = ""
     }

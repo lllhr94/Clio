@@ -424,7 +424,12 @@ final class ChatModel {
         return Self.buildRows(all.suffix(limit), working: team.isWorking(key), running: running)
     }
 
-    nonisolated private static func buildRows(_ entries: ArraySlice<Entry>, working: Bool, running: String?) -> [ChatLine] {
+    nonisolated static func buildRows(
+        _ entries: ArraySlice<Entry>,
+        working: Bool,
+        running: String?,
+        cancelWithTask: Bool = false
+    ) -> [ChatLine] {
         var out: [ChatLine] = []
         var open: Int?
         var openedAt: Double = 0
@@ -434,7 +439,9 @@ final class ChatModel {
         var thought = ""
         var feltThisTurn: String?
         for entry in entries {
-            if Task.isCancelled { return [] }
+            // A synchronous history refresh can be invoked by the turn being cancelled.
+            // Only an owned background job can discard a partial snapshot.
+            if cancelWithTask && Task.isCancelled { return [] }
             let message = entry.message
             if entry.note == true {
                 var note = ChatLine(id: entry.id, kind: .note, text: message.text)
@@ -571,7 +578,7 @@ final class ChatModel {
         let styleKey: ProseStyleKey? = Pref.useUIKitChatList ? nil : ProseStyleKey.current()
         toolRows = Task { [weak self] in
             let worker = Task.detached(priority: .userInitiated) {
-                Self.buildRows(history.suffix(pageLimit), working: working, running: label)
+                Self.buildRows(history.suffix(pageLimit), working: working, running: label, cancelWithTask: true)
             }
             let next = await withTaskCancellationHandler { await worker.value } onCancel: { worker.cancel() }
             guard let self, !Task.isCancelled else { return }

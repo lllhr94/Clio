@@ -16,6 +16,7 @@ struct ChatScrollArbiterCore: Equatable, Sendable {
         case insetOrKeyboardSynthesis(epoch: UInt64)
         case streamingResize(epoch: UInt64)
         case explicitJump
+        case explicitLatest
         case historyPagination
         case userAnchorPreserve
     }
@@ -204,9 +205,12 @@ struct ChatScrollArbiterCore: Equatable, Sendable {
 
         // Tier 2 explicit jump / history pagination directly owns anchor when no active user finger drag is running.
         switch source {
-        case .explicitJump, .historyPagination:
+        case .explicitJump, .explicitLatest, .historyPagination:
             guard !isUserTouchScrolling else {
                 return SynthesisDecision(targetOffsetY: nil, wroteOffset: false, reason: "tier1-user-drag-veto")
+            }
+            if case .explicitLatest = source {
+                return SynthesisDecision(targetOffsetY: metrics.effectiveBottomOffsetY, wroteOffset: true, reason: "tier2-explicit-latest")
             }
             if let explicitTargetY {
                 let clamped = min(maxY, max(minY, explicitTargetY))

@@ -48,6 +48,7 @@ struct ChatPage: View {
     @State var picks: [PhotosPickerItem] = []
     @State var attachmentRevision = UUID()
     @State var pasteTask: Task<Void, Never>?
+    @State var preparingLongPaste = false
     @State var takingPhoto = false
     @State var approving: Approval?
     @State var viewing: String?
@@ -358,7 +359,7 @@ struct ChatPage: View {
         // foot (tapping 「最新」, or a reply starting) then landed on a spot with nothing drawn yet — the blank page.
         VStack(spacing: 0) {
             VStack(alignment: .leading, spacing: Ink.Space.m) {
-                ChatEmptyStatusView(chat: chat) {
+                ChatEmptyStatusView(chat: chat, waitingForFirstTurn: working || team.queued[chat.key]?.isEmpty == false) {
                     ChatEmptyContentView(
                         chat: chat,
                         team: team,
@@ -1006,7 +1007,7 @@ struct ChatPage: View {
                 setComposerFocused(false)
                 UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
             },
-            onToEnd: { toEnd() },
+            onToEnd: returnToLatest,
             onReturnToLatest: returnToLatest,
             onClearComposer: clearComposer,
             onListen: listen,
@@ -1105,11 +1106,28 @@ struct ChatPage: View {
             typingBinding.wrappedValue = true
             focusRef?.requestFocus(true)
         }
-        bridge.onOpenURL = { [weak teamRef, weak focusRef] url in
+        bridge.onOpenURL = { [weak teamRef, weak focusRef, weak bridge] url in
+            guard let bridge else { return }
+            bridge.fileLinkTask?.cancel()
             typingBinding.wrappedValue = false
             focusRef?.requestFocus(false)
-            if let teamRef { Task { await teamRef.browser.open(url) } }
-            roamingBinding.wrappedValue = true
+            let paths = ChatReplyContent.localPaths(for: url)
+            if !paths.isEmpty {
+                bridge.fileLinkTask = Task { [weak bridge] in
+                    let ref = await Task.detached(priority: .userInitiated) {
+                        paths.lazy.compactMap(WorkspaceFileRef.resolve).first
+                    }.value
+                    guard let bridge, !Task.isCancelled else { return }
+                    if let ref, ref.isMountCurrent {
+                        bridge.onOpenFile(ref.url, ref.mount)
+                    } else {
+                        ToastCenter.shared.show(L.t("files.chatLinkMissing"), symbol: "doc.badge.ellipsis", tint: Ink.warn)
+                    }
+                }
+            } else {
+                if let teamRef { Task { await teamRef.browser.open(url) } }
+                roamingBinding.wrappedValue = true
+            }
         }
         bridge.onOpenFile = { url, mount in readingBinding.wrappedValue = ReadingFile(url: url, mount: mount) }
         bridge.onOpenLeaves = { leafingBinding.wrappedValue = true }
@@ -1330,6 +1348,11 @@ struct ChatPage: View {
 
     private func withLifecycleModifiers<Content: View>(_ content: Content) -> some View {
         content
+            .environment(\.openURL, OpenURLAction { url in
+                guard ChatReplyContent.localPath(for: url) != nil else { return .systemAction }
+                bridge.onOpenURL(url)
+                return .handled
+            })
             .onAppear {
                 handleAppear()
                 consumePendingCasualTrackIfNeeded()
@@ -1340,6 +1363,7 @@ struct ChatPage: View {
             .task(id: chat.key) { await loadDraftAsync(for: chat.key) }
             .onChange(of: chat.key) { _, _ in
                 chromeCoordinator.resetForChatSwitch()
+                bridge.fileLinkTask?.cancel()
                 trackMode = .formal
                 attachmentRevision = UUID()
                 draftAttachmentsLoaded = false
@@ -1702,6 +1726,7 @@ struct ChatPage: View {
         earlierTask?.cancel()
         cancelFindTasks()
         pasteTask?.cancel()
+        preparingLongPaste = false
         for task in fileImportTasks.values { task.cancel() }
         fileImportTasks.removeAll()
         fileImportCountsByTask.removeAll()
@@ -1824,7 +1849,7 @@ struct ChatPage: View {
     @State var pickerShown = false
     @State var fileImportRequest: ChatFileImportRequest?
     @State var fileImportCountsByTask: [UUID: Int] = [:]
-    var importingFileCount: Int { fileImportCountsByTask.values.reduce(0, +) }
+    var importingFileCount: Int { fileImportCountsByTask.values.reduce(0, +) + (preparingLongPaste ? 1 : 0) }
     @State var fileImportTasks: [UUID: Task<Void, Never>] = [:]
     @State var casualDraftBox = ChatCasualDraftBox()
     @State var files: [String] = []
@@ -2006,6 +2031,7 @@ final class ChatDictationSlot {
 
 @MainActor
 final class ChatRowBridge {
+    var fileLinkTask: Task<Void, Never>?
     var matchedHeroID: String?
     var activeViewingPhotoID: String?
     var onDismissPhotoHero: ((String) -> Void)?
@@ -2031,6 +2057,8 @@ final class ChatRowBridge {
     var onToggleBatchSelect: (String) -> Void = { _ in }
 
     func unbind() {
+        fileLinkTask?.cancel()
+        fileLinkTask = nil
         matchedHeroID = nil
         activeViewingPhotoID = nil
         onDismissPhotoHero = nil
@@ -2733,10 +2761,11 @@ enum DraftInput {
     }
 
     static func longInsertion(from old: String, to new: String) -> String? {
-        guard new.count - old.count > pasteLimit else { return nil }
+        guard new.utf8.count > pasteLimit else { return nil }
         let start = zip(old, new).prefix { $0 == $1 }.count
         let tail = zip(old.dropFirst(start).reversed(), new.dropFirst(start).reversed()).prefix { $0 == $1 }.count
-        return String(new.dropFirst(start).dropLast(tail))
+        let inserted = new.dropFirst(start).dropLast(tail)
+        return inserted.utf8.count > pasteLimit ? String(inserted) : nil
     }
 }
 

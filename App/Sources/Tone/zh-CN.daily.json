@@ -84,7 +84,21 @@
     "settings": "设置",
     "filesAndTerminal": "文件与终端"
   },
+  "pasteReader": {
+    "title": "粘贴的文本",
+    "open": "打开全文",
+    "remove": "移除粘贴的文本",
+    "organized": "查看表格",
+    "find": "搜索全文",
+    "options": "文本操作",
+    "time": "时间",
+    "duration": "耗时（ms）",
+    "page": "页面",
+    "activity": "当时操作"
+  },
   "chat": {
+    "incompleteSSHPublicKey": "这段公钥不完整。请打开原文件复制。",
+    "copySSHPublicKey": "复制 SSH 公钥",
     "compressionFailed": "上下文压缩失败",
     "compressionRetry": "重试压缩",
     "compressionRetrying": "正在压缩上下文…",
@@ -928,6 +942,8 @@
     "trashOperationFailed": "回收站操作失败，请稍后再试。",
     "folderName": "文件夹名称",
     "localPath": "「文件」App › 我的 iPhone › Clio › 书案",
+    "copyOriginal": "复制原文",
+    "chatLinkMissing": "找不到这个文件，可能已移动或没有存到本机。",
     "previewUnavailable": "预览不了，可以分享到别的 App",
     "deleteConfirm": "删除「%@」？",
     "showTable": "表格",

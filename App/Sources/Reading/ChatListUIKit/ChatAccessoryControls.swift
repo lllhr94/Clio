@@ -761,6 +761,7 @@ final class ChatSourcesPillView: UIView {
 @MainActor
 final class ChatBotFooterView: UIView {
     var onCopy: (() -> Void)?
+    var publicKeyForCopy: (() -> String?)?
     var onSelectText: (() -> Void)?
     var onRedo: (() -> Void)?
     var onSpeak: (() -> Void)?
@@ -869,6 +870,11 @@ final class ChatBotFooterView: UIView {
 
     private func makeMoreMenuElements() -> [UIMenuElement] {
         var items: [UIMenuElement] = []
+        if let key = publicKeyForCopy?() {
+            items.append(UIAction(title: L.t("chat.copySSHPublicKey"), image: UIImage(systemName: "key")) { _ in
+                ClipboardFeedback.copy(key, stripInvisible: false)
+            })
+        }
         if showsSelectText {
             items.append(UIAction(
                 title: L.t("chat.selectText"),
@@ -933,6 +939,7 @@ final class ChatBotFooterView: UIView {
         isSpeaking = false
         lastConfigSignature = ""
         onCopy = nil
+        publicKeyForCopy = nil
         onSelectText = nil
         onRedo = nil
         onSpeak = nil

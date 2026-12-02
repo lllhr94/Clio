@@ -1647,6 +1647,9 @@ final class ChatLayoutCache: @unchecked Sendable {
         let textHeight: CGFloat
         let bubbleWidth: CGFloat
         let bubbleHeight: CGFloat
+        let pastedPaths: [String]
+        let pastedCardWidth: CGFloat
+        let pastedCardHeight: CGFloat
         let cellHeight: CGFloat
     }
 
@@ -2151,11 +2154,13 @@ final class ChatLayoutCache: @unchecked Sendable {
         let timeGapH: CGFloat = input.hasTimeGap ? metrics.timeGapHeight : 0
         let photosH: CGFloat = input.photoCount == 0 ? 0 : metrics.photoSize
 
-        let rendered = builder.buildUserText(input.text, style: style)
+        let pasted = PastedTextAttachment.display(input.text)
+        let rendered = builder.buildUserText(pasted.body, style: style)
+        let cardHeight = PastedTextAttachment.cardHeight(scale: metrics.scale)
         let textSize: CGSize
         let bubbleW: CGFloat
         let bubbleH: CGFloat
-        if input.text.isEmpty {
+        if pasted.body.isEmpty {
             textSize = .zero
             bubbleW = 0
             bubbleH = 0
@@ -2173,6 +2178,10 @@ final class ChatLayoutCache: @unchecked Sendable {
         if photosH > 0 { bodyH += photosH }
         if photosH > 0 && bubbleH > 0 { bodyH += metrics.spaceS }
         if bubbleH > 0 { bodyH += bubbleH }
+        if !pasted.paths.isEmpty {
+            if bodyH > 0 { bodyH += metrics.spaceS }
+            bodyH += CGFloat(pasted.paths.count) * cardHeight + CGFloat(pasted.paths.count - 1) * metrics.spaceS
+        }
         if input.faces && input.opens {
             bodyH = max(bodyH, metrics.faceSize)
         }
@@ -2186,6 +2195,9 @@ final class ChatLayoutCache: @unchecked Sendable {
             textHeight: textSize.height,
             bubbleWidth: bubbleW,
             bubbleHeight: bubbleH,
+            pastedPaths: pasted.paths,
+            pastedCardWidth: min(maxBubbleWidth, 260 * metrics.scale),
+            pastedCardHeight: cardHeight,
             cellHeight: ceil(total)
         )
         stateLock.lock()
