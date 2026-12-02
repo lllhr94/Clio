@@ -14,9 +14,14 @@
   - 修复 `Hills.key` 锁屏/临时不可读时可能静默重写密钥及与 `Hills.publicKey` 静态缓存脱节的问题（引入 `Vault.loadStatus` + `Hills.verifiedKey()` / `verifiedPublicKey()`）；去除 `HillsPage` 公钥展示 `.lineLimit(3)` 截断。
   - 新增 `ssh_public_key` 只读工具供 AI 获取精确本机远山公钥与指纹；升级 `clipboard_write` 支持 `source: "ssh_public_key"` 与 `path` 直读工作区文件原样写入（零模型转写丢字，自动拒绝私钥与信匣密文），并拦截残缺/硬换行/二进制校验失败的 SSH 公钥写入；恢复代码块复制 `normalizeSpaces: true` 清理不可见/不换行空格。
   - 在命令输出详情 `CommandSheet` 补齐一键「复制 SSH 公钥」，在交互终端 `InkstonePage` 顶栏新增「粘贴到终端 / 复制选区 / 复制 SSH 公钥」菜单。
-- **插话和打断后保留正文与修复「到底」跳转（PR #129）**：
-  - 同步历史刷新不再把已取消任务的状态当成空聊天；首次回复排队或生成时收起新会话引导。
-  - 「到底」走显式高优先级跳转（`pendingLatestJump` + `.explicitLatest`），历史页或拖动收尾后保留并执行，惯性滑行期间点按立即停稳再跳。
+- **插话/打断保留正文、下拉翻页与「回到底部」全链路修复（PR #129 + 专项深查补修）**：
+  - PR #129 修复了已取消任务同步调用 `ChatModel.buildRows` 返回空数组导致清空正文的根因，并新增 `pendingLatestJump` / `.explicitLatest` 显式跳转。
+  - 专项深查补修 5 处残余漏洞：
+    1. **回底按钮（`↓`）超界无法点击**：UIKit 托管底栏 `PassThroughBottomDockContainerView` 与 `_UIHostingView` 原先以负 `.offset(y: -52)` 把浮动 `↓` 钮推到 `y < 0` 容器边界之外，在隐藏或小号桌面宠物时所有点按全部被 `hitTest` 丢弃；现改为由 `ChatBottomDockHitPolicy` 预留透明顶部热区（不计入 `measuredBottomDockHeight` 与键盘/列表底部内边距），精确放行输入区 / 浮动 `↓` 钮 / 沉浸浮钮三处热区，其余透明区域完全穿透给 `UICollectionView`。
+    2. **惯性滑行与定稿渐显拦截回底**：`requestLatestJump()` 在非拖动状态强制同步停稳惯性并收尾滚动状态（不再被异步 `isDecelerating` 挡住），且 `applyState` 早退分支、`viewWillDisappear` 离场清理及离屏已定稿回复（`ChatAssistantCell.setRevealVisible(false)` / `revealFollowItem`）不再留存脏渐显上限或卡死跳转。
+    3. **顶部下拉加载更早历史**：修复 `ChatScrollArbiterCore.resolveWrite(.historyPagination)` 在手指拖动/惯性期间被 Tier 1 拦截导致前插历史无法锁住锚点的问题，并允许顶缘继续下拉过顶（`distanceFromTop < -4`）在短页窗口下也触发 `loadEarlier`。
+    4. **UIKit 空状态补漏与中断发送跟底**：补齐 `ChatUIKitContainer.makeEmptyStatusAnyView()` 缺失的 `waitingForFirstTurn` 与 `emptyContentChanged` 判断；`applyStructuralUpdate` 兼容「被你叫停了」与新消息同帧入列时的自动跟底；输入栏长按「中断并发送」同步触发回底跟随。
+  - `ChatInterruptedSendTests` 补齐底栏热区穿透、顶拉翻页锚点锁与过顶拉取回归单测；本地 `clio-local.ps1 test-build`（含 `lint.py`、`test_chat_flow.py`、`xcodegen`、`Clio`/`ClioWidget`/`ClioShare`/`ClioAppTests`）全绿（41.35s）。
 
 ## 模型服务页改版 + Magpie（喜鹊）官方入口 + 标准 OAuth 2.0 PKCE 浏览器回调（12-02，已合入 `batch-0.38`）
 

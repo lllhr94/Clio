@@ -857,8 +857,9 @@ struct ChatUIKitContainer<TopBar: View, BottomDock: View, Minimap: View>: View {
     }
 
     private func makeEmptyStatusAnyView() -> AnyView {
-        AnyView(
-            ChatEmptyStatusView(chat: chat) {
+        let waitingForFirstTurn = working || teamSlice.isCompressing || !teamSlice.queuedItems.isEmpty
+        return AnyView(
+            ChatEmptyStatusView(chat: chat, waitingForFirstTurn: waitingForFirstTurn) {
                 ChatEmptyContentView(
                     chat: chat,
                     team: team,

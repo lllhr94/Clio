@@ -427,7 +427,7 @@ final class ChatAssistantCell: UICollectionViewCell, ChatRevealDisplayClient {
     func setRevealVisible(_ visible: Bool) {
         isCellRevealVisible = visible
         if !visible {
-            if let coord = messageRevealCoordinator, coord.isFinalizing {
+            if currentRow != nil || messageRevealCoordinator?.isFinalizing == true {
                 revealAll()
             } else {
                 ChatRevealDisplayDriver.shared.unregister(self)
