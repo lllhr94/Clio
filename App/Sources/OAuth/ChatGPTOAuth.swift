@@ -331,15 +331,17 @@ enum ChatGPTOAuthContract {
     }
 
     /// Encodes an unsigned big-endian integer as a canonical ASN.1 DER positive INTEGER.
-    private nonisolated static func derPositiveInteger(_ bytes: Data) -> Data {
-        var trimmed = bytes
-        while trimmed.count > 1, trimmed.first == 0 {
-            trimmed.removeFirst()
+    nonisolated static func derPositiveInteger(_ bytes: Data) -> Data {
+        // Data slices can retain a nonzero startIndex. Build a fresh body instead
+        // of inserting at index zero after trimming leading bytes.
+        let leadingZeros = bytes.dropLast().prefix(while: { $0 == 0 }).count
+        let magnitude = bytes.dropFirst(leadingZeros)
+        var body = Data()
+        if magnitude.first.map({ $0 >= 0x80 }) ?? true {
+            body.append(0)
         }
-        if let first = trimmed.first, first >= 0x80 {
-            trimmed.insert(0, at: 0)
-        }
-        return derTLV(0x02, trimmed)
+        body.append(contentsOf: magnitude)
+        return derTLV(0x02, body)
     }
 
     private nonisolated static func derSequence(_ content: Data) -> Data {
