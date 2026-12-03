@@ -49,7 +49,7 @@ final class ChatTimelineDataSourceTests: XCTestCase {
     }
 
     func testWorkStatusFollowsTheCurrentTurnWithoutFollowingQueuedMessages() {
-        let feedback = ChatWorkFeedback(owner: "question", phase: .tool)
+        let feedback = ChatWorkFeedback(owner: "question", phase: .waiting)
         let queued = TeamModel.Queued(text: "下一轮", photos: [])
         let question = row("question", .user)
         XCTAssertEqual(ChatTimelineDataSource.buildItemIDs(for: state(rows: [question], feedback: feedback)), [
@@ -58,11 +58,72 @@ final class ChatTimelineDataSourceTests: XCTestCase {
 
         let rows = [question, row("step", .steps), row("partial", .bot)]
         XCTAssertEqual(ChatTimelineDataSource.buildItemIDs(for: state(
-            rows: rows, feedback: feedback, streaming: true, queued: [queued]
+            rows: rows, feedback: feedback, streaming: false, queued: [queued]
         )), [
-            .line("question"), .line("step"), .line("partial"), .liveProse(1), .liveToolTail,
+            .line("question"), .line("step"), .line("partial"),
             .workStatus("question"), .queued(queued.id), .bottomSpacer,
         ])
+    }
+
+    func testSingleLayerOrbAbsorbedIntoLiveThinkingAndLiveSteps() {
+        let question = row("question", .user)
+        let liveStep = row("step-live", .steps, live: true)
+        let settledStep = row("step-done", .steps, live: false)
+
+        // Active reasoning absorbs the orb into `.liveThinking` instead of stacking a second `.workStatus` row.
+        let thinkingState = state(
+            rows: [question],
+            feedback: ChatWorkFeedback(owner: "question", phase: .thinking),
+            reasoning: "先分析需求再拆解步骤"
+        )
+        XCTAssertEqual(thinkingState.orbHost, .liveThinking(ChatWorkFeedback(owner: "question", phase: .thinking)))
+        let thinkingIDs = ChatTimelineDataSource.buildItemIDs(for: thinkingState)
+        XCTAssertTrue(thinkingIDs.contains(.liveThinking))
+        XCTAssertFalse(thinkingIDs.contains(.workStatus("question")))
+
+        // Active live `.steps` row absorbs the orb directly instead of stacking a second `.workStatus` row.
+        let toolFeedback = ChatWorkFeedback(owner: "question", phase: .search)
+        let stepsState = state(rows: [question, liveStep], feedback: toolFeedback)
+        XCTAssertEqual(stepsState.orbHost, .liveSteps(lineID: "step-live", toolFeedback))
+        let stepsIDs = ChatTimelineDataSource.buildItemIDs(for: stepsState)
+        XCTAssertTrue(stepsIDs.contains(.line("step-live")))
+        XCTAssertFalse(stepsIDs.contains(.workStatus("question")))
+
+        // When both live steps and live thinking exist (between steps), only `.liveThinking` holds the orb.
+        let betweenStepsThinking = state(
+            rows: [question, liveStep],
+            feedback: ChatWorkFeedback(owner: "question", phase: .thinking),
+            reasoning: "刚搜到结果，现在整理一下"
+        )
+        XCTAssertEqual(betweenStepsThinking.orbHost, .liveThinking(ChatWorkFeedback(owner: "question", phase: .thinking)))
+        XCTAssertFalse(ChatTimelineDataSource.buildItemIDs(for: betweenStepsThinking).contains(.workStatus("question")))
+
+        // Streaming prose suppresses normal standalone `.workStatus` so no dangling orb sits below flowing text.
+        let streamingState = state(
+            rows: [question, settledStep],
+            feedback: ChatWorkFeedback(owner: "question", phase: .writing),
+            streaming: true
+        )
+        XCTAssertEqual(streamingState.orbHost, .none)
+        XCTAssertFalse(ChatTimelineDataSource.buildItemIDs(for: streamingState).contains(.workStatus("question")))
+
+        // Background folding never stacks above an active turn orb; it only appears when idle.
+        let compressingWhileWorking = state(
+            rows: [question],
+            feedback: ChatWorkFeedback(owner: "question", phase: .waiting),
+            isCompressing: true
+        )
+        XCTAssertFalse(ChatTimelineDataSource.buildItemIDs(for: compressingWhileWorking).contains(.liveFolding))
+        XCTAssertTrue(ChatTimelineDataSource.buildItemIDs(for: compressingWhileWorking).contains(.workStatus("question")))
+
+        let compressingWhileIdle = state(
+            rows: [question],
+            feedback: nil,
+            working: false,
+            isCompressing: true
+        )
+        XCTAssertEqual(compressingWhileIdle.orbHost, .liveFolding)
+        XCTAssertTrue(ChatTimelineDataSource.buildItemIDs(for: compressingWhileIdle).contains(.liveFolding))
     }
 
     func testWorkStatusIsHiddenInHistoryAndWithoutItsOwner() {
@@ -74,26 +135,29 @@ final class ChatTimelineDataSourceTests: XCTestCase {
     }
 
     private func state(
-        rows: [ChatListRowItem], feedback: ChatWorkFeedback, historyInView: Bool = false,
-        streaming: Bool = false, queued: [TeamModel.Queued] = []
+        rows: [ChatListRowItem], feedback: ChatWorkFeedback?, historyInView: Bool = false,
+        streaming: Bool = false, queued: [TeamModel.Queued] = [],
+        reasoning: String = "", working: Bool = true, isCompressing: Bool = false
     ) -> ChatListState {
         ChatListState(
             chatKey: "chat", loaded: true, canLoadEarlier: false, isLoadingEarlier: false, historyInView: historyInView,
-            isRoom: false, defaultBot: BotInfo(id: "bot", name: "Clio"), teamBots: [], working: true,
-            sendingBlocked: false, faces: false, rows: rows, workFeedback: feedback, isCompressing: false,
-            streamPulse: "", streamPulseSpeaker: nil, streamReasoning: "", streamText: streaming ? "在写" : "",
+            isRoom: false, defaultBot: BotInfo(id: "bot", name: "Clio"), teamBots: [], working: working,
+            sendingBlocked: false, faces: false, rows: rows, workFeedback: feedback, isCompressing: isCompressing,
+            streamPulse: "", streamPulseSpeaker: nil, streamReasoning: reasoning, streamText: streaming ? "在写" : "",
             streamGeneration: 1, hasStreaming: streaming, fresh: nil, showToolTail: streaming, failureCardError: nil,
             queuedItems: queued, emptyPetState: "", starters: [], reach: "", headerHeight: 0, reduceMotion: false
         )
     }
 
-    private func row(_ id: String, _ kind: ChatLine.Kind, opens: Bool = false) -> ChatListRowItem {
-        ChatListRowItem(line: ChatLine(id: id, kind: kind, text: id), opens: opens, lit: false,
-                        isFirst: false, isFreshWriting: false, freshShown: nil, isLatestBot: false,
-                        isLatestNote: false, isLastLine: false, endsTurn: false, timeGap: nil,
-                        isEditing: false, faces: false, isRoom: false, historyInView: false,
-                        speakerBot: nil, defaultBotName: "", lineMeta: nil, lookbackNote: nil,
-                        lookbackRest: "", showThinking: true, showStats: false, hitStepLimit: false,
-                        working: false, speakingText: nil)
+    private func row(_ id: String, _ kind: ChatLine.Kind, opens: Bool = false, live: Bool = false) -> ChatListRowItem {
+        var line = ChatLine(id: id, kind: kind, text: id)
+        line.live = live
+        return ChatListRowItem(line: line, opens: opens, lit: false,
+                               isFirst: false, isFreshWriting: false, freshShown: nil, isLatestBot: false,
+                               isLatestNote: false, isLastLine: false, endsTurn: false, timeGap: nil,
+                               isEditing: false, faces: false, isRoom: false, historyInView: false,
+                               speakerBot: nil, defaultBotName: "", lineMeta: nil, lookbackNote: nil,
+                               lookbackRest: "", showThinking: true, showStats: false, hitStepLimit: false,
+                               working: false, speakingText: nil)
     }
 }

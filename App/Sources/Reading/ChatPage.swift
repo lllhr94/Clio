@@ -702,6 +702,12 @@ struct ChatPage: View {
         case "chat-composing":
             team.setThinkingSelection(.effort("high"), in: chat.key)
             draftState.text = "帮我对比一下这五家公司三季报的订单增速、估值分位和洁净室景气度，并画一张对比图"
+        case "chat-orb-thinking":
+            chat.stageOrbShot("thinking")
+        case "chat-orb-steps":
+            chat.stageOrbShot("steps")
+        case "chat-orb-waiting":
+            chat.stageOrbShot("waiting")
         #endif
         default:
             break

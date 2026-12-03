@@ -46,10 +46,23 @@ final class ChatScroller {
 final class TraceRowModel {
     var row: ChatListRowItem
     var actions: ChatListActions
+    var activeFeedback: ChatWorkFeedback?
+    var showsActiveOrb = false
+    var reduced = false
+    var visible = false
 
-    init(row: ChatListRowItem, actions: ChatListActions) {
+    init(
+        row: ChatListRowItem,
+        actions: ChatListActions,
+        activeFeedback: ChatWorkFeedback? = nil,
+        showsActiveOrb: Bool = false,
+        reduced: Bool = false
+    ) {
         self.row = row
         self.actions = actions
+        self.activeFeedback = activeFeedback
+        self.showsActiveOrb = showsActiveOrb
+        self.reduced = reduced
     }
 }
 
@@ -99,7 +112,11 @@ private struct ChatTraceHostView: View {
                 },
                 unremember: { id, fact in
                     actions.team.unremember(id, fact: fact)
-                }
+                },
+                activeFeedback: model.activeFeedback,
+                showsActiveOrb: model.showsActiveOrb,
+                orbReduced: model.reduced,
+                orbVisible: model.visible
             )
             .id(currentID)
         }
@@ -123,7 +140,7 @@ private struct ChatTraceHostView: View {
 
 /// Self-sizing `UICollectionViewCell` wrapping SwiftUI's interactive `Trace` drawer while keeping `@State` across live updates.
 @MainActor
-final class ChatTraceHostingCell: UICollectionViewCell {
+final class ChatTraceHostingCell: UICollectionViewCell, ChatOrbHostingCell {
     static let reuseID = "ChatTraceHostingCell"
 
     private var model: TraceRowModel?
@@ -140,9 +157,18 @@ final class ChatTraceHostingCell: UICollectionViewCell {
         fatalError("init(coder:) has not been implemented")
     }
 
+    func setOrbVisible(_ visible: Bool) {
+        if let model, model.visible != visible {
+            model.visible = visible
+        }
+    }
+
     func configure(
         row: ChatListRowItem,
         actions: ChatListActions,
+        activeFeedback: ChatWorkFeedback? = nil,
+        showsActiveOrb: Bool = false,
+        reduced: Bool = false,
         onHeightChanged: @escaping (ChatListRowItem, CGFloat) -> Void
     ) {
         self.onHeightChanged = onHeightChanged
@@ -152,9 +178,18 @@ final class ChatTraceHostingCell: UICollectionViewCell {
                 model.actions = actions
             }
             model.row = row
+            if model.activeFeedback != activeFeedback { model.activeFeedback = activeFeedback }
+            if model.showsActiveOrb != showsActiveOrb { model.showsActiveOrb = showsActiveOrb }
+            if model.reduced != reduced { model.reduced = reduced }
             return
         }
-        let nextModel = TraceRowModel(row: row, actions: actions)
+        let nextModel = TraceRowModel(
+            row: row,
+            actions: actions,
+            activeFeedback: activeFeedback,
+            showsActiveOrb: showsActiveOrb,
+            reduced: reduced
+        )
         model = nextModel
         contentConfiguration = UIHostingConfiguration {
             ChatTraceHostView(model: nextModel) { [weak self, weak nextModel] reportedLineID, height in
@@ -169,13 +204,26 @@ final class ChatTraceHostingCell: UICollectionViewCell {
         .background(.clear)
     }
 
-    func updateLineInPlace(_ row: ChatListRowItem) {
+    func updateLineInPlace(
+        _ row: ChatListRowItem,
+        activeFeedback: ChatWorkFeedback? = nil,
+        showsActiveOrb: Bool = false,
+        reduced: Bool = false
+    ) {
         configuredLineID = row.line.id
         model?.row = row
+        if let model {
+            if model.activeFeedback != activeFeedback { model.activeFeedback = activeFeedback }
+            if model.showsActiveOrb != showsActiveOrb { model.showsActiveOrb = showsActiveOrb }
+            if model.reduced != reduced { model.reduced = reduced }
+        }
     }
 
     override func prepareForReuse() {
         super.prepareForReuse()
+        model?.visible = false
+        model?.showsActiveOrb = false
+        model?.activeFeedback = nil
         configuredLineID = nil
         onHeightChanged = nil
     }

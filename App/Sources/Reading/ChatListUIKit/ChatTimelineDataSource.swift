@@ -86,13 +86,14 @@ final class ChatTimelineDataSource {
             out.append(.line(row.line.id))
         }
         if !state.historyInView {
-            if state.isCompressing { out.append(.liveFolding) }
+            let orbHost = state.orbHost
+            if orbHost == .liveFolding { out.append(.liveFolding) }
             if !state.streamPulse.isEmpty { out.append(.livePulse) }
             if !state.streamReasoning.isEmpty && (state.working || state.hasStreaming) { out.append(.liveThinking) }
             if state.hasStreaming { out.append(.liveProse(state.streamGeneration)) }
             if state.showToolTail { out.append(.liveToolTail) }
             if state.failureCardError != nil { out.append(.liveFailure) }
-            if let feedback = state.workFeedback, state.rows.contains(where: { $0.line.id == feedback.owner }) {
+            if case .standalone(let feedback) = orbHost {
                 out.append(.workStatus(feedback.owner))
             }
             for q in state.queuedItems { out.append(.queued(q.id)) }

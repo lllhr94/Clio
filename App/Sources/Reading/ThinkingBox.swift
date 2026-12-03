@@ -6,11 +6,19 @@ import SwiftUI
 struct ThinkingBox: View {
     let text: String
     var live = false
+    var owner: String? = nil
+    var reduced = false
     @State private var open = false
+    @State private var scrollVisible = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var count: Int { text.count }
 
     var body: some View {
+        let tier = RuntimeBudgetGovernor.shared.snapshot.tier
+        let staticOrb = reduced || reduceMotion || tier == .critical
+        let fps = staticOrb ? 0 : (tier == .conserve ? 18 : 30)
+        let orbSize = ChatCellMetrics.disclosureHeaderHeight
         VStack(alignment: .leading, spacing: Ink.Space.s) {
             Button {
                 guard !live else { return }
@@ -18,12 +26,23 @@ struct ThinkingBox: View {
                 Haptics.tick(0.4)
             } label: {
                 HStack(spacing: Ink.Space.s) {
-                    Image(systemName: "brain")
-                        .font(.system(size: Ink.Size.small, weight: .medium))
-                        .symbolEffect(.pulse, isActive: live)
-                    Text(live ? Words.t("正在沉吟") + " · \(count) 字" : Words.t("沉吟") + "了 \(count) 字")
-                        .font(Ink.footnote)
-                    if !live {
+                    if live {
+                        ChatWorkOrbView(
+                            mode: .thinking,
+                            tint: ChatWorkOrbMotion.Mode.thinking.pigment,
+                            visible: scrollVisible,
+                            framesPerSecond: fps
+                        )
+                        .frame(width: orbSize, height: orbSize)
+                        .accessibilityHidden(true)
+                        Text(ChatWorkFeedback.thinkingHeader(characterCount: count, owner: owner))
+                            .font(Ink.footnote)
+                            .foregroundStyle(Ink.inkSoft)
+                    } else {
+                        Image(systemName: "brain")
+                            .font(.system(size: Ink.Size.small, weight: .medium))
+                        Text(Words.t("沉吟") + "了 \(count) 字")
+                            .font(Ink.footnote)
                         Image(systemName: "chevron.right")
                             .font(.system(size: Ink.Size.micro, weight: .semibold))
                             .rotationEffect(.degrees(open ? 90 : 0))
@@ -35,6 +54,9 @@ struct ThinkingBox: View {
             }
             .buttonStyle(.plain)
             .accessibilityLabel(live ? "正在思考" : "思考了 \(count) 字，点开看")
+            .onScrollVisibilityChange(threshold: 0.01) { visible in
+                scrollVisible = visible
+            }
 
             if live {
                 Text(tail)

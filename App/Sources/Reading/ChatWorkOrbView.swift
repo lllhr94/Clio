@@ -78,6 +78,25 @@ final class ChatWorkOrbSurface: UIView {
         updateLink()
     }
 
+    @MainActor
+    func configure(
+        mode: ChatWorkOrbMotion.Mode,
+        traitCollection: UITraitCollection,
+        visible: Bool,
+        reduced: Bool
+    ) {
+        let tier = RuntimeBudgetGovernor.shared.snapshot.tier
+        let staticOrb = reduced || UIAccessibility.isReduceMotionEnabled || tier == .critical
+        let fps = staticOrb ? 0 : (tier == .conserve ? 18 : 30)
+        configure(
+            mode: mode,
+            tint: UIColor(mode.pigment).resolvedColor(with: traitCollection),
+            dust: UIColor(Ink.inkSoft).resolvedColor(with: traitCollection),
+            visible: visible,
+            framesPerSecond: fps
+        )
+    }
+
     override func didMoveToWindow() {
         super.didMoveToWindow()
         updateLink()

@@ -847,6 +847,19 @@ struct ChatListState {
     let headerHeight: CGFloat
     let reduceMotion: Bool
 
+    var orbHost: ChatWorkOrbHost {
+        ChatWorkOrbHost.resolve(
+            rows: rows.map(\.line),
+            workFeedback: workFeedback,
+            isCompressing: isCompressing,
+            streamPulse: streamPulse,
+            streamReasoning: streamReasoning,
+            working: working,
+            hasStreaming: hasStreaming,
+            historyInView: historyInView
+        )
+    }
+
     func isEquivalent(to other: ChatListState) -> Bool {
         guard chatKey == other.chatKey,
               loaded == other.loaded,

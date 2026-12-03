@@ -186,6 +186,10 @@ struct Trace: View {
     /// Takes back something the companion wrote into 拾遗 in these steps. False: it was not there any more.
     var unremember: ((String, String) -> Bool)?
     var initiallyOpen: Bool
+    var activeFeedback: ChatWorkFeedback? = nil
+    var showsActiveOrb: Bool? = nil
+    var orbReduced: Bool = false
+    var orbVisible: Bool? = nil
     @State private var undone: Set<String> = []
     @State private var keepsakes: [Keepsake]
     @State private var rememberedItems: [Remembered]
@@ -193,6 +197,8 @@ struct Trace: View {
     @State private var hasCachedData: Bool
     @State private var mountRevision = MountedFolders.revision
     @State private var open: Bool
+    @State private var scrollVisible = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     @MainActor
     init(
@@ -200,13 +206,21 @@ struct Trace: View {
         visit: @escaping (URL) -> Void = { _ in },
         openFile: @escaping (URL, MountedFolder?) -> Void = { _, _ in },
         unremember: ((String, String) -> Bool)? = nil,
-        initiallyOpen: Bool = Pref.traceOpen
+        initiallyOpen: Bool = Pref.traceOpen,
+        activeFeedback: ChatWorkFeedback? = nil,
+        showsActiveOrb: Bool? = nil,
+        orbReduced: Bool = false,
+        orbVisible: Bool? = nil
     ) {
         self.line = line
         self.visit = visit
         self.openFile = openFile
         self.unremember = unremember
         self.initiallyOpen = initiallyOpen
+        self.activeFeedback = activeFeedback
+        self.showsActiveOrb = showsActiveOrb
+        self.orbReduced = orbReduced
+        self.orbVisible = orbVisible
         self._open = State(initialValue: initiallyOpen)
         if !line.live, let cached = TraceKeepsakeCache.get(line: line, desk: Words.t("书案/")) {
             _keepsakes = State(initialValue: cached.items)
@@ -1092,16 +1106,43 @@ struct Trace: View {
                 DiagTrail.record(willOpen ? "展开步骤(\(line.tools.count)步)" : "收起步骤")
                 withAnimation(ClioTransition.layoutAnimation) { open.toggle() }
             } label: {
+                let agg = Self.aggregateStatus(for: line)
+                let useOrb = showsActiveOrb ?? (agg == .running)
+                let suppressSpinner = (showsActiveOrb == false) && (agg == .running)
+                let orbMode = activeFeedback?.phase.orbMode ?? ChatWorkFeedback.Phase.fromStepLabel(line.tools.last).orbMode
+                let tier = RuntimeBudgetGovernor.shared.snapshot.tier
+                let staticOrb = orbReduced || reduceMotion || tier == .critical
+                let fps = staticOrb ? 0 : (tier == .conserve ? 18 : 30)
+                let orbSize = ChatCellMetrics.disclosureHeaderHeight
+                let headingText: String = {
+                    if useOrb {
+                        return ChatWorkFeedback.liveStepSummary(line: line, feedback: activeFeedback)
+                    }
+                    if suppressSpinner, !line.tools.isEmpty {
+                        return "已完成 \(line.tools.count) 步"
+                    }
+                    return Words.t(Self.summaryDisplayText(for: line))
+                }()
                 HStack(spacing: Ink.Space.s) {
-                    let agg = Self.aggregateStatus(for: line)
-                    if agg == .running {
-                        ProgressView().controlSize(.mini).tint(Ink.accent)
+                    if useOrb {
+                        ChatWorkOrbView(
+                            mode: orbMode,
+                            tint: orbMode.pigment,
+                            visible: orbVisible ?? scrollVisible,
+                            framesPerSecond: fps
+                        )
+                        .frame(width: orbSize, height: orbSize)
+                        .accessibilityHidden(true)
+                    } else if suppressSpinner {
+                        Image(systemName: "checkmark.circle")
+                            .font(.system(size: Ink.Size.sub, weight: .medium))
+                            .foregroundStyle(Ink.inkFaint)
                     } else {
                         Image(systemName: agg.symbolName)
                             .font(.system(size: Ink.Size.sub, weight: .medium))
                             .foregroundStyle(agg.color)
                     }
-                    Text(Words.t(Self.summaryDisplayText(for: line)))
+                    Text(headingText)
                         .font(Ink.secondary)
                         .foregroundStyle(Ink.inkSoft)
                         .lineLimit(1)
@@ -1115,6 +1156,9 @@ struct Trace: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(PressStyle())
+            .onScrollVisibilityChange(threshold: 0.01) { visible in
+                if orbVisible == nil { scrollVisible = visible }
+            }
             // One line whether it works or is done (「第 3 步：搜索 重庆天气」); every step when you open it.
             if open {
                 let hidden = 0

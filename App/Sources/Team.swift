@@ -141,6 +141,7 @@ final class TeamModel: ObservableObject {
                 if compressionFailures[key] != nil { compressionFailures[key] = nil }
                 if toolOutputUndo[key] != nil { toolOutputUndo[key] = nil }
                 workDetails[key]?.clearFeedback()
+                activeToolIDs.removeValue(forKey: key)
             }
         }
     }
@@ -181,6 +182,7 @@ final class TeamModel: ObservableObject {
         }
     }
     private var workDetails: [String: WorkDetail] = [:]
+    private var activeToolIDs: [String: Set<String>] = [:]
     private var lastWritingStatus: [String: ContinuousClock.Instant] = [:]
 
     func workDetail(for key: String) -> WorkDetail {
@@ -770,6 +772,7 @@ final class TeamModel: ObservableObject {
         if let trigger { Snapshots.shared.begin(key, turn: trigger.id) }
         let feedback = workDetail(for: key)
         feedback.clearFeedback()
+        activeToolIDs.removeValue(forKey: key)
         feedback.feedbackOwner = trigger?.id
         feedback.feedbackToken = token
         feedback.feedbackPhase = .preparing
@@ -798,9 +801,22 @@ final class TeamModel: ObservableObject {
         }
         guard runs[key]?.token == token else { return nil }
         if waiting?.authChat == key { return ChatWorkFeedback(owner: owner, phase: .approval) }
-        guard detail.feedbackPhase != .writing || !hasStreaming else { return nil }
+        if hasStreaming && !detail.feedbackPhase.isUrgentNotice { return nil }
         return ChatWorkFeedback(owner: owner, phase: detail.feedbackPhase)
     }
+
+    #if DEBUG
+    func stageOrbShot(for key: String, owner: String, phase: ChatWorkFeedback.Phase, words: String = "正在想") {
+        let token = UUID()
+        let detail = workDetail(for: key)
+        detail.clearFeedback()
+        detail.feedbackOwner = owner
+        detail.feedbackToken = token
+        detail.feedbackPhase = phase
+        doing[key] = words
+        runs[key] = (token, Task { try? await Task.sleep(for: .seconds(600)) }, Date(), nil)
+    }
+    #endif
 
     private func finishChatFeedback(_ phase: ChatWorkFeedback.Phase?, for key: String, token: UUID) {
         guard let detail = workDetails[key], detail.feedbackToken == token else { return }
@@ -1052,6 +1068,7 @@ final class TeamModel: ObservableObject {
             let wasActiveToken = (runs[key]?.token == token)
             if wasActiveToken {
                 finishChatFeedback(cancelled ? .stopped : .error, for: key, token: token)
+                activeToolIDs.removeValue(forKey: key)
                 runs[key] = nil
                 doing[key] = nil
                 activeTurnExperienceSource.removeValue(forKey: key)
@@ -1113,6 +1130,7 @@ final class TeamModel: ObservableObject {
             else if runs[key]?.companion != nil { outcome = ok ? .complete : .error }
             else { outcome = nil }
             finishChatFeedback(outcome, for: key, token: token)
+            activeToolIDs.removeValue(forKey: key)
             runs[key] = nil
             doing[key] = nil
             activeTurnExperienceSource.removeValue(forKey: key)
@@ -1571,6 +1589,7 @@ final class TeamModel: ObservableObject {
                 switch part {
                 case .pulse(let felt):
                     if presentation?.handlingInterjection == true { continue }
+                    if streamed[key] == nil { setFeedbackPhase(.thinking, for: key, expectedToken: feedbackToken) }
                     if doing[key] != "心里起了念头" { doing[key] = "心里起了念头" }
                     notify(key, .pulse(felt, speaker: speaker ?? runs[key]?.companion))
                 case .text(let piece):
@@ -1581,10 +1600,11 @@ final class TeamModel: ObservableObject {
                 }
             }
         case .reasoning(let piece):
-            if streamed[key] == nil { setFeedbackPhase(.preparing, for: key, expectedToken: feedbackToken) }
+            if streamed[key] == nil { setFeedbackPhase(.thinking, for: key, expectedToken: feedbackToken) }
             if doing[key] != "正在想", streamed[key] == nil { doing[key] = "正在想" }
             notify(key, .thinking(piece, firstPerson: presentation?.bot.firstPersonThoughts == true))
         case .toolStarted(let id, let name, let label):
+            activeToolIDs[key, default: []].insert(id)
             setFeedbackPhase(ChatWorkFeedback.Phase.tool(name), for: key, expectedToken: feedbackToken)
             lastWritingStatus[key] = nil
             labels[id] = label
@@ -1627,8 +1647,14 @@ final class TeamModel: ObservableObject {
                 lastWritingStatus[key] = now
                 doing[key] = words
             }
-        case .toolFinished:
-            break
+        case .toolFinished(let id, _):
+            activeToolIDs[key]?.remove(id)
+            if activeToolIDs[key]?.isEmpty != false {
+                activeToolIDs.removeValue(forKey: key)
+                if streamed[key] == nil {
+                    setFeedbackPhase(.betweenSteps, for: key, expectedToken: feedbackToken)
+                }
+            }
         case .message(var message):
             pulseSplitters[key] = nil
             // 心绪 is kept beside the reply for the person, and not sent to the model again.

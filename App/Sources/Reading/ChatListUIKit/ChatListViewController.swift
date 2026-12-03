@@ -509,7 +509,7 @@ final class ChatListViewController: UIViewController, UICollectionViewDelegate, 
                 (cell as? ChatAssistantCell)?.setRevealVisible(false)
                 (cell as? ChatAssistantCell)?.prepareForReuse()
                 (cell as? ChatLiveToolTailCell)?.stopObserving()
-                (cell as? ChatWorkStatusCell)?.setVisible(false)
+                (cell as? ChatOrbHostingCell)?.setOrbVisible(false)
             }
         }
         discardPendingVisualTransfer()
@@ -672,7 +672,7 @@ final class ChatListViewController: UIViewController, UICollectionViewDelegate, 
         }
         collectionView?.visibleCells.forEach { cell in
             (cell as? ChatAssistantCell)?.setRevealVisible(true)
-            (cell as? ChatWorkStatusCell)?.setVisible(true)
+            (cell as? ChatOrbHostingCell)?.setOrbVisible(true)
         }
         updateTopEdgeContainerLayout(animated: false)
         startStyleObservationIfVisible()
@@ -688,7 +688,7 @@ final class ChatListViewController: UIViewController, UICollectionViewDelegate, 
         }
         collectionView?.visibleCells.forEach { cell in
             (cell as? ChatAssistantCell)?.setRevealVisible(false)
-            (cell as? ChatWorkStatusCell)?.setVisible(false)
+            (cell as? ChatOrbHostingCell)?.setOrbVisible(false)
         }
         styleObservationGeneration &+= 1
         activeKeyboardDeadline = 0
@@ -1164,6 +1164,16 @@ final class ChatListViewController: UIViewController, UICollectionViewDelegate, 
         (cell as? ChatWorkStatusCell)?.configure(currentState?.workFeedback, reduced: currentState?.reduceMotion ?? false)
     }
 
+    private func stepsOrbPresentation(for lineID: String, in state: ChatListState?) -> (feedback: ChatWorkFeedback?, showsActiveOrb: Bool, suppressLiveSpinner: Bool) {
+        guard let state else { return (nil, false, false) }
+        switch state.orbHost {
+        case .liveSteps(let hostLineID, let feedback) where hostLineID == lineID:
+            return (feedback, true, false)
+        default:
+            return (nil, false, true)
+        }
+    }
+
     private func dequeueAndConfigureCell(
         collectionView: UICollectionView,
         indexPath: IndexPath,
@@ -1196,7 +1206,11 @@ final class ChatListViewController: UIViewController, UICollectionViewDelegate, 
             return cell
 
         case .liveFolding:
-            return collectionView.dequeueReusableCell(withReuseIdentifier: ChatLiveFoldingCell.reuseID, for: indexPath)
+            let cell = collectionView.dequeueReusableCell(withReuseIdentifier: ChatLiveFoldingCell.reuseID, for: indexPath)
+            if let folding = cell as? ChatLiveFoldingCell {
+                folding.configure(seed: currentState?.chatKey ?? actions.chat.key, reduced: currentState?.reduceMotion ?? false)
+            }
+            return cell
 
         case .livePulse:
             guard let cell = collectionView.dequeueReusableCell(
@@ -1224,7 +1238,12 @@ final class ChatListViewController: UIViewController, UICollectionViewDelegate, 
                 withReuseIdentifier: ChatLiveThinkingCell.reuseID,
                 for: indexPath
             ) as? ChatLiveThinkingCell else { return UICollectionViewCell() }
-            cell.configure(text: currentState?.streamReasoning ?? "", compact: currentState?.hasStreaming == true)
+            cell.configure(
+                text: currentState?.streamReasoning ?? "",
+                compact: currentState?.hasStreaming == true,
+                owner: currentState?.workFeedback?.owner,
+                reduced: currentState?.reduceMotion ?? false
+            )
             return cell
 
         case .liveProse(let gen):
@@ -1344,6 +1363,8 @@ final class ChatListViewController: UIViewController, UICollectionViewDelegate, 
             return cell
 
         case .steps:
+            let stepOrb = stepsOrbPresentation(for: row.line.id, in: currentState)
+            let reduced = currentState?.reduceMotion ?? false
             if Trace.shouldUseSummaryCell(for: row.line) {
                 guard let cell = collectionView.dequeueReusableCell(
                     withReuseIdentifier: ChatTraceSummaryCell.reuseID,
@@ -1351,7 +1372,15 @@ final class ChatListViewController: UIViewController, UICollectionViewDelegate, 
                 ) as? ChatTraceSummaryCell else { return UICollectionViewCell() }
                 let entry = layoutCache.measureTraceSummary(row: row, collectionWidth: width, style: currentStyle)
                 let lineID = row.line.id
-                cell.configure(row: row, entry: entry, style: currentStyle) { [weak self] in
+                cell.configure(
+                    row: row,
+                    entry: entry,
+                    style: currentStyle,
+                    activeFeedback: stepOrb.feedback,
+                    showsActiveOrb: stepOrb.showsActiveOrb,
+                    suppressLiveSpinner: stepOrb.suppressLiveSpinner,
+                    reduced: reduced
+                ) { [weak self] in
                     guard let self else { return }
                     let targetLine = self.rowByID[lineID]?.line ?? row.line
                     self.presentTraceDetailSheet(for: targetLine)
@@ -1365,6 +1394,9 @@ final class ChatListViewController: UIViewController, UICollectionViewDelegate, 
             cell.configure(
                 row: row,
                 actions: actions,
+                activeFeedback: stepOrb.feedback,
+                showsActiveOrb: stepOrb.showsActiveOrb,
+                reduced: reduced,
                 onHeightChanged: { [weak self] updatedRow, h in
                     guard let self else { return }
                     self.handleDynamicHostHeight(key: self.traceHeightKey(updatedRow), height: h)
@@ -1918,14 +1950,20 @@ final class ChatListViewController: UIViewController, UICollectionViewDelegate, 
             activeTraceSheetModel?.line = updated.line
         }
 
+        let orbHostChanged = prev.orbHost != next.orbHost || prev.workFeedback != next.workFeedback || prev.reduceMotion != next.reduceMotion
         for indexPath in collectionView.indexPathsForVisibleItems {
             guard indexPath.section < items.count else { continue }
             let itemID = items[indexPath.section]
             switch itemID {
             case .workStatus:
-                if prev.workFeedback != next.workFeedback || prev.reduceMotion != next.reduceMotion,
+                if orbHostChanged,
                    let cell = collectionView.cellForItem(at: indexPath) {
                     configureWorkStatus(cell)
+                }
+            case .liveFolding:
+                if orbHostChanged,
+                   let cell = collectionView.cellForItem(at: indexPath) as? ChatLiveFoldingCell {
+                    cell.configure(seed: next.chatKey, reduced: next.reduceMotion)
                 }
             case .emptyStatus:
                 if Self.emptyContentChanged(prev: prev, next: next),
@@ -1974,9 +2012,14 @@ final class ChatListViewController: UIViewController, UICollectionViewDelegate, 
                 }
 
             case .liveThinking:
-                if prev.streamReasoning != next.streamReasoning,
+                if (prev.streamReasoning != next.streamReasoning || orbHostChanged),
                    let cell = collectionView.cellForItem(at: indexPath) as? ChatLiveThinkingCell {
-                    cell.configure(text: next.streamReasoning, compact: next.hasStreaming)
+                    cell.configure(
+                        text: next.streamReasoning,
+                        compact: next.hasStreaming,
+                        owner: next.workFeedback?.owner,
+                        reduced: next.reduceMotion
+                    )
                 }
 
             case .liveFailure:
@@ -2008,7 +2051,8 @@ final class ChatListViewController: UIViewController, UICollectionViewDelegate, 
                 }
 
             case .line(let lineID):
-                guard let newRow = nextRowMap[lineID], oldRowMap[lineID] != newRow else { continue }
+                guard let newRow = nextRowMap[lineID],
+                      oldRowMap[lineID] != newRow || (newRow.line.kind == .steps && orbHostChanged) else { continue }
                 checkedItemIDs.insert(itemID)
                 let newHeight = updateVisibleRowCell(at: indexPath, newRow: newRow, width: width, reloadIDs: &cellTypeReloadIDs)
                 if let newHeight {
@@ -2142,17 +2186,32 @@ final class ChatListViewController: UIViewController, UICollectionViewDelegate, 
             }
             return entry.cellHeight
         case .steps:
+            let stepOrb = stepsOrbPresentation(for: newRow.line.id, in: currentState)
+            let reduced = currentState?.reduceMotion ?? false
             if Trace.shouldUseSummaryCell(for: newRow.line) {
                 let entry = layoutCache.measureTraceSummary(row: newRow, collectionWidth: width, style: currentStyle)
                 if let cell = collectionView.cellForItem(at: indexPath) as? ChatTraceSummaryCell {
-                    cell.updateLineInPlace(row: newRow, entry: entry, style: currentStyle)
+                    cell.updateLineInPlace(
+                        row: newRow,
+                        entry: entry,
+                        style: currentStyle,
+                        activeFeedback: stepOrb.feedback,
+                        showsActiveOrb: stepOrb.showsActiveOrb,
+                        suppressLiveSpinner: stepOrb.suppressLiveSpinner,
+                        reduced: reduced
+                    )
                     return entry.cellHeight
                 }
                 reloadIDs.append(.line(newRow.line.id))
                 return entry.cellHeight
             } else {
                 if let cell = collectionView.cellForItem(at: indexPath) as? ChatTraceHostingCell {
-                    cell.updateLineInPlace(newRow)
+                    cell.updateLineInPlace(
+                        newRow,
+                        activeFeedback: stepOrb.feedback,
+                        showsActiveOrb: stepOrb.showsActiveOrb,
+                        reduced: reduced
+                    )
                     return nil
                 }
                 reloadIDs.append(.line(newRow.line.id))
@@ -2260,11 +2319,17 @@ final class ChatListViewController: UIViewController, UICollectionViewDelegate, 
             defer { structuralUserHeights.removeAll(keepingCapacity: true) }
             timeline.applyStructure()
 
-            if prev.hasStreaming != next.hasStreaming,
+            let orbHostChanged = prev.orbHost != next.orbHost || prev.workFeedback != next.workFeedback || prev.reduceMotion != next.reduceMotion
+            if (prev.hasStreaming != next.hasStreaming || prev.streamReasoning != next.streamReasoning || orbHostChanged),
                let section = itemIndexByID[.liveThinking],
                let thinking = collectionView.cellForItem(at: IndexPath(item: 0, section: section)) as? ChatLiveThinkingCell {
-                thinking.configure(text: next.streamReasoning, compact: next.hasStreaming,
-                                   animateCollapse: !reduceMotionEnabled)
+                thinking.configure(
+                    text: next.streamReasoning,
+                    compact: next.hasStreaming,
+                    animateCollapse: prev.hasStreaming != next.hasStreaming && !reduceMotionEnabled,
+                    owner: next.workFeedback?.owner,
+                    reduced: next.reduceMotion
+                )
             }
 
             if prev.hasStreaming != next.hasStreaming,
@@ -2286,13 +2351,16 @@ final class ChatListViewController: UIViewController, UICollectionViewDelegate, 
             var cellTypeReloadIDs: [ChatListItemID] = []
             for indexPath in collectionView.indexPathsForVisibleItems where indexPath.section < items.count {
                 let itemID = items[indexPath.section]
-                if case .workStatus = itemID, prev.workFeedback != next.workFeedback || prev.reduceMotion != next.reduceMotion,
+                if case .workStatus = itemID, orbHostChanged,
                    let cell = collectionView.cellForItem(at: indexPath) {
                     configureWorkStatus(cell)
+                } else if case .liveFolding = itemID, orbHostChanged,
+                          let cell = collectionView.cellForItem(at: indexPath) as? ChatLiveFoldingCell {
+                    cell.configure(seed: next.chatKey, reduced: next.reduceMotion)
                 } else if case .line(let lineID) = itemID,
                    let newRow = nextRowMap[lineID],
                    oldRowMap[lineID] != nil,
-                   oldRowMap[lineID] != newRow {
+                   oldRowMap[lineID] != newRow || (newRow.line.kind == .steps && orbHostChanged) {
                     updateVisibleRowCell(at: indexPath, newRow: newRow, width: width, reloadIDs: &cellTypeReloadIDs)
                 }
             }
@@ -2518,10 +2586,18 @@ final class ChatListViewController: UIViewController, UICollectionViewDelegate, 
                     updateVisibleRowCell(at: indexPath, newRow: row, width: width, reloadIDs: &cellTypeReloadIDs)
                 }
             case .liveFolding:
-                (collectionView.cellForItem(at: indexPath) as? ChatLiveFoldingCell)?.refreshTypography()
+                (collectionView.cellForItem(at: indexPath) as? ChatLiveFoldingCell)?.configure(
+                    seed: currentState?.chatKey ?? actions.chat.key,
+                    reduced: currentState?.reduceMotion ?? false
+                )
             case .liveThinking:
                 if let cell = collectionView.cellForItem(at: indexPath) as? ChatLiveThinkingCell {
-                    cell.configure(text: currentState?.streamReasoning ?? "", compact: currentState?.hasStreaming == true)
+                    cell.configure(
+                        text: currentState?.streamReasoning ?? "",
+                        compact: currentState?.hasStreaming == true,
+                        owner: currentState?.workFeedback?.owner,
+                        reduced: currentState?.reduceMotion ?? false
+                    )
                 }
             case .liveToolTail:
                 (collectionView.cellForItem(at: indexPath) as? ChatLiveToolTailCell)?.refreshTypography(style: currentStyle)
@@ -4356,7 +4432,7 @@ final class ChatListViewController: UIViewController, UICollectionViewDelegate, 
     }
 
     func collectionView(_ collectionView: UICollectionView, willDisplay cell: UICollectionViewCell, forItemAt indexPath: IndexPath) {
-        (cell as? ChatWorkStatusCell)?.setVisible(isViewVisible)
+        (cell as? ChatOrbHostingCell)?.setOrbVisible(isViewVisible)
         if let assistant = cell as? ChatAssistantCell {
             assistant.setRevealVisible(true)
             assistant.setInteractiveVisualViewport(collectionView)
@@ -4371,7 +4447,7 @@ final class ChatListViewController: UIViewController, UICollectionViewDelegate, 
     }
 
     func collectionView(_ collectionView: UICollectionView, didEndDisplaying cell: UICollectionViewCell, forItemAt indexPath: IndexPath) {
-        (cell as? ChatWorkStatusCell)?.setVisible(false)
+        (cell as? ChatOrbHostingCell)?.setOrbVisible(false)
         if let assistant = cell as? ChatAssistantCell {
             assistant.setRevealVisible(false)
             assistant.setInteractiveVisualViewport(nil)

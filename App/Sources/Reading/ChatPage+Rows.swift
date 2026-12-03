@@ -839,13 +839,25 @@ struct ChatSettledRowView: View, Equatable {
         case .bot:
             botRowBody
         case .steps:
-            Trace(line: line, visit: { url in
-                bridge.onOpenURL(url)
-            }, openFile: { url, mount in
-                bridge.onOpenFile(url, mount)
-            }, unremember: { id, fact in
-                team.unremember(id, fact: fact)
-            })
+            let waiting = team.approvals.first { $0.chat == chat.key }
+            let feedback = team.chatFeedback(for: chat.key, waiting: waiting, hasStreaming: chat.hasStreaming)
+            let isWorking = team.workDetail(for: chat.key).words != nil || chat.hasStreaming
+            let activeThinking = !chat.stream.reasoning.isEmpty && !chat.hasStreaming && isWorking
+            let showsOrb = line.live && isLastLine && !chat.hasStreaming && !activeThinking
+            Trace(
+                line: line,
+                visit: { url in
+                    bridge.onOpenURL(url)
+                },
+                openFile: { url, mount in
+                    bridge.onOpenFile(url, mount)
+                },
+                unremember: { id, fact in
+                    team.unremember(id, fact: fact)
+                },
+                activeFeedback: showsOrb ? feedback : nil,
+                showsActiveOrb: showsOrb
+            )
         case .note:
             noteRowBody
         }
@@ -1017,25 +1029,49 @@ struct ChatLiveTailView: View {
     let rows: [ChatLine]
     let waiting: Approval?
 
+    private var working: Bool {
+        team.workDetail(for: chat.key).words != nil || chat.hasStreaming
+    }
+
     var body: some View {
+        let feedback = team.chatFeedback(for: chat.key, waiting: waiting, hasStreaming: chat.hasStreaming)
+        let orbHost = ChatWorkOrbHost.resolve(
+            rows: rows,
+            workFeedback: feedback,
+            isCompressing: team.compressing.contains(chat.key),
+            streamPulse: chat.stream.pulse,
+            streamReasoning: chat.stream.reasoning,
+            working: working,
+            hasStreaming: chat.hasStreaming,
+            historyInView: false
+        )
         Group {
-            if team.compressing.contains(chat.key) {
-                Label("正在后台整理较早的聊天，不耽误你接着聊", systemImage: "text.append")
-                    .font(Ink.footnote)
-                    .foregroundStyle(Ink.inkFaint)
-                    .frame(maxWidth: .infinity, alignment: .center)
-                    .id("folding")
-                    .transition(.opacity)
+            if orbHost == .liveFolding {
+                HStack(spacing: Ink.Space.s) {
+                    ChatWorkOrbView(
+                        mode: .working,
+                        tint: ChatWorkOrbMotion.Mode.working.pigment,
+                        visible: true,
+                        framesPerSecond: 18
+                    )
+                    .frame(width: 20 * UIScale.factor, height: 20 * UIScale.factor)
+                    .accessibilityHidden(true)
+                    Text(ChatWorkFeedback.organizingLabel(seed: chat.key))
+                        .font(Ink.footnote)
+                        .foregroundStyle(Ink.inkSoft)
+                }
+                .frame(maxWidth: .infinity, alignment: .center)
+                .id("folding")
+                .transition(.opacity)
             }
             ChatLivePulseSlot(stream: chat.stream, chat: chat, team: team, isRoom: isRoom, bot: bot)
-            ChatLiveThinkingSlot(stream: chat.stream, chat: chat)
+            ChatLiveThinkingSlot(stream: chat.stream, chat: chat, owner: feedback?.owner)
             ChatLiveProseSlot(stream: chat.stream, chat: chat)
             ChatLiveToolTailSlot(team: team, chatKey: chat.key)
             ChatFailureCardSlot(chat: chat, team: team, bridge: bridge)
-            if let feedback = team.chatFeedback(for: chat.key, waiting: waiting, hasStreaming: chat.hasStreaming),
-               rows.contains(where: { $0.id == feedback.owner }) {
-                ChatWorkFeedbackView(phase: feedback.phase, reduced: false)
-                    .id(ChatListItemID.workStatus(feedback.owner))
+            if case .standalone(let standalone) = orbHost {
+                ChatWorkFeedbackView(phase: standalone.phase, reduced: false, owner: standalone.owner)
+                    .id(ChatListItemID.workStatus(standalone.owner))
             }
             ForEach(team.queued[chat.key] ?? []) { item in
                 ChatQueuedRowSlot(item: item, chat: chat, team: team, bridge: bridge)
@@ -1065,10 +1101,11 @@ private struct ChatLivePulseSlot: View {
 private struct ChatLiveThinkingSlot: View {
     let stream: ChatLiveStreamState
     let chat: ChatModel
+    var owner: String? = nil
 
     var body: some View {
         if !stream.reasoning.isEmpty && !chat.hasStreaming {
-            ThinkingBox(text: stream.reasoning, live: true)
+            ThinkingBox(text: stream.reasoning, live: true, owner: owner)
                 .id("thinking")
                 .transition(.opacity)
         }

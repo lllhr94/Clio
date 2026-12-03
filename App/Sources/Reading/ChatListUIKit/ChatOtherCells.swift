@@ -838,16 +838,20 @@ final class ChatLivePulseCell: UICollectionViewCell {
 
 /// Live streaming `ThinkingBox` cell (fixed 3-line rolling window with gradient fade mask).
 @MainActor
-final class ChatLiveThinkingCell: UICollectionViewCell {
+final class ChatLiveThinkingCell: UICollectionViewCell, ChatOrbHostingCell {
     static let reuseID = "ChatLiveThinkingCell"
 
     private let brainView = UIImageView()
+    private let orbSurface = ChatWorkOrbSurface()
     private let headerLabel = UILabel()
     private let cardView = UIView()
     private let tailLabel = UILabel()
     private let fadeOverlay = CAGradientLayer()
     private var lastColorSignature = ""
     private var isCompact = false
+    private var orbActive = false
+    private var isOrbVisible = false
+    private var reducedMotion = false
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -866,6 +870,9 @@ final class ChatLiveThinkingCell: UICollectionViewCell {
         brainView.image = UIImage(systemName: "brain", withConfiguration: UIImage.SymbolConfiguration(pointSize: Ink.Size.small, weight: .medium))
         brainView.contentMode = .scaleAspectFit
         contentView.addSubview(brainView)
+
+        orbSurface.isHidden = true
+        contentView.addSubview(orbSurface)
 
         headerLabel.lineBreakMode = .byTruncatingTail
         contentView.addSubview(headerLabel)
@@ -898,19 +905,50 @@ final class ChatLiveThinkingCell: UICollectionViewCell {
     override func prepareForReuse() {
         super.prepareForReuse()
         isCompact = false
+        orbActive = false
+        isOrbVisible = false
+        reducedMotion = false
+        orbSurface.stop()
+        orbSurface.isHidden = true
+        brainView.isHidden = false
         cardView.isHidden = false
         headerLabel.layer.removeAllAnimations()
     }
 
-    func configure(text: String, compact: Bool, animateCollapse: Bool = false) {
+    func setOrbVisible(_ visible: Bool) {
+        guard isOrbVisible != visible else { return }
+        isOrbVisible = visible
+        if orbActive {
+            orbSurface.configure(mode: .thinking, traitCollection: traitCollection, visible: visible, reduced: reducedMotion)
+        } else {
+            orbSurface.stop()
+        }
+    }
+
+    func configure(
+        text: String,
+        compact: Bool,
+        animateCollapse: Bool = false,
+        owner: String? = nil,
+        reduced: Bool = false
+    ) {
         let shouldAnimate = animateCollapse && compact && !isCompact
         isCompact = compact
+        reducedMotion = reduced
         cardView.isHidden = compact
         headerLabel.font = UIFont.systemFont(ofSize: Ink.Size.small)
         if compact {
+            orbActive = false
+            orbSurface.stop()
+            orbSurface.isHidden = true
+            brainView.isHidden = false
             headerLabel.text = L.t("chat.thoughtProcess")
         } else {
-            headerLabel.text = Words.t("正在沉吟") + " · \(text.count) 字"
+            orbActive = true
+            brainView.isHidden = true
+            orbSurface.isHidden = false
+            orbSurface.configure(mode: .thinking, traitCollection: traitCollection, visible: isOrbVisible, reduced: reduced)
+            headerLabel.text = ChatWorkFeedback.thinkingHeader(characterCount: text.count, owner: owner)
         }
         if shouldAnimate {
             headerLabel.layer.opacity = 0.65
@@ -924,13 +962,16 @@ final class ChatLiveThinkingCell: UICollectionViewCell {
     }
 
     private func refreshColors() {
+        if orbActive {
+            orbSurface.configure(mode: .thinking, traitCollection: traitCollection, visible: isOrbVisible, reduced: reducedMotion)
+        }
         let theme = Theme.shared
         let sig = "\(traitCollection.userInterfaceStyle.rawValue)|\(theme.key)|\(theme.white)|\(theme.oled)|\(UIScale.factor)"
         guard sig != lastColorSignature else { return }
         lastColorSignature = sig
 
         brainView.tintColor = UIColor(Ink.inkFaint)
-        headerLabel.textColor = UIColor(Ink.inkFaint)
+        headerLabel.textColor = UIColor(Ink.inkSoft)
         cardView.layer.cornerRadius = Ink.Radius.small
         let raised = UIColor(Ink.paperRaised).resolvedColor(with: traitCollection)
         cardView.backgroundColor = raised
@@ -951,8 +992,10 @@ final class ChatLiveThinkingCell: UICollectionViewCell {
         let margin = Ink.Space.page
         let contentW = max(120, contentView.bounds.width - margin * 2)
         let headerH = ChatCellMetrics.disclosureHeaderHeight
+        let leadSide: CGFloat = orbActive ? headerH : 15
+        orbSurface.frame = CGRect(x: margin, y: (headerH - leadSide) * 0.5, width: leadSide, height: leadSide)
         brainView.frame = CGRect(x: margin, y: (headerH - 15) * 0.5, width: 15, height: 15)
-        headerLabel.frame = CGRect(x: margin + 15 + Ink.Space.s, y: 0, width: max(40, contentW - 15 - Ink.Space.s), height: headerH)
+        headerLabel.frame = CGRect(x: margin + leadSide + Ink.Space.s, y: 0, width: max(40, contentW - leadSide - Ink.Space.s), height: headerH)
 
         let cardY = headerH + ChatCellMetrics.disclosureGap
         let font = UIFont.systemFont(ofSize: Ink.Size.small)
@@ -1338,11 +1381,14 @@ final class ChatQueuedCell: UICollectionViewCell {
 
 /// Centered status row shown while context compaction runs in the background.
 @MainActor
-final class ChatLiveFoldingCell: UICollectionViewCell {
+final class ChatLiveFoldingCell: UICollectionViewCell, ChatOrbHostingCell {
     static let reuseID = "ChatLiveFoldingCell"
 
-    private let iconView = UIImageView()
+    private let orbSurface = ChatWorkOrbSurface()
     private let label = UILabel()
+    private var isOrbVisible = false
+    private var reducedMotion = false
+    private var seedKey = "folding"
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -1358,10 +1404,9 @@ final class ChatLiveFoldingCell: UICollectionViewCell {
         backgroundColor = .clear
         contentView.backgroundColor = .clear
 
-        iconView.contentMode = .scaleAspectFit
-        contentView.addSubview(iconView)
+        contentView.addSubview(orbSurface)
 
-        label.text = "正在后台整理较早的聊天，不耽误你接着聊"
+        label.text = ChatWorkFeedback.organizingLabel(seed: seedKey)
         label.lineBreakMode = .byTruncatingTail
         contentView.addSubview(label)
 
@@ -1373,15 +1418,36 @@ final class ChatLiveFoldingCell: UICollectionViewCell {
         refreshColors()
     }
 
+    override func prepareForReuse() {
+        super.prepareForReuse()
+        isOrbVisible = false
+        reducedMotion = false
+        orbSurface.stop()
+    }
+
+    func setOrbVisible(_ visible: Bool) {
+        guard isOrbVisible != visible else { return }
+        isOrbVisible = visible
+        orbSurface.configure(mode: .working, traitCollection: traitCollection, visible: visible, reduced: reducedMotion)
+    }
+
+    func configure(seed: String, reduced: Bool) {
+        seedKey = seed
+        reducedMotion = reduced
+        label.text = ChatWorkFeedback.organizingLabel(seed: seed)
+        orbSurface.configure(mode: .working, traitCollection: traitCollection, visible: isOrbVisible, reduced: reduced)
+        refreshTypography()
+        refreshColors()
+    }
+
     func refreshTypography() {
-        iconView.image = UIImage(systemName: "text.append", withConfiguration: UIImage.SymbolConfiguration(pointSize: Ink.Size.small))
         label.font = UIFont.systemFont(ofSize: Ink.Size.small)
         setNeedsLayout()
     }
 
     private func refreshColors() {
-        iconView.tintColor = UIColor(Ink.inkFaint)
-        label.textColor = UIColor(Ink.inkFaint)
+        orbSurface.configure(mode: .working, traitCollection: traitCollection, visible: isOrbVisible, reduced: reducedMotion)
+        label.textColor = UIColor(Ink.inkSoft)
     }
 
     override func layoutSubviews() {
@@ -1389,19 +1455,20 @@ final class ChatLiveFoldingCell: UICollectionViewCell {
         let margin = Ink.Space.page
         let contentW = max(120, contentView.bounds.width - margin * 2)
         let h: CGFloat = 24
-        let iconW: CGFloat = 15
-        let fit = label.sizeThatFits(CGSize(width: contentW - iconW - 6, height: h))
-        let totalW = iconW + 6 + min(contentW - iconW - 6, ceil(fit.width))
+        let orbSide: CGFloat = 20 * UIScale.factor
+        let gap: CGFloat = Ink.Space.s
+        let fit = label.sizeThatFits(CGSize(width: max(40, contentW - orbSide - gap), height: h))
+        let totalW = orbSide + gap + min(max(40, contentW - orbSide - gap), ceil(fit.width))
         let startX = margin + max(0, (contentW - totalW) * 0.5)
-        iconView.frame = CGRect(x: startX, y: (h - iconW) * 0.5, width: iconW, height: iconW)
-        label.frame = CGRect(x: iconView.frame.maxX + 6, y: 0, width: totalW - iconW - 6, height: h)
+        orbSurface.frame = CGRect(x: startX, y: (h - orbSide) * 0.5, width: orbSide, height: orbSide)
+        label.frame = CGRect(x: orbSurface.frame.maxX + gap, y: 0, width: max(40, totalW - orbSide - gap), height: h)
     }
 }
 
 /// Pure UIKit collapsed 1-line summary cell for `.steps` rows (`Trace` when closed and without inline keepsake/page/memory cards).
 /// Tapping opens a full `Trace` SwiftUI sheet.
 @MainActor
-final class ChatTraceSummaryCell: UICollectionViewCell {
+final class ChatTraceSummaryCell: UICollectionViewCell, ChatOrbHostingCell {
     static let reuseID = "ChatTraceSummaryCell"
 
     private final class SummaryControl: UIControl {
@@ -1424,6 +1491,7 @@ final class ChatTraceSummaryCell: UICollectionViewCell {
     private let speakerLabel = UILabel()
 
     private let summaryButton = SummaryControl()
+    private let orbSurface = ChatWorkOrbSurface()
     private let spinner = UIActivityIndicatorView(style: .medium)
     private let checkIcon = UIImageView()
     private let summaryLabel = UILabel()
@@ -1433,6 +1501,9 @@ final class ChatTraceSummaryCell: UICollectionViewCell {
     private var currentEntry: ChatLayoutCache.TraceSummaryLayoutEntry?
     private var currentStyle: ChatListStyle?
     private var lastColorSignature = ""
+    private var activeOrbMode: ChatWorkOrbMotion.Mode?
+    private var isOrbVisible = false
+    private var reducedMotion = false
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -1463,6 +1534,9 @@ final class ChatTraceSummaryCell: UICollectionViewCell {
         speakerLabel.lineBreakMode = .byTruncatingTail
         speakerLabel.isHidden = true
         contentView.addSubview(speakerLabel)
+
+        orbSurface.isHidden = true
+        summaryButton.addSubview(orbSurface)
 
         spinner.hidesWhenStopped = true
         spinner.isUserInteractionEnabled = false
@@ -1497,6 +1571,11 @@ final class ChatTraceSummaryCell: UICollectionViewCell {
 
     override func prepareForReuse() {
         super.prepareForReuse()
+        isOrbVisible = false
+        activeOrbMode = nil
+        reducedMotion = false
+        orbSurface.stop()
+        orbSurface.isHidden = true
         spinner.stopAnimating()
         spinner.isHidden = true
         checkIcon.isHidden = true
@@ -1512,33 +1591,72 @@ final class ChatTraceSummaryCell: UICollectionViewCell {
         onOpenDetails = nil
     }
 
+    func setOrbVisible(_ visible: Bool) {
+        guard isOrbVisible != visible else { return }
+        isOrbVisible = visible
+        if let mode = activeOrbMode {
+            orbSurface.configure(mode: mode, traitCollection: traitCollection, visible: visible, reduced: reducedMotion)
+        } else {
+            orbSurface.stop()
+        }
+    }
+
     func configure(
         row: ChatListRowItem,
         entry: ChatLayoutCache.TraceSummaryLayoutEntry,
         style: ChatListStyle,
+        activeFeedback: ChatWorkFeedback? = nil,
+        showsActiveOrb: Bool = false,
+        suppressLiveSpinner: Bool = false,
+        reduced: Bool = false,
         onOpenDetails: @escaping () -> Void
     ) {
         self.onOpenDetails = onOpenDetails
-        applyContent(row: row, entry: entry, style: style)
+        applyContent(
+            row: row,
+            entry: entry,
+            style: style,
+            activeFeedback: activeFeedback,
+            showsActiveOrb: showsActiveOrb,
+            suppressLiveSpinner: suppressLiveSpinner,
+            reduced: reduced
+        )
     }
 
     func updateLineInPlace(
         row: ChatListRowItem,
         entry: ChatLayoutCache.TraceSummaryLayoutEntry,
-        style: ChatListStyle
+        style: ChatListStyle,
+        activeFeedback: ChatWorkFeedback? = nil,
+        showsActiveOrb: Bool = false,
+        suppressLiveSpinner: Bool = false,
+        reduced: Bool = false
     ) {
-        applyContent(row: row, entry: entry, style: style)
+        applyContent(
+            row: row,
+            entry: entry,
+            style: style,
+            activeFeedback: activeFeedback,
+            showsActiveOrb: showsActiveOrb,
+            suppressLiveSpinner: suppressLiveSpinner,
+            reduced: reduced
+        )
         layoutIfNeeded()
     }
 
     private func applyContent(
         row: ChatListRowItem,
         entry: ChatLayoutCache.TraceSummaryLayoutEntry,
-        style: ChatListStyle
+        style: ChatListStyle,
+        activeFeedback: ChatWorkFeedback?,
+        showsActiveOrb: Bool,
+        suppressLiveSpinner: Bool,
+        reduced: Bool
     ) {
         currentRow = row
         currentEntry = entry
         currentStyle = style
+        reducedMotion = reduced
 
         litBackdrop.isHidden = !row.lit
 
@@ -1563,37 +1681,69 @@ final class ChatTraceSummaryCell: UICollectionViewCell {
         }
 
         let agg = Trace.aggregateStatus(for: row.line)
-        if agg == .running {
+        let summaryText: String
+        if showsActiveOrb {
+            let mode = activeFeedback?.phase.orbMode ?? ChatWorkFeedback.Phase.fromStepLabel(row.line.tools.last).orbMode
+            activeOrbMode = mode
+            spinner.stopAnimating()
+            spinner.isHidden = true
             checkIcon.isHidden = true
-            spinner.isHidden = false
-            spinner.startAnimating()
-        } else {
+            orbSurface.isHidden = false
+            orbSurface.configure(mode: mode, traitCollection: traitCollection, visible: isOrbVisible, reduced: reduced)
+            summaryText = ChatWorkFeedback.liveStepSummary(line: row.line, feedback: activeFeedback)
+        } else if agg == .running && suppressLiveSpinner {
+            activeOrbMode = nil
+            orbSurface.stop()
+            orbSurface.isHidden = true
             spinner.stopAnimating()
             spinner.isHidden = true
             checkIcon.isHidden = false
             checkIcon.image = UIImage(
-                systemName: agg.symbolName,
+                systemName: "checkmark.circle",
                 withConfiguration: UIImage.SymbolConfiguration(pointSize: Ink.Size.sub, weight: .medium)
             )
-            checkIcon.tintColor = UIColor(agg.color)
+            checkIcon.tintColor = UIColor(Ink.inkFaint)
+            let count = row.line.tools.count
+            summaryText = count > 0 ? "已完成 \(count) 步" : Words.t(Trace.summaryDisplayText(for: row.line))
+        } else {
+            activeOrbMode = nil
+            orbSurface.stop()
+            orbSurface.isHidden = true
+            if agg == .running {
+                checkIcon.isHidden = true
+                spinner.isHidden = false
+                spinner.startAnimating()
+            } else {
+                spinner.stopAnimating()
+                spinner.isHidden = true
+                checkIcon.isHidden = false
+                checkIcon.image = UIImage(
+                    systemName: agg.symbolName,
+                    withConfiguration: UIImage.SymbolConfiguration(pointSize: Ink.Size.sub, weight: .medium)
+                )
+                checkIcon.tintColor = UIColor(agg.color)
+            }
+            summaryText = Words.t(Trace.summaryDisplayText(for: row.line))
         }
         chevronIcon.image = UIImage(
             systemName: "chevron.down",
             withConfiguration: UIImage.SymbolConfiguration(pointSize: Ink.Size.micro, weight: .bold)
         )
 
-        let summaryText = Words.t(Trace.summaryDisplayText(for: row.line))
         summaryLabel.font = UIFont.systemFont(ofSize: Ink.Size.sub)
         summaryLabel.text = summaryText
         summaryButton.accessibilityLabel = "\(agg.label)，\(summaryText)"
 
-        refreshColors(agg: agg)
+        refreshColors(agg: agg, mutedIcon: !showsActiveOrb && agg == .running && suppressLiveSpinner)
         setNeedsLayout()
     }
 
-    private func refreshColors(agg: TraceAggregateStatus? = nil) {
+    private func refreshColors(agg: TraceAggregateStatus? = nil, mutedIcon: Bool = false) {
+        if let mode = activeOrbMode {
+            orbSurface.configure(mode: mode, traitCollection: traitCollection, visible: isOrbVisible, reduced: reducedMotion)
+        }
         let resolvedAgg = agg ?? currentRow.map { Trace.aggregateStatus(for: $0.line) } ?? .succeeded
-        checkIcon.tintColor = UIColor(resolvedAgg.color)
+        checkIcon.tintColor = mutedIcon ? UIColor(Ink.inkFaint) : UIColor(resolvedAgg.color)
         let theme = Theme.shared
         let sig = "\(traitCollection.userInterfaceStyle.rawValue)|\(theme.key)|\(theme.white)|\(theme.oled)|\(UIScale.factor)"
         guard sig != lastColorSignature else { return }
@@ -1636,7 +1786,10 @@ final class ChatTraceSummaryCell: UICollectionViewCell {
         let summaryH = entry.summaryHeight
         summaryButton.frame = CGRect(x: pageMargin, y: y, width: contentWidth, height: summaryH)
 
-        let leadSide: CGFloat = max(16, ceil(Ink.Size.sub + 2))
+        let leadSide: CGFloat = activeOrbMode != nil
+            ? max(ChatCellMetrics.disclosureHeaderHeight, ceil(Ink.Size.sub + 4))
+            : max(16, ceil(Ink.Size.sub + 2))
+        orbSurface.frame = CGRect(x: 0, y: (summaryH - leadSide) * 0.5, width: leadSide, height: leadSide)
         spinner.center = CGPoint(x: leadSide * 0.5, y: summaryH * 0.5)
         checkIcon.frame = CGRect(x: 0, y: (summaryH - leadSide) * 0.5, width: leadSide, height: leadSide)
 

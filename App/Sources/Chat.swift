@@ -824,6 +824,36 @@ final class ChatModel {
         }
     }
 
+    #if DEBUG
+    func stageOrbShot(_ kind: String) {
+        demoReply?.cancel()
+        streaming = ""
+        fresh = nil
+        let qID = "shot-orb-q"
+        var base = Self.demoLines(for: bot).prefix(3)
+        switch kind {
+        case "thinking":
+            base.append(ChatLine(id: qID, kind: .user, text: "帮我拆解一下周末两天去重庆的节奏，别太赶"))
+            lines = Array(base)
+            thinking = "先看两天时间怎么分配比较舒服：\n第一天上午磁器口避开正午人流，下午去鹅岭二厂看江景和咖啡馆，晚上洪崖洞隔江远眺不挤景区。\n第二天睡到自然醒，去山城步道慢走加吃碗地道小面。"
+            team.stageOrbShot(for: key, owner: qID, phase: .thinking, words: "正在想")
+        case "steps":
+            base.append(ChatLine(id: qID, kind: .user, text: "帮我查下这周六重庆天气，顺便翻翻我的行程笔记"))
+            var step = ChatLine(id: "shot-orb-steps", kind: .steps, text: "", live: true)
+            step.tools = ["搜索：重庆 周六 天气", "文件：读 周末行程.md"]
+            base.append(step)
+            lines = Array(base)
+            thinking = ""
+            team.stageOrbShot(for: key, owner: qID, phase: .read, words: "文件：读 周末行程.md")
+        default:
+            base.append(ChatLine(id: qID, kind: .user, text: "帮我挑三家安静一点、适合看书喝手冲的馆子"))
+            lines = Array(base)
+            thinking = ""
+            team.stageOrbShot(for: key, owner: qID, phase: .waiting, words: "已递出，等它开口")
+        }
+    }
+    #endif
+
     private func sendDemo(_ text: String) {
         withAnimation(.spring(response: 0.38, dampingFraction: 0.72)) {
             lines.append(ChatLine(id: "demo-\(UUID().uuidString)", kind: .user, text: text))
