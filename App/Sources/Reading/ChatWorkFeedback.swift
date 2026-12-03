@@ -20,12 +20,13 @@ enum ChatWorkOrbHost: Equatable {
         streamReasoning: String,
         working: Bool,
         hasStreaming: Bool,
-        historyInView: Bool
+        historyInView: Bool,
+        ownerPresentInChat: Bool = false
     ) -> Self {
         guard !historyInView else { return .none }
         let ownedFeedback: ChatWorkFeedback? = {
             guard let feedback = workFeedback,
-                  rows.contains(where: { $0.id == feedback.owner }) else { return nil }
+                  ownerPresentInChat || rows.contains(where: { $0.id == feedback.owner }) else { return nil }
             return feedback
         }()
 
@@ -41,6 +42,14 @@ enum ChatWorkOrbHost: Equatable {
 
         // Urgent notices (.approval / .reconnecting) win: attach to live steps if present, otherwise standalone.
         if let feedback = ownedFeedback, feedback.phase.isUrgentNotice {
+            if let liveStepsID {
+                return .liveSteps(lineID: liveStepsID, feedback)
+            }
+            return .standalone(feedback)
+        }
+
+        // Large tool argument composition (.toolWriting) supersedes prior reasoning once tool call authoring begins.
+        if let feedback = ownedFeedback, case .toolWriting = feedback.phase, !hasStreaming {
             if let liveStepsID {
                 return .liveSteps(lineID: liveStepsID, feedback)
             }
@@ -404,14 +413,14 @@ struct ChatWorkFeedbackView: View {
     private var rotationTaskKey: String {
         let activeVisible = collectionVisible ?? scrollVisible
         let tier = RuntimeBudgetGovernor.shared.snapshot.tier
-        let staticOrb = reduced || reduceMotion || tier == .critical
+        let staticOrb = reduced || Ink.Motion.prefersReduced(reduceMotion) || tier == .critical
         return "\(owner)|\(phase.toneKey)|\(activeVisible)|\(staticOrb)"
     }
 
     var body: some View {
         let mode = phase.orbMode
         let tier = RuntimeBudgetGovernor.shared.snapshot.tier
-        let staticOrb = reduced || reduceMotion || tier == .critical
+        let staticOrb = reduced || Ink.Motion.prefersReduced(reduceMotion) || tier == .critical
         let fps = staticOrb ? 0 : (tier == .conserve ? 18 : 30)
         let size = Ink.Space.xl + Ink.Space.xs
         let visibleNow = collectionVisible ?? scrollVisible
@@ -436,7 +445,7 @@ struct ChatWorkFeedbackView: View {
         .task(id: rotationTaskKey) {
             rotationOffset = 0
             let isVisible = collectionVisible ?? scrollVisible
-            let isStatic = reduced || reduceMotion || RuntimeBudgetGovernor.shared.snapshot.tier == .critical
+            let isStatic = reduced || Ink.Motion.prefersReduced(reduceMotion) || RuntimeBudgetGovernor.shared.snapshot.tier == .critical
             guard isVisible, !isStatic, !phase.orbMode.isTerminal, phase.variantCount > 1 else { return }
             while !Task.isCancelled {
                 do { try await Task.sleep(for: .milliseconds(5500)) } catch { return }

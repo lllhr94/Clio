@@ -835,6 +835,8 @@ struct ChatListState {
     let streamPulseSpeaker: BotInfo?
     let streamReasoning: String
     let streamText: String
+    var streamSpeaker: BotInfo? = nil
+    var ownerPresentInChat: Bool = false
     let streamGeneration: Int
     let hasStreaming: Bool
     let fresh: ChatModel.Fresh?
@@ -856,7 +858,8 @@ struct ChatListState {
             streamReasoning: streamReasoning,
             working: working,
             hasStreaming: hasStreaming,
-            historyInView: historyInView
+            historyInView: historyInView,
+            ownerPresentInChat: ownerPresentInChat
         )
     }
 
@@ -871,6 +874,7 @@ struct ChatListState {
               sendingBlocked == other.sendingBlocked,
               faces == other.faces,
               workFeedback == other.workFeedback,
+              ownerPresentInChat == other.ownerPresentInChat,
               isCompressing == other.isCompressing,
               hasStreaming == other.hasStreaming,
               showToolTail == other.showToolTail,
@@ -890,6 +894,7 @@ struct ChatListState {
         }
         guard defaultBot == other.defaultBot,
               streamPulseSpeaker == other.streamPulseSpeaker,
+              streamSpeaker == other.streamSpeaker,
               teamBots == other.teamBots,
               queuedItems == other.queuedItems else {
             return false

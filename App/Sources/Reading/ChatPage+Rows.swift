@@ -416,7 +416,11 @@ extension ChatPage {
 
     var uikitConversation: some View {
         let visibleSlice = historyPage == nil ? Array(chat.lines.suffix(shownCount)) : displayedRows
-        let thinkingSig = "\(team.options(chat.key).effectiveThinkingSelection)|\(team.options(chat.key).model ?? "")|\(bot.model)"
+        let roomModelsSig: String = {
+            guard let roomId = chat.roomId, let room = team.rooms.first(where: { $0.id == roomId }) else { return "" }
+            return (room.members ?? []).compactMap { id in team.bots.first(where: { $0.id == id })?.model }.joined(separator: ",")
+        }()
+        let thinkingSig = "\(team.options(chat.key).effectiveThinkingSelection)|\(team.options(chat.key).model ?? "")|\(bot.model ?? "")|\(roomModelsSig)|\(GrantState.shared.isFreeRunning)"
         let filesSig = files.joined(separator: "\u{1F}")
         return ChatUIKitContainer(
             chat: chat,
@@ -646,6 +650,13 @@ struct ChatBotFooterRow: View {
                     if !isRoom {
                         Button(Words.t("从这里另起一叶"), systemImage: "arrow.triangle.branch") { bridge.onFork(line) }
                     }
+                    Divider()
+                    Button(L.t("chat.multiSelect"), systemImage: "checkmark.circle") {
+                        bridge.onStartMultiSelect(line.id)
+                    }
+                    Button(L.t("actions.delete"), systemImage: "trash", role: .destructive) {
+                        bridge.onDeleteMessage(line.id)
+                    }
                 } label: {
                     Image(systemName: "ellipsis")
                         .font(.system(size: Ink.Size.small, weight: .medium))
@@ -852,8 +863,23 @@ struct ChatSettledRowView: View, Equatable {
             let waiting = team.approvals.first { $0.chat == chat.key }
             let feedback = team.chatFeedback(for: chat.key, waiting: waiting, hasStreaming: chat.hasStreaming)
             let isWorking = team.workDetail(for: chat.key).words != nil || chat.hasStreaming
-            let activeThinking = !chat.stream.reasoning.isEmpty && !chat.hasStreaming && isWorking
-            let showsOrb = line.live && isLastLine && !chat.hasStreaming && !activeThinking
+            let host = ChatWorkOrbHost.resolve(
+                rows: chat.lines,
+                workFeedback: feedback,
+                isCompressing: team.compressing.contains(chat.key),
+                streamPulse: chat.stream.pulse,
+                streamReasoning: chat.stream.reasoning,
+                working: isWorking,
+                hasStreaming: chat.hasStreaming,
+                historyInView: historyInView,
+                ownerPresentInChat: feedback.map { fb in chat.lines.contains(where: { $0.id == fb.owner }) } ?? false
+            )
+            let stepOrb: (Bool, ChatWorkFeedback?) = {
+                if case .liveSteps(let hostLineID, let resolved) = host, hostLineID == line.id {
+                    return (true, resolved)
+                }
+                return (false, nil)
+            }()
             Trace(
                 line: line,
                 visit: { url in
@@ -865,8 +891,8 @@ struct ChatSettledRowView: View, Equatable {
                 unremember: { id, fact in
                     team.unremember(id, fact: fact)
                 },
-                activeFeedback: showsOrb ? feedback : nil,
-                showsActiveOrb: showsOrb
+                activeFeedback: stepOrb.1,
+                showsActiveOrb: stepOrb.0
             )
         case .note:
             noteRowBody
@@ -888,31 +914,47 @@ struct ChatSettledRowView: View, Equatable {
                 }
             }
             if !line.text.isEmpty {
+                let pasted = PastedTextAttachment.display(line.text)
                 let userBox = SafeLineBox.resolve(
                     userSize: CGFloat(Pref.size),
                     contentMultiplier: SafeLineBox.userBubbleMultiplier(for: CGFloat(Pref.lineHeight)),
                     face: Pref.face
                 )
-                Text(line.text)
-                    .font(Ink.face(Pref.face, userBox.effectivePointSize))
-                    .foregroundStyle(Ink.ink)
-                    .lineSpacing(userBox.swiftUILineSpacing)
-                    .tracking(userBox.trackingPoints)
-                    .padding(.horizontal, Ink.Space.l)
-                    .padding(.vertical, 10 * UIScale.factor)
-                    .glassBubble(in: ChatMessageBubbleShape(), tint: bubbleTint)
-                    .overlay {
-                        if isEditing {
-                            ChatMessageBubbleShape()
-                                .strokeBorder(Ink.accent, lineWidth: 1.5)
+                VStack(alignment: .trailing, spacing: Ink.Space.xs) {
+                    if !pasted.body.isEmpty {
+                        Text(pasted.body)
+                            .font(Ink.face(Pref.face, userBox.effectivePointSize))
+                            .foregroundStyle(Ink.ink)
+                            .lineSpacing(userBox.swiftUILineSpacing)
+                            .tracking(userBox.trackingPoints)
+                            .padding(.horizontal, Ink.Space.l)
+                            .padding(.vertical, 10 * UIScale.factor)
+                            .glassBubble(in: ChatMessageBubbleShape(), tint: bubbleTint)
+                            .overlay {
+                                if isEditing {
+                                    ChatMessageBubbleShape()
+                                        .strokeBorder(Ink.accent, lineWidth: 1.5)
+                                }
+                            }
+                            .contentShape(.contextMenuPreview, ChatMessageBubbleShape())
+                    }
+                    ForEach(pasted.paths, id: \.self) { path in
+                        PastedTextCard(path: path) {
+                            if let url = Workspace.resolve(path) {
+                                bridge.onOpenFile(url, nil)
+                            }
                         }
+                        .frame(maxWidth: 260 * UIScale.factor)
                     }
-                    .contentShape(.contextMenuPreview, ChatMessageBubbleShape())
-                    .contextMenu {
-                        Button("复制", systemImage: "doc.on.doc") { ClipboardFeedback.copy(line.text) }
-                        Button("选字引用", systemImage: "text.quote") { bridge.onQuote(line.id, line.text) }
-                        Button("改了重发", systemImage: "pencil") { bridge.onEdit(line.id, line.text) }
-                    }
+                }
+                .contextMenu {
+                    Button("复制", systemImage: "doc.on.doc") { ClipboardFeedback.copy(line.text) }
+                    Button("选字引用", systemImage: "text.quote") { bridge.onQuote(line.id, line.text) }
+                    Button("改了重发", systemImage: "pencil") { bridge.onEdit(line.id, line.text) }
+                    Divider()
+                    Button(L.t("chat.multiSelect"), systemImage: "checkmark.circle") { bridge.onStartMultiSelect(line.id) }
+                    Button(L.t("actions.delete"), systemImage: "trash", role: .destructive) { bridge.onDeleteMessage(line.id) }
+                }
             }
         }
         .frame(maxWidth: .infinity, alignment: .trailing)
@@ -1039,12 +1081,15 @@ struct ChatLiveTailView: View {
     let rows: [ChatLine]
     let waiting: Approval?
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
     private var working: Bool {
         team.workDetail(for: chat.key).words != nil || chat.hasStreaming
     }
 
     var body: some View {
         let feedback = team.chatFeedback(for: chat.key, waiting: waiting, hasStreaming: chat.hasStreaming)
+        let ownerPresent = feedback.map { fb in chat.lines.contains(where: { $0.id == fb.owner }) } ?? false
         let orbHost = ChatWorkOrbHost.resolve(
             rows: rows,
             workFeedback: feedback,
@@ -1053,16 +1098,25 @@ struct ChatLiveTailView: View {
             streamReasoning: chat.stream.reasoning,
             working: working,
             hasStreaming: chat.hasStreaming,
-            historyInView: false
+            historyInView: false,
+            ownerPresentInChat: ownerPresent
         )
+        let thinkingShowsOrb: Bool = {
+            if case .liveThinking = orbHost { return true }
+            return false
+        }()
+        let tier = RuntimeBudgetGovernor.shared.snapshot.tier
+        let staticOrb = Ink.Motion.prefersReduced(reduceMotion) || tier == .critical
+        let liveSpeakerID = team.streamed[chat.key]?.speaker ?? team.runs[chat.key]?.companion
+        let liveSpeaker = isRoom ? liveSpeakerID.flatMap { id in team.bots.first { $0.id == id } } : nil
         Group {
             if orbHost == .liveFolding {
                 HStack(spacing: Ink.Space.s) {
                     ChatWorkOrbView(
                         mode: .working,
                         tint: ChatWorkOrbMotion.Mode.working.pigment,
-                        visible: true,
-                        framesPerSecond: 18
+                        visible: !staticOrb,
+                        framesPerSecond: staticOrb ? 0 : (tier == .conserve ? 18 : 30)
                     )
                     .frame(width: 20 * UIScale.factor, height: 20 * UIScale.factor)
                     .accessibilityHidden(true)
@@ -1075,12 +1129,12 @@ struct ChatLiveTailView: View {
                 .transition(.opacity)
             }
             ChatLivePulseSlot(stream: chat.stream, chat: chat, team: team, isRoom: isRoom, bot: bot)
-            ChatLiveThinkingSlot(stream: chat.stream, chat: chat, owner: feedback?.owner)
-            ChatLiveProseSlot(stream: chat.stream, chat: chat)
+            ChatLiveThinkingSlot(stream: chat.stream, chat: chat, owner: feedback?.owner, showsOrb: thinkingShowsOrb)
+            ChatLiveProseSlot(stream: chat.stream, chat: chat, speaker: liveSpeaker)
             ChatLiveToolTailSlot(team: team, chatKey: chat.key)
             ChatFailureCardSlot(chat: chat, team: team, bridge: bridge)
             if case .standalone(let standalone) = orbHost {
-                ChatWorkFeedbackView(phase: standalone.phase, reduced: false, owner: standalone.owner)
+                ChatWorkFeedbackView(phase: standalone.phase, reduced: staticOrb, owner: standalone.owner)
                     .id(ChatListItemID.workStatus(standalone.owner))
             }
             ForEach(team.queued[chat.key] ?? []) { item in
@@ -1112,10 +1166,11 @@ private struct ChatLiveThinkingSlot: View {
     let stream: ChatLiveStreamState
     let chat: ChatModel
     var owner: String? = nil
+    var showsOrb: Bool = true
 
     var body: some View {
         if !stream.reasoning.isEmpty && !chat.hasStreaming {
-            ThinkingBox(text: stream.reasoning, live: true, owner: owner)
+            ThinkingBox(text: stream.reasoning, live: true, owner: owner, showsOrb: showsOrb)
                 .id("thinking")
                 .transition(.opacity)
         }
@@ -1125,16 +1180,27 @@ private struct ChatLiveThinkingSlot: View {
 private struct ChatLiveProseSlot: View {
     let stream: ChatLiveStreamState
     let chat: ChatModel
+    var speaker: BotInfo? = nil
 
     var body: some View {
         if chat.hasStreaming {
-            StreamingProse(text: stream.text)
-                .environment(
-                    \.inlineWidgetScope,
-                    InlineWidgetScope(book: chat.inlineWidgetControls, reply: "streaming-\(stream.generation)")
-                )
-                .id(stream.generation)
-                .id("streaming")
+            VStack(alignment: .leading, spacing: Ink.Space.s) {
+                if let speaker {
+                    HStack(spacing: Ink.Space.s) {
+                        CompanionAvatar(size: 22 * UIScale.factor, bot: speaker)
+                        Text(speaker.name)
+                            .font(.system(size: Ink.Size.small, weight: .semibold))
+                            .foregroundStyle(Ink.inkSoft)
+                    }
+                }
+                StreamingProse(text: stream.text)
+            }
+            .environment(
+                \.inlineWidgetScope,
+                InlineWidgetScope(book: chat.inlineWidgetControls, reply: "streaming-\(stream.generation)")
+            )
+            .id(stream.generation)
+            .id("streaming")
         }
     }
 }

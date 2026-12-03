@@ -1,3 +1,4 @@
+import AgentKit
 @testable import Clio
 import UIKit
 import XCTest
@@ -132,6 +133,63 @@ final class ChatTimelineDataSourceTests: XCTestCase {
         let differentTurn = state(rows: [row("other", .user)], feedback: feedback)
         XCTAssertFalse(ChatTimelineDataSource.buildItemIDs(for: history).contains(.workStatus("current")))
         XCTAssertFalse(ChatTimelineDataSource.buildItemIDs(for: differentTurn).contains(.workStatus("current")))
+
+        // Long multi-step turns whose triggering user row scrolled past the visible slice keep their orb when owned in chat.
+        var slicedTurn = state(rows: [row("partial", .bot)], feedback: feedback)
+        slicedTurn.ownerPresentInChat = true
+        XCTAssertEqual(slicedTurn.orbHost, .standalone(feedback))
+        XCTAssertTrue(ChatTimelineDataSource.buildItemIDs(for: slicedTurn).contains(.workStatus("current")))
+    }
+
+    func testUrgentNoticeAndToolWritingYieldSingleLayerWithoutDualOrb() {
+        let question = row("q", .user)
+        let liveStep = row("step-live", .steps, live: true)
+
+        let reconnectingWhileThinking = state(
+            rows: [question],
+            feedback: ChatWorkFeedback(owner: "q", phase: .reconnecting),
+            reasoning: "正在思考一半网络抖动"
+        )
+        XCTAssertEqual(reconnectingWhileThinking.orbHost, .standalone(ChatWorkFeedback(owner: "q", phase: .reconnecting)))
+        if case .liveThinking = reconnectingWhileThinking.orbHost {
+            XCTFail("Urgent notice must take sole orb ownership so liveThinking does not spin a second orb")
+        }
+
+        let approvalWithStepsAndThinking = state(
+            rows: [question, liveStep],
+            feedback: ChatWorkFeedback(owner: "q", phase: .approval),
+            reasoning: "第二轮思考后需要批准"
+        )
+        XCTAssertEqual(approvalWithStepsAndThinking.orbHost, .liveSteps(lineID: "step-live", ChatWorkFeedback(owner: "q", phase: .approval)))
+
+        let toolWritingOverridesStaleThinking = state(
+            rows: [question],
+            feedback: ChatWorkFeedback(owner: "q", phase: .toolWriting(characters: 1500)),
+            reasoning: "之前残留的思考"
+        )
+        XCTAssertEqual(toolWritingOverridesStaleThinking.orbHost, .standalone(ChatWorkFeedback(owner: "q", phase: .toolWriting(characters: 1500))))
+    }
+
+    func testGroupStepsPreserveSpeakerAndParallelRunningToolLabels() {
+        var assistantCall = Message.assistant("")
+        assistantCall.toolCalls = [
+            ToolCall(id: "c1", name: "read_file", arguments: "{}"),
+            ToolCall(id: "c2", name: "web_search", arguments: "{}"),
+        ]
+        let entries: [Entry] = [
+            Entry(id: "u1", at: 1, message: .user("帮我查两个资料")),
+            Entry(id: "a1", at: 2, message: assistantCall, speaker: "bot-alpha"),
+        ]
+        let lines = ChatModel.buildRows(
+            entries[...],
+            working: true,
+            running: "搜资料",
+            runningLabels: ["读 README.md", "搜资料"]
+        )
+        let steps = lines.first(where: { $0.kind == .steps })
+        XCTAssertEqual(steps?.speaker, "bot-alpha")
+        XCTAssertEqual(steps?.live, true)
+        XCTAssertEqual(steps?.tools, ["读 README.md", "搜资料"])
     }
 
     private func state(

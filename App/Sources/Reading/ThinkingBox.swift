@@ -8,6 +8,7 @@ struct ThinkingBox: View {
     var live = false
     var owner: String? = nil
     var reduced = false
+    var showsOrb = true
     @State private var open = false
     @State private var scrollVisible = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -16,7 +17,7 @@ struct ThinkingBox: View {
 
     var body: some View {
         let tier = RuntimeBudgetGovernor.shared.snapshot.tier
-        let staticOrb = reduced || reduceMotion || tier == .critical
+        let staticOrb = reduced || Ink.Motion.prefersReduced(reduceMotion) || tier == .critical
         let fps = staticOrb ? 0 : (tier == .conserve ? 18 : 30)
         let orbSize = ChatCellMetrics.disclosureHeaderHeight
         VStack(alignment: .leading, spacing: Ink.Space.s) {
@@ -27,14 +28,19 @@ struct ThinkingBox: View {
             } label: {
                 HStack(spacing: Ink.Space.s) {
                     if live {
-                        ChatWorkOrbView(
-                            mode: .thinking,
-                            tint: ChatWorkOrbMotion.Mode.thinking.pigment,
-                            visible: scrollVisible,
-                            framesPerSecond: fps
-                        )
-                        .frame(width: orbSize, height: orbSize)
-                        .accessibilityHidden(true)
+                        if showsOrb {
+                            ChatWorkOrbView(
+                                mode: .thinking,
+                                tint: ChatWorkOrbMotion.Mode.thinking.pigment,
+                                visible: scrollVisible,
+                                framesPerSecond: fps
+                            )
+                            .frame(width: orbSize, height: orbSize)
+                            .accessibilityHidden(true)
+                        } else {
+                            Image(systemName: "brain")
+                                .font(.system(size: Ink.Size.small, weight: .medium))
+                        }
                         Text(ChatWorkFeedback.thinkingHeader(characterCount: count, owner: owner))
                             .font(Ink.footnote)
                             .foregroundStyle(Ink.inkSoft)

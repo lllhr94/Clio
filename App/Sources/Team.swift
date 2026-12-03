@@ -78,6 +78,12 @@ enum TurnEvent {
     case text(String)
     /// A tool started.
     case tool(String)
+    /// An identified tool started (supports parallel tool batches without overwriting siblings).
+    case toolBegin(id: String, label: String)
+    /// An identified tool finished.
+    case toolEnd(id: String)
+    /// Clear live thinking before another non-text phase (such as `.toolWriting`) takes over.
+    case clearThinking
     /// More of what the model thinks before it answers.
     case thinking(String, firstPerson: Bool)
     /// More of the companion's 心绪 before it speaks.
@@ -141,7 +147,8 @@ final class TeamModel: ObservableObject {
                 if compressionFailures[key] != nil { compressionFailures[key] = nil }
                 if toolOutputUndo[key] != nil { toolOutputUndo[key] = nil }
                 workDetails[key]?.clearFeedback()
-                activeToolIDs.removeValue(forKey: key)
+                activeTools.removeValue(forKey: key)
+                restoreTasks.removeValue(forKey: key)?.cancel()
             }
         }
     }
@@ -182,7 +189,8 @@ final class TeamModel: ObservableObject {
         }
     }
     private var workDetails: [String: WorkDetail] = [:]
-    private var activeToolIDs: [String: Set<String>] = [:]
+    private var activeTools: [String: [(id: String, name: String, label: String)]] = [:]
+    private var restoreTasks: [String: Task<Void, Never>] = [:]
     private var lastWritingStatus: [String: ContinuousClock.Instant] = [:]
 
     func workDetail(for key: String) -> WorkDetail {
@@ -349,6 +357,8 @@ final class TeamModel: ObservableObject {
         let ref = options(key).model ?? bot?.model ?? settings.defaultModel
         guard let found = resolve(ref) ?? resolve(settings.defaultModel), found.endpoint.isActiveProtocol else { return nil }
         var agent = Agent(provider: LazyKeyModelProvider(endpoint: found.endpoint), model: found.model, system: system)
+        agent.customHeaders = found.endpoint.customNonSecretHeaders
+        agent.contractKey = found.endpoint.contractKey(for: found.model)
         let resolved = resolvedThinking(for: key, endpoint: found.endpoint, model: found.model, intent: .preferLowLatency)
         let canDisable = resolved.contract.isKnownContract && resolved.contract.canExplicitlyDisable
         // Small jobs (titles, summaries) use `preferLowLatency`: disable thinking when confirmed, else omit and keep budget roomy.
@@ -366,6 +376,8 @@ final class TeamModel: ObservableObject {
               found.endpoint.isActiveProtocol,
               let apiKey = await readAPIKey(for: found.endpoint.id), !apiKey.isEmpty else { return nil }
         var agent = Agent(provider: found.endpoint.provider(key: apiKey), model: found.model, system: system)
+        agent.customHeaders = found.endpoint.customNonSecretHeaders
+        agent.contractKey = found.endpoint.contractKey(for: found.model)
         let resolved = resolvedThinking(for: key, endpoint: found.endpoint, model: found.model, intent: .preferLowLatency)
         let canDisable = resolved.contract.isKnownContract && resolved.contract.canExplicitlyDisable
         agent.thinking = canDisable ? .off : .auto
@@ -743,6 +755,8 @@ final class TeamModel: ObservableObject {
         }
         withAnimation(.smooth) { approvals.removeAll(where: isMainTurnApproval) }
         if runs[key] != nil { browser.cancelHandoff(for: key) }
+        restoreTasks.removeValue(forKey: key)?.cancel()
+        if doing[key] == "正在还原文件" { doing[key] = nil }
         runs[key]?.task.cancel()
     }
 
@@ -772,7 +786,7 @@ final class TeamModel: ObservableObject {
         if let trigger { Snapshots.shared.begin(key, turn: trigger.id) }
         let feedback = workDetail(for: key)
         feedback.clearFeedback()
-        activeToolIDs.removeValue(forKey: key)
+        activeTools.removeValue(forKey: key)
         feedback.feedbackOwner = trigger?.id
         feedback.feedbackToken = token
         feedback.feedbackPhase = .preparing
@@ -800,7 +814,7 @@ final class TeamModel: ObservableObject {
             return ChatWorkFeedback(owner: owner, phase: detail.feedbackPhase)
         }
         guard runs[key]?.token == token else { return nil }
-        if waiting?.authChat == key { return ChatWorkFeedback(owner: owner, phase: .approval) }
+        if waiting?.chat == key || waiting?.authChat == key { return ChatWorkFeedback(owner: owner, phase: .approval) }
         if hasStreaming && !detail.feedbackPhase.isUrgentNotice { return nil }
         if detail.feedbackPhase == .writing && streamed[key] == nil { return nil }
         return ChatWorkFeedback(owner: owner, phase: detail.feedbackPhase)
@@ -1069,7 +1083,7 @@ final class TeamModel: ObservableObject {
             let wasActiveToken = (runs[key]?.token == token)
             if wasActiveToken {
                 finishChatFeedback(cancelled ? .stopped : .error, for: key, token: token)
-                activeToolIDs.removeValue(forKey: key)
+                activeTools.removeValue(forKey: key)
                 runs[key] = nil
                 doing[key] = nil
                 activeTurnExperienceSource.removeValue(forKey: key)
@@ -1091,8 +1105,16 @@ final class TeamModel: ObservableObject {
                 let members = (room.members ?? []).compactMap({ id in bots.first { $0.id == id } })
                 var going = true
                 var consumedReply = roomReplyBefore
-                for member in members {
+                for (memberIndex, member) in members.enumerated() {
                     if Task.isCancelled { break }
+                    if memberIndex > 0 {
+                        let interjections = takeInbox(key)
+                        for extra in interjections {
+                            append(Entry(id: UUID().uuidString, at: Now.ms, message: .user(extra)), to: key)
+                        }
+                        setFeedbackPhase(.preparing, for: key, expectedToken: token)
+                        doing[key] = "\(member.name)准备开口"
+                    }
                     busyBots.insert(member.id)
                     going = await turn(member, in: key, room: room, experienceSource: experienceSource)
                     busyBots.remove(member.id)
@@ -1104,8 +1126,13 @@ final class TeamModel: ObservableObject {
                       let last = latestGatheringReply(key), last.id != consumedReply,
                       let next = Relay.next(after: last.message.text, from: last.speaker, among: members.map { (id: $0.id, name: $0.name) }),
                       let member = members.first(where: { $0.id == next }) {
+                    let interjections = takeInbox(key)
+                    for extra in interjections {
+                        append(Entry(id: UUID().uuidString, at: Now.ms, message: .user(extra)), to: key)
+                    }
                     consumedReply = last.id
                     relays += 1
+                    setFeedbackPhase(.preparing, for: key, expectedToken: token)
                     doing[key] = "\(member.name)接着说"
                     busyBots.insert(member.id)
                     going = await turn(member, in: key, room: room, experienceSource: experienceSource)
@@ -1117,21 +1144,38 @@ final class TeamModel: ObservableObject {
             ok = await turn(bot, in: key, room: nil, experienceSource: experienceSource)
         }
         let cancelled = Task.isCancelled
-        if isGathering, latestGatheringReply(key)?.id == roomReplyBefore {
+        let gatheringAllPassed = isGathering && latestGatheringReply(key)?.id == roomReplyBefore
+        if gatheringAllPassed {
             written.removeValue(forKey: key)
         } else {
             settleUsage(key)
         }
         let wasActiveToken = (runs[key]?.token == token)
         let paused = wasActiveToken && (pausing[key]?.token == token)
+        if isGathering, ok, !cancelled, !paused, !gatheringAllPassed {
+            PetNews.shared.post(.done, chat: key, title: chatName(key))
+            if PetNews.shared.focused != key, UIApplication.shared.applicationState == .active {
+                ToastCenter.shared.show(
+                    "\(chatName(key)) · \(L.t("pet.done"))",
+                    symbol: "checkmark.circle.fill",
+                    tint: Ink.ok
+                )
+            }
+            if Pref.notifyDone, UIApplication.shared.applicationState != .active,
+               let last = latestGatheringReply(key) {
+                let speakerName = last.speaker.flatMap { id in bots.first { $0.id == id }?.name } ?? chatName(key)
+                Notify.now(speakerName, last.message.text, chat: key)
+            }
+        }
         if wasActiveToken {
             let outcome: ChatWorkFeedback.Phase?
             if paused { outcome = nil }
             else if cancelled { outcome = .stopped }
+            else if gatheringAllPassed { outcome = nil }
             else if runs[key]?.companion != nil { outcome = ok ? .complete : .error }
             else { outcome = nil }
             finishChatFeedback(outcome, for: key, token: token)
-            activeToolIDs.removeValue(forKey: key)
+            activeTools.removeValue(forKey: key)
             runs[key] = nil
             doing[key] = nil
             activeTurnExperienceSource.removeValue(forKey: key)
@@ -1407,10 +1451,10 @@ final class TeamModel: ObservableObject {
                 if let feedbackToken, self.runs[key]?.token != feedbackToken { return }
                 checked = after
                 // Only while still waiting for the first word: a long tool run has its own label.
-                let still = self.doing[key].map { $0.contains("已递出") || $0 == "还在等服务回话" } ?? false
+                let still = self.doing[key].map { $0.contains("已递出") || $0.contains("还在等服务回话") } ?? false
                 if still, let last = self.heard[key], Date().timeIntervalSince(last) >= after - 1 {
                     self.setFeedbackPhase(phase, for: key, expectedToken: feedbackToken)
-                    self.doing[key] = words
+                    self.doing[key] = room == nil ? words : "\(bot.name)：\(words)"
                 }
             }
         }
@@ -1436,17 +1480,19 @@ final class TeamModel: ObservableObject {
                 }
                 return false
             }
-            PetNews.shared.post(.done, chat: key, title: chatName(key))
-            if PetNews.shared.focused != key, UIApplication.shared.applicationState == .active {
-                ToastCenter.shared.show(
-                    "\(chatName(key)) · \(L.t("pet.done"))",
-                    symbol: "checkmark.circle.fill",
-                    tint: Ink.ok
-                )
-            }
-            if Pref.notifyDone, UIApplication.shared.applicationState != .active,
-               let last = history(key).last(where: { $0.message.role == .assistant && !$0.message.text.isEmpty && $0.note != true }) {
-                Notify.now(bot.name, last.message.text, chat: key)
+            if room == nil {
+                PetNews.shared.post(.done, chat: key, title: chatName(key))
+                if PetNews.shared.focused != key, UIApplication.shared.applicationState == .active {
+                    ToastCenter.shared.show(
+                        "\(chatName(key)) · \(L.t("pet.done"))",
+                        symbol: "checkmark.circle.fill",
+                        tint: Ink.ok
+                    )
+                }
+                if Pref.notifyDone, UIApplication.shared.applicationState != .active,
+                   let last = history(key).last(where: { $0.message.role == .assistant && !$0.message.text.isEmpty && $0.note != true }) {
+                    Notify.now(bot.name, last.message.text, chat: key)
+                }
             }
             return true
         } catch is CancellationError {
@@ -1605,7 +1651,10 @@ final class TeamModel: ObservableObject {
             if doing[key] != "正在想", streamed[key] == nil { doing[key] = "正在想" }
             notify(key, .thinking(piece, firstPerson: presentation?.bot.firstPersonThoughts == true))
         case .toolStarted(let id, let name, let label):
-            activeToolIDs[key, default: []].insert(id)
+            var tools = activeTools[key] ?? []
+            tools.removeAll { $0.id == id }
+            tools.append((id: id, name: name, label: label))
+            activeTools[key] = tools
             setFeedbackPhase(ChatWorkFeedback.Phase.tool(name), for: key, expectedToken: feedbackToken)
             lastWritingStatus[key] = nil
             labels[id] = label
@@ -1613,7 +1662,7 @@ final class TeamModel: ObservableObject {
             BackgroundTurn.step(chat: key, doing: label)
             doing[key] = label
             toolTail(for: key).clear()
-            notify(key, .tool(label))
+            notify(key, .toolBegin(id: id, label: label))
         case .retrying(let attempt):
             setFeedbackPhase(.reconnecting, for: key, expectedToken: feedbackToken)
             doing[key] = "连接不稳，正在重连（第 \(attempt) 次）"
@@ -1641,6 +1690,7 @@ final class TeamModel: ObservableObject {
             if let last = lastWritingStatus[key], now - last < .milliseconds(250) { return }
             let step = characters / 500 * 500
             setFeedbackPhase(.toolWriting(characters: step), for: key, expectedToken: feedbackToken)
+            notify(key, .clearThinking)
             let amount = step == 0 ? "一些" : step < 1000 ? "\(step) 字" : String(format: "%.1f 千字", Double(step) / 1000)
             let what = ["write_file": "写文件", "edit_file": "改文件", "shell": "命令", "run_js": "脚本"][name] ?? name
             let words = "落笔：备好「\(what)」要用的内容，已写 \(amount)"
@@ -1649,11 +1699,20 @@ final class TeamModel: ObservableObject {
                 doing[key] = words
             }
         case .toolFinished(let id, _):
-            activeToolIDs[key]?.remove(id)
-            if activeToolIDs[key]?.isEmpty != false {
-                activeToolIDs.removeValue(forKey: key)
+            notify(key, .toolEnd(id: id))
+            var remaining = activeTools[key] ?? []
+            remaining.removeAll { $0.id == id }
+            if let current = remaining.last {
+                activeTools[key] = remaining
+                if streamed[key] == nil {
+                    setFeedbackPhase(ChatWorkFeedback.Phase.tool(current.name), for: key, expectedToken: feedbackToken)
+                    doing[key] = current.label
+                }
+            } else {
+                activeTools.removeValue(forKey: key)
                 if streamed[key] == nil {
                     setFeedbackPhase(.betweenSteps, for: key, expectedToken: feedbackToken)
+                    doing[key] = "整理结果"
                 }
             }
         case .message(var message):
@@ -1825,14 +1884,24 @@ final class TeamModel: ObservableObject {
             return start(key, userInitiated: turnSource == .mainChat, experienceSource: turnSource)
         }
         let restoreEpoch = epochs[key, default: 0]
+        let restoreToken = UUID()
+        let feedback = workDetail(for: key)
+        feedback.clearFeedback()
+        feedback.feedbackOwner = list.last(where: { $0.message.role == .user && $0.note != true })?.id
+        feedback.feedbackToken = restoreToken
+        feedback.feedbackPhase = .preparing
         doing[key] = "正在还原文件"
-        Task { [weak self] in
+        restoreTasks[key] = Task { [weak self] in
             let result = await Snapshots.shared.restore(key, turns: turns)
             guard let self else { return }
+            self.restoreTasks.removeValue(forKey: key)
             if self.epochs[key, default: 0] == restoreEpoch, self.doing[key] == "正在还原文件" {
                 self.doing[key] = nil
             }
-            guard self.epochs[key, default: 0] == restoreEpoch, self.canAcceptInput(for: key) else { return }
+            if self.workDetails[key]?.feedbackToken == restoreToken {
+                self.workDetails[key]?.clearFeedback()
+            }
+            guard !Task.isCancelled, self.epochs[key, default: 0] == restoreEpoch, self.canAcceptInput(for: key) else { return }
             self.noteRestore(key, result)
             // Files that did not come back: the user decides whether to go on (the review, #14).
             if result.failed.isEmpty {
@@ -1893,14 +1962,24 @@ final class TeamModel: ObservableObject {
             return true
         }
         let restoreEpoch = epochs[key, default: 0]
+        let restoreToken = UUID()
+        let feedback = workDetail(for: key)
+        feedback.clearFeedback()
+        feedback.feedbackOwner = list.last(where: { $0.message.role == .user && $0.note != true })?.id
+        feedback.feedbackToken = restoreToken
+        feedback.feedbackPhase = .preparing
         doing[key] = "正在还原文件"
-        Task { [weak self] in
+        restoreTasks[key] = Task { [weak self] in
             let result = await Snapshots.shared.restore(key, turns: turns)
             guard let self else { return }
+            self.restoreTasks.removeValue(forKey: key)
             if self.epochs[key, default: 0] == restoreEpoch, self.doing[key] == "正在还原文件" {
                 self.doing[key] = nil
             }
-            guard self.epochs[key, default: 0] == restoreEpoch, self.canAcceptInput(for: key) else { return }
+            if self.workDetails[key]?.feedbackToken == restoreToken {
+                self.workDetails[key]?.clearFeedback()
+            }
+            guard !Task.isCancelled, self.epochs[key, default: 0] == restoreEpoch, self.canAcceptInput(for: key) else { return }
             self.noteRestore(key, result)
             // Files that did not come back: the user decides whether to go on (the review, #14).
             if result.failed.isEmpty {
@@ -2667,6 +2746,7 @@ final class TeamModel: ObservableObject {
             forcedByTaintOnly: effectiveAsk.forcedByTaintOnly, planReadOnlySafe: effectiveAsk.planReadOnlySafe
         )
         let before = doing[chat]
+        let affectsMainChatDoing = !targetIsShelvedLeaf && (executionChat == nil || executionChat == chat || runs[chat] != nil)
         var announced = false
         let queue = approvalQueue
         let receipts = approvalReceipts
@@ -2675,7 +2755,7 @@ final class TeamModel: ObservableObject {
                 id: id,
                 evaluate: { self.pendingDecision(for: approval) },
                 onEnqueue: {
-                    if !targetIsShelvedLeaf {
+                    if affectsMainChatDoing {
                         self.doing[chat] = "等你批准"
                         BackgroundTurn.step(chat: chat, doing: "等你批准")
                         if !announced {
@@ -2711,7 +2791,7 @@ final class TeamModel: ObservableObject {
         if Task.isCancelled {
             receipts.revoke(invocation: invocationID)
         }
-        if !targetIsShelvedLeaf && doing[chat] == "等你批准" { doing[chat] = before }
+        if affectsMainChatDoing && doing[chat] == "等你批准" { doing[chat] = before }
         WidgetFeed.publish(self)
         return Task.isCancelled ? false : allowed
     }

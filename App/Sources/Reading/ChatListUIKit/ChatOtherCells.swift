@@ -930,7 +930,8 @@ final class ChatLiveThinkingCell: UICollectionViewCell, ChatOrbHostingCell {
         compact: Bool,
         animateCollapse: Bool = false,
         owner: String? = nil,
-        reduced: Bool = false
+        reduced: Bool = false,
+        showsOrb: Bool = true
     ) {
         let shouldAnimate = animateCollapse && compact && !isCompact
         isCompact = compact
@@ -943,11 +944,17 @@ final class ChatLiveThinkingCell: UICollectionViewCell, ChatOrbHostingCell {
             orbSurface.isHidden = true
             brainView.isHidden = false
             headerLabel.text = L.t("chat.thoughtProcess")
-        } else {
+        } else if showsOrb {
             orbActive = true
             brainView.isHidden = true
             orbSurface.isHidden = false
             orbSurface.configure(mode: .thinking, traitCollection: traitCollection, visible: isOrbVisible, reduced: reduced)
+            headerLabel.text = ChatWorkFeedback.thinkingHeader(characterCount: text.count, owner: owner)
+        } else {
+            orbActive = false
+            orbSurface.stop()
+            orbSurface.isHidden = true
+            brainView.isHidden = false
             headerLabel.text = ChatWorkFeedback.thinkingHeader(characterCount: text.count, owner: owner)
         }
         if shouldAnimate {

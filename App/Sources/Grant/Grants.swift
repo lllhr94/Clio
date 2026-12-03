@@ -5,6 +5,7 @@ import CoreMotion
 import Craft
 import EventKit
 import Foundation
+import Observation
 import Photos
 import SwiftUI
 import UserNotifications
@@ -136,6 +137,7 @@ enum Grant: String, CaseIterable, Identifiable, Sendable {
                 hasCachedPreset = false
                 cachedFreeRunning = nil
             }
+            GrantState.notifyChanged()
         }
     }
 
@@ -162,6 +164,7 @@ enum Grant: String, CaseIterable, Identifiable, Sendable {
             cachedPreset = nil
             cachedFreeRunning = nil
         }
+        GrantState.notifyChanged()
     }
 
     var policy: Policy {
@@ -177,6 +180,7 @@ enum Grant: String, CaseIterable, Identifiable, Sendable {
                 Self.cachedPreset = nil
                 Self.cachedFreeRunning = nil
             }
+            GrantState.notifyChanged()
         }
     }
 
@@ -595,4 +599,23 @@ struct Asking: AgentTool {
         )
     }
     func run(_ arguments: JSONValue) async throws -> ToolOutput { try await inner.run(arguments) }
+}
+
+/// Reactive main-actor mirror of `Grant.isFreeRunning` so SwiftUI chrome updates immediately
+/// when the user toggles 「放手」 or changes individual ability policies.
+@MainActor @Observable
+final class GrantState {
+    static let shared = GrantState()
+    private(set) var isFreeRunning: Bool = Grant.isFreeRunning
+
+    func refresh() {
+        let next = Grant.isFreeRunning
+        if isFreeRunning != next { isFreeRunning = next }
+    }
+
+    nonisolated static func notifyChanged() {
+        Task { @MainActor in
+            GrantState.shared.refresh()
+        }
+    }
 }

@@ -108,7 +108,10 @@ final class ChatModel {
     /// The 心绪 being written before the reply in progress.
     var pulse: String {
         get { stream.pulse }
-        set { stream.pulse = newValue }
+        set {
+            stream.pulse = newValue
+            if newValue.isEmpty, stream.pulseSpeaker != nil { stream.pulseSpeaker = nil }
+        }
     }
     var pulseSpeaker: String? {
         get { stream.pulseSpeaker }
@@ -156,11 +159,17 @@ final class ChatModel {
     private var demoReply: Task<Void, Never>?
     /// How many kept messages are on screen.
     private var limit = 160
-    /// The tool running now, before its result is kept.
+    /// The tool(s) running now, before their results are kept.
+    private var runningTools: [(id: String, label: String)] = []
     private var running: String? {
         didSet {
             if stream.activeTool != running { stream.activeTool = running }
         }
+    }
+
+    private var activeRunningLabels: [String] {
+        if !runningTools.isEmpty { return runningTools.map(\.label) }
+        return running.map { [$0] } ?? []
     }
     @ObservationIgnored private var toolRows: Task<Void, Never>?
     @ObservationIgnored private var prewarmTask: Task<Void, Never>?
@@ -422,13 +431,14 @@ final class ChatModel {
     /// The kept messages as rows: what the user said, what the Bot said, and the steps between.
     private func build(_ all: [Entry]) -> [ChatLine] {
         hasEarlier = all.count > limit
-        return Self.buildRows(all.suffix(limit), working: team.isWorking(key), running: running)
+        return Self.buildRows(all.suffix(limit), working: team.isWorking(key), running: running, runningLabels: activeRunningLabels)
     }
 
     nonisolated static func buildRows(
         _ entries: ArraySlice<Entry>,
         working: Bool,
         running: String?,
+        runningLabels: [String] = [],
         cancelWithTask: Bool = false
     ) -> [ChatLine] {
         var out: [ChatLine] = []
@@ -439,6 +449,7 @@ final class ChatModel {
         var calls: [String: String] = [:]
         var thought = ""
         var feltThisTurn: String?
+        var lastAssistantSpeaker: String?
         for entry in entries {
             // A synchronous history refresh can be invoked by the turn being cancelled.
             // Only an owned background job can discard a partial snapshot.
@@ -462,7 +473,9 @@ final class ChatModel {
                 turnAt = entry.at
                 thought = ""
                 feltThisTurn = nil
+                lastAssistantSpeaker = nil
             case .assistant:
+                if let speaker = entry.speaker { lastAssistantSpeaker = speaker }
                 // 心绪 written before a step with tools belongs to the reply that ends the turn.
                 if let felt = entry.pulse, feltThisTurn == nil { feltThisTurn = felt }
                 if let reasoning = message.reasoning?.trimmingCharacters(in: .whitespacesAndNewlines), !reasoning.isEmpty {
@@ -481,14 +494,14 @@ final class ChatModel {
                 }
                 for call in message.toolCalls { calls[call.id] = call.arguments }
                 if !message.toolCalls.isEmpty, open == nil {
-                    out.append(ChatLine(id: "steps-\(entry.id)", kind: .steps, text: ""))
+                    out.append(ChatLine(id: "steps-\(entry.id)", kind: .steps, text: "", speaker: entry.speaker ?? lastAssistantSpeaker))
                     open = out.count - 1
                     openedAt = entry.at
                 }
                 if !message.toolCalls.isEmpty { stepAt = entry.at }
             case .tool:
                 if open == nil {
-                    out.append(ChatLine(id: "steps-\(entry.id)", kind: .steps, text: ""))
+                    out.append(ChatLine(id: "steps-\(entry.id)", kind: .steps, text: "", speaker: entry.speaker ?? lastAssistantSpeaker))
                     open = out.count - 1
                     openedAt = entry.at
                     stepAt = entry.at
@@ -503,7 +516,8 @@ final class ChatModel {
         }
         if working, let open, open == out.count - 1 {
             out[open].live = true
-            if let running { out[open].tools.append(running) }
+            let active = !runningLabels.isEmpty ? runningLabels : (running.map { [$0] } ?? [])
+            for item in active { out[open].tools.append(item) }
         }
         for index in out.indices where out[index].kind == .steps {
             let count = out[index].tools.count
@@ -576,17 +590,18 @@ final class ChatModel {
         let epoch = team.epochs[key, default: 0]
         let working = team.isWorking(key)
         let label = running
+        let labels = activeRunningLabels
         let styleKey: ProseStyleKey? = Pref.useUIKitChatList ? nil : ProseStyleKey.current()
         toolRows = Task { [weak self] in
             let worker = Task.detached(priority: .userInitiated) {
-                Self.buildRows(history.suffix(pageLimit), working: working, running: label, cancelWithTask: true)
+                Self.buildRows(history.suffix(pageLimit), working: working, running: label, runningLabels: labels, cancelWithTask: true)
             }
             let next = await withTaskCancellationHandler { await worker.value } onCancel: { worker.cancel() }
             guard let self, !Task.isCancelled else { return }
             self.toolRows = nil
             guard self.limit == pageLimit, self.team.epochs[self.key, default: 0] == epoch else { return }
             let current = self.team.history(self.key)
-            guard self.running == label, self.team.isWorking(self.key) == working, current == history else {
+            guard self.running == label, self.activeRunningLabels == labels, self.team.isWorking(self.key) == working, current == history else {
                 self.rebuildToolRows(current)
                 return
             }
@@ -604,6 +619,8 @@ final class ChatModel {
         case .thinking(let piece, let firstPerson):
             stream.firstPersonThoughts = firstPerson
             showThinking(piece)
+        case .clearThinking:
+            clearThinking()
         case .text(let piece):
             clearThinking()
             if fresh?.shown != nil { fresh?.shown = nil }
@@ -612,17 +629,37 @@ final class ChatModel {
             type()
         case .tool(let label):
             clearThinking()
+            if !pulse.isEmpty { pulse = "" }
+            if pulseSpeaker != nil { pulseSpeaker = nil }
             running = label
+            rebuildToolRows(team.history(key))
+        case .toolBegin(let id, let label):
+            clearThinking()
+            if !pulse.isEmpty { pulse = "" }
+            if pulseSpeaker != nil { pulseSpeaker = nil }
+            runningTools.removeAll { $0.id == id }
+            runningTools.append((id: id, label: label))
+            running = label
+            rebuildToolRows(team.history(key))
+        case .toolEnd(let id):
+            runningTools.removeAll { $0.id == id }
+            running = runningTools.last?.label
             rebuildToolRows(team.history(key))
         case .streamReset:
             clearThinking()
             resetLiveReply()
         case .changed, .replyCommitted:
             let all = team.history(key)
-            if all.last?.message.role == .tool { running = nil }
+            if all.last?.message.role == .tool {
+                if runningTools.isEmpty { running = nil }
+            }
             if target.isEmpty, let last = all.last,
                last.note != true,
                last.message.role == .tool || last.message.role == .assistant {
+                if case .replyCommitted = event {
+                    if !pulse.isEmpty { pulse = "" }
+                    if pulseSpeaker != nil { pulseSpeaker = nil }
+                }
                 rebuildToolRows(all)
                 return
             }
@@ -636,14 +673,18 @@ final class ChatModel {
             }
             updateKeptRows(next, event: event)
         case .finished:
+            runningTools.removeAll()
             running = nil
             clearThinking()
             resetLiveReply()
             rebuildToolRows(team.history(key))
         case .failed(let message):
             cancelToolRows()
+            runningTools.removeAll()
+            running = nil
             clearThinking()
             pulse = ""
+            pulseSpeaker = nil
             withAnimation(.smooth) { error = message }
             Haptics.lock()
         }
@@ -730,8 +771,11 @@ final class ChatModel {
         withAnimation(.smooth) { error = nil }
         uiKitCoalesce?.cancel()
         uiKitCoalesce = nil
-        target = ""
-        streaming = ""
+        runningTools.removeAll()
+        running = nil
+        fresh = nil
+        clearThinking()
+        resetLiveReply()
         team.retry(key, restoring: restoring)
     }
 
@@ -744,8 +788,11 @@ final class ChatModel {
         withAnimation(.smooth) { error = nil }
         uiKitCoalesce?.cancel()
         uiKitCoalesce = nil
-        target = ""
-        streaming = ""
+        runningTools.removeAll()
+        running = nil
+        fresh = nil
+        clearThinking()
+        resetLiveReply()
         return team.resend(key, entry: id, text: trimmed, photos: photos, restoring: restoring)
     }
 

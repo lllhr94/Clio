@@ -125,6 +125,11 @@ struct ChatWorkOrbMotion {
         nextLinkRefresh = 0
     }
 
+    mutating func replayReveal() {
+        age = 0
+        nextLinkRefresh = 0
+    }
+
     mutating func settle() {
         age = Self.morphDuration
         let rotation = orientation
@@ -270,7 +275,9 @@ struct ChatWorkOrbMotion {
                 mode == .stopped ? copysign(pow(abs(value), 0.62), value) : value
             }
             return Particle(position: SIMD3(radius * shape(cos(angle)), radius * shape(sin(angle)), 0.14),
-                            opacity: 0.51, radius: seed.grain * 0.88, light: mode == .stopped ? 0.32 : 0.73)
+                            opacity: mode == .stopped ? 0.68 : 0.51,
+                            radius: seed.grain * (mode == .stopped ? 0.96 : 0.88),
+                            light: mode == .stopped ? 0.62 : 0.73)
         }
         switch mode {
         case .complete:

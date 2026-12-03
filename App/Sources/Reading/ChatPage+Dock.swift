@@ -1949,6 +1949,20 @@ struct ChatThinkingSliderOverlayHost: View {
     }
 
     private var activeModelLabel: String {
+        if let roomId = chat.roomId,
+           let room = team.rooms.first(where: { $0.id == roomId }) {
+            let memberNames: [String] = (room.members ?? []).compactMap { id in
+                guard let member = team.bots.first(where: { $0.id == id }),
+                      let current = team.current(chat.key, bot: member) else { return nil }
+                return current.endpoint.distinguishableDisplayName(for: current.model)
+            }
+            var unique: [String] = []
+            for name in memberNames where !unique.contains(name) { unique.append(name) }
+            if unique.count > 1 {
+                return unique.prefix(2).joined(separator: " · ") + (unique.count > 2 ? " 等 \(unique.count) 个模型" : "")
+            }
+            if let single = unique.first { return single }
+        }
         let speaker = ChatPage.speakerForModel(in: chat, team: team, fallback: bot)
         if let current = team.current(chat.key, bot: speaker) {
             return current.endpoint.distinguishableDisplayName(for: current.model)
@@ -2408,7 +2422,14 @@ private struct ChatActionButtonCore: View {
         } else if working && !canSend {
             mode = 1; symbol = "stop.fill"; fill = Ink.ink; label = "让它停下"
         } else if canSend {
-            mode = 2; symbol = "arrow.up"; fill = Ink.accent; label = working ? "插话" : "发送"
+            mode = 2; symbol = "arrow.up"; fill = Ink.accent
+            if editing != nil {
+                label = "改了重发"
+            } else if quote != nil {
+                label = working ? "引用排队发送" : "发送"
+            } else {
+                label = working ? "插话" : "发送"
+            }
         } else {
             mode = 3; symbol = "mic"; fill = .clear; label = "说话"
         }
@@ -2421,7 +2442,7 @@ private struct ChatActionButtonCore: View {
                 Haptics.light()
                 onCancelDictation()
             case 1:
-                if confirmStop {
+                if confirmStop || !team.subtasks.activeThreads(for: chat.key).isEmpty {
                     Haptics.light()
                     askingStop = true
                 } else {
@@ -2505,7 +2526,7 @@ private struct ChatActionButtonCore: View {
             }
         }
         return HStack(spacing: Ink.Space.xs) {
-            if working && Grant.Preset.current == .free {
+            if working && GrantState.shared.isFreeRunning {
                 ChatFreeModeBadge()
             }
             action
@@ -2567,11 +2588,12 @@ private struct ChatImmersiveBottomBar: View {
         let fabSize = ChatBarMetrics.jumpSize
         HStack(spacing: Ink.Space.xs) {
             if working {
-                if Grant.Preset.current == .free {
+                if GrantState.shared.isFreeRunning {
                     ChatFreeModeBadge()
                 }
                 Button {
-                    if confirmStop {
+                    let hasSubtasks = !team.subtasks.activeThreads(for: chat.key).isEmpty
+                    if confirmStop || hasSubtasks {
                         Haptics.light()
                         askingStop = true
                     } else {

@@ -265,7 +265,8 @@ struct ChatTraceDetailSheetView: View {
                     unremember: { id, fact in
                         actions.team.unremember(id, fact: fact)
                     },
-                    initiallyOpen: true
+                    initiallyOpen: true,
+                    showsActiveOrb: false
                 )
                 .padding(.horizontal, Ink.Space.page)
                 .padding(.vertical, Ink.Space.l)
@@ -989,6 +990,11 @@ struct ChatUIKitContainer<TopBar: View, BottomDock: View, Minimap: View>: View {
         let canLoadEarlier = historyPage == nil && (displayedRows.count > shownCount || chat.hasEarlier)
 
         let feedback = team.chatFeedback(for: chat.key, waiting: waiting, hasStreaming: chat.hasStreaming)
+        let ownerPresentInChat = feedback.map { fb in
+            chat.lines.contains(where: { $0.id == fb.owner })
+        } ?? false
+        let liveSpeakerID = team.streamed[chat.key]?.speaker ?? team.runs[chat.key]?.companion
+        let streamSpeaker = liveSpeakerID.flatMap { id in teamSlice.bots.first { $0.id == id } }
         return ChatListState(
             chatKey: chat.key,
             loaded: chat.loaded,
@@ -1008,6 +1014,8 @@ struct ChatUIKitContainer<TopBar: View, BottomDock: View, Minimap: View>: View {
             streamPulseSpeaker: pulseSpeaker,
             streamReasoning: chat.stream.reasoning,
             streamText: chat.stream.text,
+            streamSpeaker: streamSpeaker,
+            ownerPresentInChat: ownerPresentInChat,
             streamGeneration: chat.stream.generation,
             hasStreaming: chat.hasStreaming,
             fresh: chat.stream.fresh,

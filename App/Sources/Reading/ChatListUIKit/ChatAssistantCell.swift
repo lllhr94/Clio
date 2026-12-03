@@ -654,6 +654,7 @@ final class ChatAssistantCell: UICollectionViewCell, ChatRevealDisplayClient {
         generation: Int,
         entry: ChatLayoutCache.AssistantLayoutEntry,
         style: ChatListStyle,
+        speaker: BotInfo? = nil,
         hostViewController: UIViewController?,
         actions: ChatListActions,
         callbacks: Callbacks
@@ -676,8 +677,16 @@ final class ChatAssistantCell: UICollectionViewCell, ChatRevealDisplayClient {
         selectionBadge.isHidden = true
         multiSelectTap.isEnabled = false
         timeGapLabel.isHidden = true
-        speakerAvatar.isHidden = true
-        speakerLabel.isHidden = true
+        if entry.speakerHeight > 0, let speaker {
+            speakerAvatar.isHidden = false
+            speakerLabel.isHidden = false
+            speakerAvatar.configure(bot: speaker, state: "idle", wash: Ink.wash(for: speaker), avatar: true)
+            speakerLabel.font = UIFont.systemFont(ofSize: Ink.Size.small, weight: .semibold)
+            speakerLabel.text = speaker.name
+        } else {
+            speakerAvatar.isHidden = true
+            speakerLabel.isHidden = true
+        }
         thinkingHeader.isHidden = true
         thinkingStripe.isHidden = true
         thinkingTextView?.isHidden = true
@@ -696,10 +705,24 @@ final class ChatAssistantCell: UICollectionViewCell, ChatRevealDisplayClient {
         setNeedsLayout()
     }
 
-    func updateLiveStreamingInPlace(entry: ChatLayoutCache.AssistantLayoutEntry, style: ChatListStyle) {
+    func updateLiveStreamingInPlace(
+        entry: ChatLayoutCache.AssistantLayoutEntry,
+        style: ChatListStyle,
+        speaker: BotInfo? = nil
+    ) {
         guard isLiveStreamingOnly else { return }
         self.currentEntry = entry
         self.currentStyle = style
+        if entry.speakerHeight > 0, let speaker {
+            speakerAvatar.isHidden = false
+            speakerLabel.isHidden = false
+            speakerAvatar.configure(bot: speaker, state: "idle", wash: Ink.wash(for: speaker), avatar: true)
+            speakerLabel.font = UIFont.systemFont(ofSize: Ink.Size.small, weight: .semibold)
+            speakerLabel.text = speaker.name
+        } else {
+            speakerAvatar.isHidden = true
+            speakerLabel.isHidden = true
+        }
         applySlices(entry: entry, style: style, lineID: ownerID, transferredSelection: nil, transferredReveal: nil)
         setNeedsLayout()
         layoutIfNeeded()

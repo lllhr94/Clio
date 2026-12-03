@@ -390,6 +390,9 @@ enum Ink {
 
     /// A failure in the conversation: the card's ground.
     static let stopWash = pair(0xF5E2DF, 0x3D2624)
+    /// Rear depth dust for `ChatWorkOrbSurface`: warm charcoal in dark mode so rear particles recede behind bright pigments.
+    static let orbDust = pair(0x57534A, 0x5C574D)
+    static let orbDustMono = pair(0x8F877A, 0x5C574D)
     /// Subtle surface well inside paper/cards (tags, inline code, table headers).
     static var surfaceSubtle: Color {
         Theme.shared.oled ? pair(0xEFEAE0, 0x1C1A17) : pair(0xEFEAE0, 0x2C2924)

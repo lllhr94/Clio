@@ -24,8 +24,9 @@ struct ChatWorkOrbView: UIViewRepresentable {
     func updateUIView(_ view: ChatWorkOrbSurface, context: Context) {
         let style: UIUserInterfaceStyle = context.environment.colorScheme == .dark ? .dark : .light
         let traits = UITraitCollection(userInterfaceStyle: style)
-        view.configure(mode: mode, tint: UIColor(tint).resolvedColor(with: traits),
-                       dust: UIColor(Ink.inkSoft).resolvedColor(with: traits),
+        let resolvedTint = UIColor(tint).resolvedColor(with: traits)
+        view.configure(mode: mode, tint: resolvedTint,
+                       dust: ChatWorkOrbSurface.dustColor(for: traits, tint: resolvedTint),
                        visible: visible, framesPerSecond: framesPerSecond)
     }
 
@@ -42,6 +43,9 @@ final class ChatWorkOrbSurface: UIView {
     private var targetInk = SIMD3<Double>.zero
     private var dust = SIMD3<Double>.zero
     private var colors: [CGColor] = []
+    private var pendingTerminalReveal = false
+    nonisolated(unsafe) private var budgetObserverID: UUID?
+    private var managedConfig: (mode: ChatWorkOrbMotion.Mode, traits: UITraitCollection, reduced: Bool)?
 
     init() {
         super.init(frame: .zero)
@@ -54,11 +58,37 @@ final class ChatWorkOrbSurface: UIView {
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
+    deinit {
+        if let id = budgetObserverID {
+            Task { @MainActor in
+                RuntimeBudgetGovernor.shared.removeBudgetObserver(id)
+            }
+        }
+    }
+
+    static func dustColor(for traits: UITraitCollection, tint: UIColor) -> UIColor {
+        if traits.userInterfaceStyle == .dark {
+            // Keep rear depth dust dark and receding on both ink-grey and OLED black,
+            // including under the monochrome `mo` palette.
+            return UIColor(Ink.orbDust).resolvedColor(with: traits)
+        }
+        // In light mode, gently soften dust under monochrome `mo` so front/back layers stay distinct.
+        var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0
+        if tint.getRed(&r, green: &g, blue: &b, alpha: nil) {
+            let maxC = max(r, max(g, b)), minC = min(r, min(g, b))
+            if maxC - minC < 0.08 {
+                return UIColor(Ink.orbDustMono).resolvedColor(with: traits)
+            }
+        }
+        return UIColor(Ink.orbDust).resolvedColor(with: traits)
+    }
+
     func configure(mode: ChatWorkOrbMotion.Mode, tint: UIColor, dust: UIColor, visible: Bool, framesPerSecond: Int) {
         let nextInk = Self.rgb(tint), nextDust = Self.rgb(dust)
         let first = colors.isEmpty
         let changedMode = motion.mode != mode
         let changedPalette = targetInk != nextInk || self.dust != nextDust
+        let becameVisible = !self.visible && visible
         let changedPlayback = self.visible != visible || self.framesPerSecond != framesPerSecond
         guard first || changedMode || changedPalette || changedPlayback else { return }
 
@@ -66,8 +96,16 @@ final class ChatWorkOrbSurface: UIView {
         self.framesPerSecond = framesPerSecond
         targetInk = nextInk
         self.dust = nextDust
-        if changedMode { motion.change(to: mode) }
-        if first || !visible || framesPerSecond == 0 {
+        if changedMode {
+            motion.change(to: mode)
+            pendingTerminalReveal = mode.isTerminal && !visible && framesPerSecond > 0
+        } else if first && mode.isTerminal && !visible && framesPerSecond > 0 {
+            pendingTerminalReveal = true
+        }
+        if becameVisible && pendingTerminalReveal && framesPerSecond > 0 && mode.isTerminal {
+            pendingTerminalReveal = false
+            motion.replayReveal()
+        } else if first || !visible || framesPerSecond == 0 {
             motion.settle()
         }
         if first || !visible || framesPerSecond == 0 || (!changedMode && changedPalette) {
@@ -85,13 +123,39 @@ final class ChatWorkOrbSurface: UIView {
         visible: Bool,
         reduced: Bool
     ) {
+        managedConfig = (mode, traitCollection, reduced)
+        if visible, budgetObserverID == nil {
+            budgetObserverID = RuntimeBudgetGovernor.shared.observeBudget { [weak self] _ in
+                self?.reapplyManagedBudget()
+            }
+        } else if !visible, let id = budgetObserverID {
+            RuntimeBudgetGovernor.shared.removeBudgetObserver(id)
+            budgetObserverID = nil
+        }
         let tier = RuntimeBudgetGovernor.shared.snapshot.tier
-        let staticOrb = reduced || UIAccessibility.isReduceMotionEnabled || tier == .critical
+        let staticOrb = reduced || UIAccessibility.isReduceMotionEnabled || Theme.shared.reduceVisualEffects || tier == .critical
         let fps = staticOrb ? 0 : (tier == .conserve ? 18 : 30)
+        let resolvedTint = UIColor(mode.pigment).resolvedColor(with: traitCollection)
         configure(
             mode: mode,
-            tint: UIColor(mode.pigment).resolvedColor(with: traitCollection),
-            dust: UIColor(Ink.inkSoft).resolvedColor(with: traitCollection),
+            tint: resolvedTint,
+            dust: Self.dustColor(for: traitCollection, tint: resolvedTint),
+            visible: visible,
+            framesPerSecond: fps
+        )
+    }
+
+    @MainActor
+    private func reapplyManagedBudget() {
+        guard let config = managedConfig, visible else { return }
+        let tier = RuntimeBudgetGovernor.shared.snapshot.tier
+        let staticOrb = config.reduced || UIAccessibility.isReduceMotionEnabled || Theme.shared.reduceVisualEffects || tier == .critical
+        let fps = staticOrb ? 0 : (tier == .conserve ? 18 : 30)
+        let resolvedTint = UIColor(config.mode.pigment).resolvedColor(with: config.traits)
+        configure(
+            mode: config.mode,
+            tint: resolvedTint,
+            dust: Self.dustColor(for: config.traits, tint: resolvedTint),
             visible: visible,
             framesPerSecond: fps
         )
@@ -105,6 +169,10 @@ final class ChatWorkOrbSurface: UIView {
     func stop() {
         link?.invalidate()
         link = nil
+        if let id = budgetObserverID {
+            RuntimeBudgetGovernor.shared.removeBudgetObserver(id)
+            budgetObserverID = nil
+        }
     }
 
     private func updateLink() {
