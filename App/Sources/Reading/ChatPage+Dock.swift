@@ -63,7 +63,6 @@ extension ChatPage {
             petPerch: petPerch,
             dictationSlot: dictationSlot,
             draftState: draftState,
-            followState: followState,
             notice: notice,
             awayState: awayState,
             contextMetrics: contextMetrics,
@@ -539,7 +538,6 @@ struct ChatBottomStackView<FindBar: View>: View {
                             petPerch: petPerch,
                             dictationSlot: dictationSlot,
                             draftState: draftState,
-                            followState: followState,
                             notice: notice,
                             awayState: awayState,
                             contextMetrics: contextMetrics,
@@ -855,7 +853,6 @@ struct ChatComposerBarView: View {
     let petPerch: PetPerch
     let dictationSlot: ChatDictationSlot
     let draftState: ChatDraft
-    let followState: ChatFollowState
     let notice: ChatComposerNotice
     let awayState: ChatAwayState
     let contextMetrics: ChatContextMetrics

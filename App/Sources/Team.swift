@@ -254,8 +254,6 @@ final class TeamModel: ObservableObject {
         KeepAwake.start()
     }
 
-    /// Tools used in the turn running now, per conversation (for the bar above the composer).
-    @Published var toolCount: [String: Int] = [:]
     /// 定时: what companions do again and again at set times.
     @Published var routines: [Routine] = []
     /// 远游: the one browser every companion shares with the user.
@@ -776,7 +774,6 @@ final class TeamModel: ObservableObject {
         feedback.feedbackToken = token
         feedback.feedbackPhase = .preparing
         doing[key] = "正在想"
-        toolCount[key] = 0
         LiveTurns.begin(chat: key, name: chatName(key), face: LiveFace.png(for: bots.first { Self.key(bot: $0.id) == key }))
         activeTurnExperienceSource[key] = experienceSource
         let task = Task { [weak self] in
@@ -1593,7 +1590,6 @@ final class TeamModel: ObservableObject {
             labels[id] = label
             LiveTurns.step(chat: key)
             BackgroundTurn.step(chat: key, doing: label)
-            toolCount[key, default: 0] += 1
             doing[key] = label
             toolTail(for: key).clear()
             notify(key, .tool(label))
