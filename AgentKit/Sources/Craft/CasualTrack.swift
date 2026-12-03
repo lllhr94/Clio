@@ -546,6 +546,22 @@ public final class CasualTrackStore: @unchecked Sendable {
         }
     }
 
+    /// Expose a finished attempt for explicit retry without touching other conversations' live batches.
+    public func markOutboxNeedsReconcile(batchID: String) throws -> CasualOutboxBatch {
+        try lock.withLock {
+            guard var batch = loadOutboxBatchLocked(batchID: batchID) else {
+                throw CasualTrackError.batchNotFound(batchID)
+            }
+            guard batch.state == .inFlight || batch.state == .queuedBeforeSend else {
+                throw CasualTrackError.invalidStateTransition(from: batch.state, to: .needsReconcile)
+            }
+            batch.state = .needsReconcile
+            batch.updatedAtMs = Date().timeIntervalSince1970 * 1000
+            try persistOutboxBatchLocked(batch)
+            return batch
+        }
+    }
+
     /// Persists all reply entries strictly append-only to `botID.jsonl` (preserving pre-existing bytes and
     /// rethrowing read errors rather than rewriting from empty) BEFORE marking the outbox batch `.completed`.
     @discardableResult
@@ -970,6 +986,7 @@ public final class CasualSendQueue: @unchecked Sendable {
     /// ONLY AFTER draft persistence succeeds (so a failed draft write never cancels an earlier pending timer).
     public func enqueue(
         _ text: String,
+        onCommitFailure: @escaping @Sendable (CasualOutboxBatch?) async -> Void = { _ in },
         onReadyToDispatch: @escaping @Sendable (CasualOutboxBatch) async -> Void
     ) throws {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1000,7 +1017,8 @@ public final class CasualSendQueue: @unchecked Sendable {
                     return
                 }
                 guard let self else { return }
-                await self.flushNow(expectedEpoch: epoch, expectedTimerGeneration: gen, onReadyToDispatch: onReadyToDispatch)
+                await self.flushNow(expectedEpoch: epoch, expectedTimerGeneration: gen,
+                                    onCommitFailure: onCommitFailure, onReadyToDispatch: onReadyToDispatch)
             }
             debounceTask = task
         }
@@ -1030,50 +1048,62 @@ public final class CasualSendQueue: @unchecked Sendable {
     @discardableResult
     public func flushNow(
         expectedEpoch: UInt64? = nil,
+        onCommitFailure: @Sendable (CasualOutboxBatch?) async -> Void = { _ in },
         onReadyToDispatch: @escaping @Sendable (CasualOutboxBatch) async -> Void
     ) async -> CasualOutboxBatch? {
-        await flushNow(expectedEpoch: expectedEpoch, expectedTimerGeneration: nil, onReadyToDispatch: onReadyToDispatch)
+        await flushNow(expectedEpoch: expectedEpoch, expectedTimerGeneration: nil,
+                       onCommitFailure: onCommitFailure, onReadyToDispatch: onReadyToDispatch)
     }
 
     private func flushNow(
         expectedEpoch: UInt64?,
         expectedTimerGeneration: UInt64?,
+        onCommitFailure: @Sendable (CasualOutboxBatch?) async -> Void,
         onReadyToDispatch: @escaping @Sendable (CasualOutboxBatch) async -> Void
     ) async -> CasualOutboxBatch? {
-        let step1: CasualOutboxBatch? = serialLock.withLock {
+        let step1: CasualOutboxBatch?
+        do {
+            step1 = try commitBufferedBurst(expectedEpoch: expectedEpoch, expectedTimerGeneration: expectedTimerGeneration)
+        } catch {
+            await onCommitFailure(nil)
+            return nil
+        }
+        guard let step1 else { return nil }
+        let step2: CasualOutboxBatch
+        do {
+            step2 = try store.commitStep2MarkInFlight(batchID: step1.batchID)
+        } catch {
+            await onCommitFailure(step1)
+            return nil
+        }
+        await onReadyToDispatch(step2)
+        return step2
+    }
+
+    private func commitBufferedBurst(expectedEpoch: UInt64?, expectedTimerGeneration: UInt64?) throws -> CasualOutboxBatch? {
+        try serialLock.withLock {
             let targetEpoch = expectedEpoch ?? trackEpoch
             guard trackEpoch == targetEpoch, !pendingSegments.isEmpty else { return nil }
             if let expectedGen = expectedTimerGeneration, timerGeneration != expectedGen {
                 return nil
             }
             timerGeneration &+= 1
-            debounceTask?.cancel()
+            // Timer-triggered flush already owns this task. Cancelling it here would cancel the request too.
+            if expectedTimerGeneration == nil { debounceTask?.cancel() }
             debounceTask = nil
             let claimed = pendingSegments
             let claimedTexts = claimed.map(\.text)
             let claimedIDs = Set(claimed.map(\.id))
 
-            guard let committed = try? store.commitStep1QueuedBeforeSend(
+            let committed = try store.commitStep1QueuedBeforeSend(
                 botID: botID,
                 casualSessionID: casualSessionID,
                 segments: claimedTexts,
                 trackEpoch: targetEpoch,
                 isEpochCurrent: { self.trackEpoch == targetEpoch }
-            ) else {
-                return nil
-            }
+            )
             pendingSegments.removeAll { claimedIDs.contains($0.id) }
             return committed
         }
-
-        guard let step1 else { return nil }
-
-        // Step 2: Advance the SAME `batchID` to `in_flight` on disk STRICTLY BEFORE calling `onReadyToDispatch`.
-        guard let step2 = try? store.commitStep2MarkInFlight(batchID: step1.batchID) else {
-            return nil
-        }
-
-        await onReadyToDispatch(step2)
-        return step2
     }
 }

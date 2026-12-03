@@ -704,8 +704,6 @@ struct CodexThinkingSliderOverlay: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorScheme) private var colorScheme
 
-    private let detentStrength: CGFloat = 0.8
-
     private var detentAnimation: Animation? {
         (reduceMotion || ClioTransition.shouldSimplifyMotion)
             ? nil
@@ -959,7 +957,7 @@ struct CodexThinkingSliderOverlay: View {
                             let norm: CGFloat = span > 0 ? min(1, max(0, (rawX - minCenter) / span)) : 1
                             let snapped = ThinkingSliderModel.stopIndex(forNormalizedX: norm, count: count)
                             if displayedIndex != snapped {
-                                Haptics.tick(detentStrength)
+                                Haptics.thinkingDetent()
                                 onPreview(model.stops[snapped])
                             }
                             dragIndex = snapped
@@ -986,7 +984,7 @@ struct CodexThinkingSliderOverlay: View {
                             let snapped = ThinkingSliderModel.stopIndex(forNormalizedX: norm, count: count)
                             let chosen = model.stops[snapped]
                             if displayedIndex != snapped {
-                                Haptics.tick(detentStrength)
+                                Haptics.thinkingDetent()
                             }
                             pendingSelection = (chosen == model.savedSelection) ? nil : chosen
                             withAnimation(detentAnimation) {
@@ -1022,7 +1020,7 @@ struct CodexThinkingSliderOverlay: View {
                 }()
                 Button {
                     guard !model.isCurrent(stop) else { return }
-                    Haptics.tick(detentStrength)
+                    Haptics.thinkingDetent()
                     pendingSelection = (stop == model.savedSelection) ? nil : stop
                     onSelect(stop)
                 } label: {
@@ -1139,17 +1137,17 @@ struct CodexThinkingSliderOverlay: View {
             if let current = model.activeIndex {
                 let next = min(model.stops.count - 1, current + 1)
                 if next != current {
-                    Haptics.tick(detentStrength)
+                    Haptics.thinkingDetent()
                     onSelect(model.stops[next])
                 }
             } else {
-                Haptics.tick(detentStrength)
+                Haptics.thinkingDetent()
                 onSelect(model.stops[0])
             }
         case .decrement:
             if let current = model.activeIndex {
                 if current > 0 {
-                    Haptics.tick(detentStrength)
+                    Haptics.thinkingDetent()
                     onSelect(model.stops[current - 1])
                 } else {
                     Haptics.tick(0.45)
