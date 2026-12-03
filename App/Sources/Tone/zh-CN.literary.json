@@ -1791,7 +1791,9 @@
     "stickersTitle": "自备小图",
     "stickersEmpty": "尚未导入表情小图。点击下方自相册选入，仅于闲谈间使用。",
     "importSticker": "自相册导入小图",
-    "defaultStickerPack": "私藏小图"
+    "defaultStickerPack": "私藏小图",
+    "addPhoto": "添加照片（转入正式絮语）",
+    "addFile": "添加文件（转入正式絮语）"
   },
   "network": {
     "statusOff": "总开关已闭，所有连接一律直连",

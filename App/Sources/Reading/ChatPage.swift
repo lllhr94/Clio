@@ -323,6 +323,8 @@ struct ChatPage: View {
 
     /// Whether the line under the conversation says what is going on: whenever the companion works and nothing else shows it.
     var showsLive: Bool {
+        if team.compressing.contains(chat.key) && !working && !chat.hasStreaming { return true }
+        if team.chatFeedback(for: chat.key, waiting: waiting, hasStreaming: chat.hasStreaming) != nil { return true }
         guard doing != nil || waiting != nil else { return false }
         if let last = chat.lines.last, last.kind == .steps, last.live { return false }
         return !chat.hasStreaming || waiting != nil
@@ -1256,6 +1258,19 @@ struct ChatPage: View {
                     onSwitchToFormal: { trackMode = .formal },
                     onHandoffToFormal: { summary in
                         trackMode = .formal
+                        let trimmed = summary.trimmingCharacters(in: .whitespacesAndNewlines)
+                        if !trimmed.isEmpty {
+                            draft = draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                                ? trimmed
+                                : draft + "\n\n" + trimmed
+                        }
+                        setComposerFocused(true)
+                    },
+                    onHandoffPhotoToFormal: { imageData, summary in
+                        trackMode = .formal
+                        if photos.count < 9 {
+                            photos.append(imageData)
+                        }
                         let trimmed = summary.trimmingCharacters(in: .whitespacesAndNewlines)
                         if !trimmed.isEmpty {
                             draft = draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty

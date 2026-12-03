@@ -1791,7 +1791,9 @@
     "stickersTitle": "自定义表情",
     "stickersEmpty": "还没有导入表情包。点击下方从相册导入自定义表情，仅限闲谈使用。",
     "importSticker": "从相册导入表情",
-    "defaultStickerPack": "我的表情"
+    "defaultStickerPack": "我的表情",
+    "addPhoto": "添加照片（转入正式对话）",
+    "addFile": "添加文件（转入正式对话）"
   },
   "network": {
     "statusOff": "总开关已关闭，所有连接全部直连",

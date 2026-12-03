@@ -36,6 +36,22 @@ extension Notification.Name {
     static let clioOpenCasualTrack = Notification.Name("clio.openCasualTrack")
 }
 
+/// Long-lived main-actor registry keeping each companion's `CasualTrackController` alive across
+/// track switches (Formal <-> Casual) and companion navigation so in-flight streaming and recovery
+/// dispatches never detach from UI or get cancelled by SwiftUI view dismissal.
+@MainActor
+final class CasualTrackRegistry {
+    static let shared = CasualTrackRegistry()
+    private var controllers: [String: CasualTrackController] = [:]
+
+    func controller(for botID: String) -> CasualTrackController {
+        if let existing = controllers[botID] { return existing }
+        let created = CasualTrackController(botID: botID)
+        controllers[botID] = created
+        return created
+    }
+}
+
 /// Dedicated lightweight Casual Track view (`Team/casual/<botID>.jsonl`) with 2.5s burst merging,
 /// zero automatic memory/experience writes, custom user-imported stickers (0 presets, max 1/turn),
 /// quiet draft restoration on track switch, and inline handoff confirmation into formal chat.
@@ -45,11 +61,13 @@ struct CasualChatView<TopBar: View>: View {
     let draftBox: ChatCasualDraftBox
     let onSwitchToFormal: () -> Void
     let onHandoffToFormal: (String) -> Void
+    var onHandoffPhotoToFormal: ((Data, String) -> Void)? = nil
     var onRequestImportFiles: (() -> Void)? = nil
     @ViewBuilder let topBar: () -> TopBar
 
-    @StateObject private var controller: CasualTrackController
+    @ObservedObject private var controller: CasualTrackController
     @StateObject private var stickers = StickerPackStore.shared
+    @AppStorage("look.thinking") private var showThinking = true
     private var draftInput: String {
         get { draftBox.text }
         nonmutating set { draftBox.text = newValue }
@@ -58,11 +76,11 @@ struct CasualChatView<TopBar: View>: View {
     @State private var showingStickers = false
     @State private var pickingCasualPhoto = false
     @State private var casualPhotoPick: PhotosPickerItem?
-    @State private var pendingHandoffSummary: String?
     @State private var reviewCandidateText: String?
     @State private var selectedPhotoItem: PhotosPickerItem?
     @State private var isNearBottom = true
     @State private var pendingUserAutoScroll = false
+    @State private var lastStreamScrollAt: TimeInterval = 0
     @Environment(\.colorScheme) private var colorScheme
 
     init(
@@ -71,6 +89,7 @@ struct CasualChatView<TopBar: View>: View {
         draftBox: ChatCasualDraftBox = ChatCasualDraftBox(),
         onSwitchToFormal: @escaping () -> Void,
         onHandoffToFormal: @escaping (String) -> Void,
+        onHandoffPhotoToFormal: ((Data, String) -> Void)? = nil,
         onRequestImportFiles: (() -> Void)? = nil,
         @ViewBuilder topBar: @escaping () -> TopBar
     ) {
@@ -79,9 +98,10 @@ struct CasualChatView<TopBar: View>: View {
         self.draftBox = draftBox
         self.onSwitchToFormal = onSwitchToFormal
         self.onHandoffToFormal = onHandoffToFormal
+        self.onHandoffPhotoToFormal = onHandoffPhotoToFormal
         self.onRequestImportFiles = onRequestImportFiles
         self.topBar = topBar
-        _controller = StateObject(wrappedValue: CasualTrackController(botID: bot.id))
+        _controller = ObservedObject(wrappedValue: CasualTrackRegistry.shared.controller(for: bot.id))
     }
 
     init(
@@ -90,6 +110,7 @@ struct CasualChatView<TopBar: View>: View {
         draftBox: ChatCasualDraftBox = ChatCasualDraftBox(),
         onSwitchToFormal: @escaping () -> Void,
         onHandoffToFormal: @escaping (String) -> Void,
+        onHandoffPhotoToFormal: ((Data, String) -> Void)? = nil,
         onRequestImportFiles: (() -> Void)? = nil
     ) where TopBar == EmptyView {
         self.init(
@@ -98,6 +119,7 @@ struct CasualChatView<TopBar: View>: View {
             draftBox: draftBox,
             onSwitchToFormal: onSwitchToFormal,
             onHandoffToFormal: onHandoffToFormal,
+            onHandoffPhotoToFormal: onHandoffPhotoToFormal,
             onRequestImportFiles: onRequestImportFiles,
             topBar: { EmptyView() }
         )
@@ -120,39 +142,54 @@ struct CasualChatView<TopBar: View>: View {
                                 .id(entry.id)
                         }
                     }
-                    if let pendingHandoffSummary {
+                    if let pendingHandoffSummary = controller.suggestedHandoffSummary {
                         HandoffConfirmCard(
                             summary: pendingHandoffSummary,
                             botName: bot.name,
                             onConfirm: {
                                 let text = pendingHandoffSummary
-                                self.pendingHandoffSummary = nil
-                                controller.cancelForTrackSwitch()
-                                onHandoffToFormal(text)
+                                controller.suggestedHandoffSummary = nil
+                                let drained = controller.drainPendingBurstForHandoff()
+                                let combined = ([text] + drained)
+                                    .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                                    .filter { !$0.isEmpty }
+                                    .joined(separator: "\n")
+                                draftBox.didHandoffToFormal = true
+                                draftInput = ""
+                                onHandoffToFormal(combined)
                             },
-                            onDismiss: { self.pendingHandoffSummary = nil }
+                            onDismiss: { controller.suggestedHandoffSummary = nil }
                         )
                     }
                     casualLiveSlot
                     if !controller.pendingBurstSegments.isEmpty {
                         pendingBurstPreview
                     }
-                    if controller.reconcileBatches.isEmpty, let notice = controller.sendNotice {
+                    if controller.burstCommitFailed {
                         HStack(spacing: Ink.Space.s) {
-                            Text(notice)
+                            Text(controller.sendNotice ?? L.t("casual.sendWriteFailed"))
                                 .font(Ink.footnote)
                                 .foregroundStyle(Ink.warn)
-                            if controller.burstCommitFailed {
-                                Button(L.t("actions.retry")) {
-                                    Task {
-                                        await controller.retryBufferedBurst(team: team, bot: bot) { suggested in
-                                            pendingHandoffSummary = suggested
-                                        }
+                            Spacer(minLength: 0)
+                            Button(L.t("actions.retry")) {
+                                pendingUserAutoScroll = true
+                                Task {
+                                    await controller.retryBufferedBurst(team: team, bot: bot) { suggested in
+                                        controller.suggestedHandoffSummary = suggested
                                     }
                                 }
-                                .font(Ink.footnote)
                             }
+                            .font(.system(size: Ink.Size.micro, weight: .semibold))
+                            .foregroundStyle(Ink.accent)
+                            .padding(.horizontal, Ink.Space.s)
+                            .padding(.vertical, Ink.Space.xs)
+                            .background(Ink.accentWash, in: Capsule(style: .continuous))
+                            .buttonStyle(PressStyle(haptic: false, grow: 6))
                         }
+                    } else if controller.reconcileBatches.isEmpty, let notice = controller.sendNotice {
+                        Text(notice)
+                            .font(Ink.footnote)
+                            .foregroundStyle(Ink.warn)
                     }
                     if !controller.reconcileBatches.isEmpty {
                         reconcileBanner
@@ -174,6 +211,29 @@ struct CasualChatView<TopBar: View>: View {
             } action: { _, nearBottom in
                 if isNearBottom != nearBottom {
                     isNearBottom = nearBottom
+                }
+            }
+            .overlay(alignment: .bottomTrailing) {
+                if !isNearBottom && !controller.entries.isEmpty {
+                    Button {
+                        Haptics.light()
+                        isNearBottom = true
+                        withAnimation(Ink.Motion.settle) {
+                            proxy.scrollTo("casual-bottom", anchor: .bottom)
+                        }
+                    } label: {
+                        Image(systemName: "arrow.down")
+                            .font(.system(size: ChatBarMetrics.subTitleFontSize, weight: .semibold))
+                            .foregroundStyle(Ink.ink)
+                            .frame(width: ChatBarMetrics.jumpSize, height: ChatBarMetrics.jumpSize)
+                            .frostedChatChrome(in: Circle())
+                            .contentShape(Circle())
+                    }
+                    .buttonStyle(PressStyle(haptic: false, grow: max(0, (44 - ChatBarMetrics.jumpSize) / 2)))
+                    .accessibilityLabel(L.t("chat.latest"))
+                    .padding(.trailing, Ink.Space.page)
+                    .padding(.bottom, Ink.Space.s)
+                    .transition(.opacity.combined(with: .scale(scale: 0.92)))
                 }
             }
             .safeAreaBar(edge: .top, spacing: 0) {
@@ -202,21 +262,29 @@ struct CasualChatView<TopBar: View>: View {
                 let shouldFollow = isNearBottom || pendingUserAutoScroll
                 pendingUserAutoScroll = false
                 if shouldFollow {
-                    withAnimation(.smooth) { proxy.scrollTo("casual-bottom", anchor: .bottom) }
+                    withAnimation(Ink.Motion.settle) { proxy.scrollTo("casual-bottom", anchor: .bottom) }
                 }
             }
             .onChange(of: controller.pendingBurstSegments.count) { oldCount, newCount in
                 if newCount > oldCount && (isNearBottom || pendingUserAutoScroll) {
                     pendingUserAutoScroll = false
-                    withAnimation(.smooth) { proxy.scrollTo("casual-bottom", anchor: .bottom) }
+                    withAnimation(Ink.Motion.settle) { proxy.scrollTo("casual-bottom", anchor: .bottom) }
                 }
             }
             .onChange(of: controller.liveStatus) { _, status in
                 guard status != .none else { return }
                 let shouldFollow = isNearBottom || pendingUserAutoScroll
                 pendingUserAutoScroll = false
-                if shouldFollow {
-                    withAnimation(.smooth) { proxy.scrollTo("casual-bottom", anchor: .bottom) }
+                guard shouldFollow else { return }
+                if case .streaming = status {
+                    // Pin without stacking 20Hz spring animations while tokens arrive so user upward drags win immediately.
+                    let now = ProcessInfo.processInfo.systemUptime
+                    if now - lastStreamScrollAt >= 0.14 {
+                        lastStreamScrollAt = now
+                        proxy.scrollTo("casual-bottom", anchor: .bottom)
+                    }
+                } else {
+                    withAnimation(Ink.Motion.quick) { proxy.scrollTo("casual-bottom", anchor: .bottom) }
                 }
             }
             .onChange(of: controller.sendNotice) { _, notice in
@@ -238,11 +306,7 @@ struct CasualChatView<TopBar: View>: View {
                 controller.stageCasualShot(shot)
             }
             #endif
-        }
-        .task(id: bot.id) {
-            await controller.dispatchRecoveredInitialBatches(team: team, bot: bot) { suggested in
-                pendingHandoffSummary = suggested
-            }
+            controller.startRecoveredInitialBatchesIfNeeded(team: team, bot: bot)
         }
         .onDisappear {
             draftBox.onDrainPendingBurst = nil
@@ -315,9 +379,20 @@ struct CasualChatView<TopBar: View>: View {
                 }
             }
         case .thinking(let owner, let text):
-            ThinkingBox(text: text, live: true, owner: owner)
-                .id("casual-thinking-\(owner)")
+            if showThinking {
+                ThinkingBox(text: text, live: true, owner: owner)
+                    .id("casual-thinking-\(owner)")
+                    .transition(.opacity)
+            } else {
+                ChatWorkFeedbackView(
+                    phase: .thinking,
+                    reduced: false,
+                    owner: owner,
+                    horizontalPadding: 0
+                )
+                .id("casual-orb-\(owner)")
                 .transition(.opacity)
+            }
         case .feedback(let feedback):
             ChatWorkFeedbackView(
                 phase: feedback.phase,
@@ -368,14 +443,28 @@ struct CasualChatView<TopBar: View>: View {
                         .lineLimit(2)
                     Spacer(minLength: 0)
                     Button(L.t("casual.reconcileResend")) {
-                        controller.explicitlyResendReconciledBatch(batch, team: team, bot: bot)
+                        Haptics.light()
+                        pendingUserAutoScroll = true
+                        controller.explicitlyResendReconciledBatch(batch, team: team, bot: bot) { suggested in
+                            controller.suggestedHandoffSummary = suggested
+                        }
                     }
                     .font(.system(size: Ink.Size.micro, weight: .semibold))
                     .foregroundStyle(Ink.accent)
+                    .padding(.horizontal, Ink.Space.s)
+                    .padding(.vertical, Ink.Space.xs)
+                    .background(Ink.accentWash, in: Capsule(style: .continuous))
+                    .buttonStyle(PressStyle(haptic: false, grow: 8))
                     Button(L.t("casual.reconcileDiscard"), role: .destructive) {
+                        Haptics.light()
                         controller.discardReconciledBatch(batch)
                     }
                     .font(.system(size: Ink.Size.micro, weight: .medium))
+                    .foregroundStyle(Ink.stop)
+                    .padding(.horizontal, Ink.Space.s)
+                    .padding(.vertical, Ink.Space.xs)
+                    .background(Ink.stopWash.opacity(0.65), in: Capsule(style: .continuous))
+                    .buttonStyle(PressStyle(haptic: false, grow: 8))
                 }
             }
         }
@@ -399,6 +488,7 @@ struct CasualChatView<TopBar: View>: View {
                     Text(entry.text)
                         .font(Ink.reading)
                         .foregroundStyle(Ink.ink)
+                        .textSelection(.enabled)
                         .padding(.horizontal, Ink.Space.m)
                         .padding(.vertical, Ink.Space.s)
                         .background(
@@ -409,11 +499,14 @@ struct CasualChatView<TopBar: View>: View {
             }
             .contextMenu {
                 if !entry.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    Button(L.t("actions.copy"), systemImage: "doc.on.doc") {
+                        ClipboardFeedback.copy(entry.text)
+                    }
                     Button(L.t("casual.promoteMemoryCandidate"), systemImage: "bookmark") {
                         reviewCandidateText = entry.text
                     }
                     Button(L.t("casual.handoffAction"), systemImage: "arrow.uturn.forward") {
-                        pendingHandoffSummary = entry.text
+                        controller.suggestedHandoffSummary = entry.text
                     }
                 }
                 Button(L.t("actions.delete"), systemImage: "trash", role: .destructive) {
@@ -431,12 +524,13 @@ struct CasualChatView<TopBar: View>: View {
         let accentColor = UIColor(Ink.accent).resolvedColor(with: traits)
         let controlSize = ChatBarMetrics.controlHeight
         let canSend = !draftInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let canStop = !canSend && controller.pendingReplies > 0
         return HStack(alignment: .bottom, spacing: Ink.Space.s) {
             Menu {
-                Button("添加照片（转入正式对话）", systemImage: "photo") {
+                Button(L.t("casual.addPhoto"), systemImage: "photo") {
                     pickingCasualPhoto = true
                 }
-                Button("添加文件（转入正式对话）", systemImage: "doc") {
+                Button(L.t("casual.addFile"), systemImage: "doc") {
                     composerFocused = false
                     onRequestImportFiles?()
                 }
@@ -451,7 +545,7 @@ struct CasualChatView<TopBar: View>: View {
                     .contentShape(Circle())
             }
             .buttonStyle(PressStyle(haptic: false, grow: max(0, (44 - controlSize) / 2)))
-            .accessibilityLabel("添加表情、图片或文件")
+            .accessibilityLabel(L.t("chat.attachment"))
             .photosPicker(isPresented: $pickingCasualPhoto, selection: $casualPhotoPick, matching: .images)
             .task(id: casualPhotoPick) {
                 guard let item = casualPhotoPick else { return }
@@ -479,11 +573,16 @@ struct CasualChatView<TopBar: View>: View {
             .frame(maxWidth: .infinity, minHeight: controlSize, alignment: .leading)
 
             Button {
+                if canStop {
+                    Haptics.lock()
+                    controller.stopActiveReply()
+                    return
+                }
                 let text = draftInput.trimmingCharacters(in: .whitespacesAndNewlines)
                 guard !text.isEmpty else { return }
                 pendingUserAutoScroll = true
                 let accepted = controller.enqueueBurstMessage(text, team: team, bot: bot) { suggested in
-                    pendingHandoffSummary = suggested
+                    controller.suggestedHandoffSummary = suggested
                 }
                 if accepted {
                     draftInput = ""
@@ -492,16 +591,16 @@ struct CasualChatView<TopBar: View>: View {
                     pendingUserAutoScroll = false
                 }
             } label: {
-                Image(systemName: "arrow.up")
+                Image(systemName: canStop ? "stop.fill" : "arrow.up")
                     .font(.system(size: ChatBarMetrics.titleFontSize, weight: .bold))
-                    .foregroundStyle(canSend ? Ink.paper : Ink.inkFaint)
+                    .foregroundStyle((canSend || canStop) ? Ink.paper : Ink.inkFaint)
                     .frame(width: controlSize, height: controlSize)
-                    .background(canSend ? Ink.accent : Ink.mine, in: .circle)
+                    .background(canStop ? Ink.ink : (canSend ? Ink.accent : Ink.mine), in: .circle)
                     .contentShape(Circle())
             }
             .buttonStyle(PressStyle(haptic: false, grow: max(0, (44 - controlSize) / 2)))
-            .accessibilityLabel(L.t("actions.send"))
-            .disabled(!canSend)
+            .accessibilityLabel(canStop ? L.t("chat.stopGenerating") : L.t("actions.send"))
+            .disabled(!canSend && !canStop)
         }
         .frame(maxWidth: .infinity)
         .padding(.horizontal, 8 * ChatBarMetrics.scale)
@@ -518,23 +617,43 @@ struct CasualChatView<TopBar: View>: View {
     }
 
     private func handoffCasualImageData(_ data: Data) {
+        let drained = controller.drainPendingBurstForHandoff()
         let currentDraft = draftInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        let combinedDraft = (drained + (currentDraft.isEmpty ? [] : [currentDraft]))
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+            .joined(separator: "\n")
         Task {
+            let shrunkData: Data? = await Task.detached(priority: .userInitiated) {
+                Picture.shrink(data, longest: 1568)?.data
+            }.value
+            guard let shrunkData else {
+                ToastCenter.shared.show(L.t("casual.sendWriteFailed"), symbol: "exclamationmark.triangle", tint: Ink.warn)
+                return
+            }
+            draftBox.didHandoffToFormal = true
+            draftInput = ""
+            if let onHandoffPhotoToFormal {
+                ToastCenter.shared.show("已带图片转入\(L.t("casual.trackFormal"))", symbol: "photo", tint: Ink.accent)
+                onHandoffPhotoToFormal(shrunkData, combinedDraft)
+                return
+            }
             let savedPath: String? = await Task.detached(priority: .userInitiated) {
-                guard let shrunk = Picture.shrink(data, longest: 1568)?.data else { return nil }
                 let inbox = Workspace.root.appendingPathComponent("收件", isDirectory: true)
                 try? FileManager.default.createDirectory(at: inbox, withIntermediateDirectories: true)
                 let stamp = InboxImport.localDayStamp()
                 let file = inbox.appendingPathComponent("图片-\(stamp)-\(UUID().uuidString.prefix(6)).jpg")
                 guard Workspace.isInsideRealRoot(file, root: inbox) else { return nil }
-                try? shrunk.write(to: file, options: .atomic)
+                try? shrunkData.write(to: file, options: .atomic)
                 return Workspace.relative(file)
             }.value
-            guard let savedPath else { return }
-            let note = "![图片](\(Words.t("书案"))/\(savedPath))"
-            let combined = currentDraft.isEmpty ? "请帮我看看这张图：\n\(note)" : "\(currentDraft)\n\n\(note)"
-            draftInput = ""
-            ToastCenter.shared.show("已带图片转入正式对话", symbol: "photo", tint: Ink.accent)
+            guard let savedPath else {
+                ToastCenter.shared.show(L.t("casual.sendWriteFailed"), symbol: "exclamationmark.triangle", tint: Ink.warn)
+                return
+            }
+            let note = "![照片](\(Words.t("书案"))/\(savedPath))"
+            let combined = combinedDraft.isEmpty ? "请帮我看看这张图：\n\(note)" : "\(combinedDraft)\n\n\(note)"
+            ToastCenter.shared.show("已带图片转入\(L.t("casual.trackFormal"))", symbol: "photo", tint: Ink.accent)
             onHandoffToFormal(combined)
         }
     }
@@ -668,9 +787,20 @@ final class CasualTrackController: ObservableObject {
     @Published private(set) var burstCommitFailed = false
     @Published private(set) var reconcileBatches: [CasualOutboxBatch] = []
     @Published private(set) var stickersUsedInCurrentTurn = 0
+    @Published var suggestedHandoffSummary: String?
     private var recoveredInitialBatches: [CasualOutboxBatch] = []
     private var activeBatchID: String?
     private var waitWatchTask: Task<Void, Never>?
+    private var recoveryTask: Task<Void, Never>?
+    private var activeDispatchTask: Task<Void, Never>?
+    private struct QueuedDispatch {
+        let batch: CasualOutboxBatch
+        let team: TeamModel
+        let bot: BotInfo
+        let onSuggestHandoff: @MainActor (String) -> Void
+    }
+    private var queuedDispatches: [QueuedDispatch] = []
+    private var userCancelledActive = false
 
     var liveStatus: LiveStatus {
         let segments = streamingText
@@ -828,7 +958,7 @@ final class CasualTrackController: ObservableObject {
                 await self?.handleCommitFailure(batch)
             }) { [weak self, weak team] batch in
                 guard let self, let team else { return }
-                await self.dispatchBatch(batch, team: team, bot: bot, onSuggestHandoff: onSuggestHandoff)
+                await self.enqueueSerialDispatch(batch, team: team, bot: bot, onSuggestHandoff: onSuggestHandoff)
             }
             sendNotice = nil
             burstCommitFailed = false
@@ -857,7 +987,7 @@ final class CasualTrackController: ObservableObject {
         await queue.flushNow(onCommitFailure: { [weak self] batch in
             await self?.handleCommitFailure(batch)
         }) { [weak self] batch in
-            await self?.dispatchBatch(batch, team: team, bot: bot, onSuggestHandoff: onSuggestHandoff)
+            await self?.enqueueSerialDispatch(batch, team: team, bot: bot, onSuggestHandoff: onSuggestHandoff)
         }
     }
 
@@ -866,6 +996,18 @@ final class CasualTrackController: ObservableObject {
         if let saved = try? store.markOutboxNeedsReconcile(batchID: batch.batchID),
            !reconcileBatches.contains(where: { $0.batchID == saved.batchID }) {
             reconcileBatches.append(saved)
+        }
+    }
+
+    /// Launches recovered cold-start batches on a controller-owned task so track switches never cancel recovery.
+    func startRecoveredInitialBatchesIfNeeded(team: TeamModel, bot: BotInfo) {
+        guard !recoveredInitialBatches.isEmpty, recoveryTask == nil else { return }
+        recoveryTask = Task { @MainActor [weak self, weak team] in
+            defer { self?.recoveryTask = nil }
+            guard let self, let team else { return }
+            await self.dispatchRecoveredInitialBatches(team: team, bot: bot) { [weak self] suggested in
+                self?.suggestedHandoffSummary = suggested
+            }
         }
     }
 
@@ -883,12 +1025,62 @@ final class CasualTrackController: ObservableObject {
                 handleCommitFailure(queued)
                 continue
             }
-            await dispatchBatch(inFlight, team: team, bot: bot, onSuggestHandoff: onSuggestHandoff)
+            await enqueueSerialDispatch(inFlight, team: team, bot: bot, onSuggestHandoff: onSuggestHandoff)
+        }
+    }
+
+    /// Cancels the currently running Casual Track reply (and pauses queued bursts cleanly for user resend).
+    func stopActiveReply() {
+        guard pendingReplies > 0 || activeDispatchTask != nil else { return }
+        userCancelledActive = true
+        waitWatchTask?.cancel()
+        waitWatchTask = nil
+        let remaining = queuedDispatches
+        queuedDispatches.removeAll()
+        for item in remaining {
+            sendFailed(item.batch, key: "casual.requestFailed")
+        }
+        activeDispatchTask?.cancel()
+    }
+
+    private func enqueueSerialDispatch(
+        _ batch: CasualOutboxBatch,
+        team: TeamModel,
+        bot: BotInfo,
+        onSuggestHandoff: @escaping @MainActor (String) -> Void
+    ) async {
+        do { try recordUserBatchEntryIfNeeded(batch) }
+        catch { sendFailed(batch, key: "casual.sendWriteFailed"); return }
+        queuedDispatches.append(QueuedDispatch(batch: batch, team: team, bot: bot, onSuggestHandoff: onSuggestHandoff))
+        if activeDispatchTask == nil {
+            let task = Task { @MainActor [weak self] in
+                guard let self else { return }
+                await self.drainDispatchQueue()
+            }
+            activeDispatchTask = task
+            await task.value
+        } else if let active = activeDispatchTask {
+            await active.value
+        }
+    }
+
+    private func drainDispatchQueue() async {
+        defer { activeDispatchTask = nil }
+        while !queuedDispatches.isEmpty {
+            let next = queuedDispatches.removeFirst()
+            userCancelledActive = false
+            await dispatchBatch(next.batch, team: next.team, bot: next.bot, onSuggestHandoff: next.onSuggestHandoff)
         }
     }
 
     @discardableResult
-    func explicitlyResendReconciledBatch(_ batch: CasualOutboxBatch, team: TeamModel, bot: BotInfo, dispatchNow: Bool = true) -> Bool {
+    func explicitlyResendReconciledBatch(
+        _ batch: CasualOutboxBatch,
+        team: TeamModel,
+        bot: BotInfo,
+        dispatchNow: Bool = true,
+        onSuggestHandoff: (@MainActor (String) -> Void)? = nil
+    ) -> Bool {
         let fresh = CasualOutboxBatch(
             botID: botID,
             casualSessionID: queue.casualSessionID,
@@ -911,7 +1103,10 @@ final class CasualTrackController: ObservableObject {
             Task { @MainActor [weak self, weak team] in
                 guard let self, let team else { return }
                 if let inFlight = try? self.store.commitStep2MarkInFlight(batchID: replacement.batchID) {
-                    await self.dispatchBatch(inFlight, team: team, bot: bot, onSuggestHandoff: { _ in })
+                    let handler: @MainActor (String) -> Void = onSuggestHandoff ?? { [weak self] suggested in
+                        self?.suggestedHandoffSummary = suggested
+                    }
+                    await self.enqueueSerialDispatch(inFlight, team: team, bot: bot, onSuggestHandoff: handler)
                 } else {
                     self.handleCommitFailure(replacement)
                 }
@@ -1006,8 +1201,15 @@ final class CasualTrackController: ObservableObject {
 
         let recentHistory = entries.prefix(while: { $0.id != "u-\(batch.batchID)" }).suffix(19).compactMap { item -> Message? in
             let body = item.text.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !body.isEmpty else { return nil }
-            return item.role == .user ? .user(body) : .assistant(body)
+            let resolved: String
+            if !body.isEmpty {
+                resolved = body
+            } else if item.stickerID != nil {
+                resolved = "[表情贴纸]"
+            } else {
+                return nil
+            }
+            return item.role == .user ? .user(resolved) : .assistant(resolved)
         }
 
         let allowedSkills = CasualTrackPolicy.filterSkills(SkillShelf.enabled, id: \.skill.name)
@@ -1117,6 +1319,17 @@ final class CasualTrackController: ObservableObject {
                     break
                 }
             }
+        } catch is CancellationError {
+            if userCancelledActive {
+                sendNotice = "已停下，可以点重发继续。"
+                if let saved = try? store.markOutboxNeedsReconcile(batchID: batch.batchID),
+                   !reconcileBatches.contains(where: { $0.batchID == saved.batchID }) {
+                    reconcileBatches.append(saved)
+                }
+            } else {
+                sendFailed(batch, key: "casual.requestFailed")
+            }
+            return
         } catch {
             sendFailed(batch, key: "casual.requestFailed")
             return
