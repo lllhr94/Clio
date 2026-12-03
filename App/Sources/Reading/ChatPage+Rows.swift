@@ -353,15 +353,25 @@ extension ChatPage {
                 }
             }
         case .steps:
-            Trace(line: line, visit: { url in
-                setComposerFocused(false)
-                Task { await team.browser.open(url) }
-                roaming = true
-            }, openFile: { url, mount in
-                reading = ReadingFile(url: url, mount: mount)
-            }, unremember: { id, fact in
-                team.unremember(id, fact: fact)
-            })
+            let activeThinking = !chat.stream.reasoning.isEmpty && !chat.hasStreaming && working
+            let showsOrb = line.live && line.id == chat.lines.last?.id && !chat.hasStreaming && !activeThinking
+            let feedback = showsOrb ? team.chatFeedback(for: chat.key, waiting: waiting, hasStreaming: chat.hasStreaming) : nil
+            Trace(
+                line: line,
+                visit: { url in
+                    setComposerFocused(false)
+                    Task { await team.browser.open(url) }
+                    roaming = true
+                },
+                openFile: { url, mount in
+                    reading = ReadingFile(url: url, mount: mount)
+                },
+                unremember: { id, fact in
+                    team.unremember(id, fact: fact)
+                },
+                activeFeedback: feedback,
+                showsActiveOrb: showsOrb
+            )
         case .note:
             if line.fold {
                 foldLine(line)

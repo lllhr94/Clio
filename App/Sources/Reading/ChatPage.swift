@@ -708,6 +708,8 @@ struct ChatPage: View {
             chat.stageOrbShot("steps")
         case "chat-orb-waiting":
             chat.stageOrbShot("waiting")
+        case "chat-casual-orb", "chat-casual-thinking", "chat-casual-streaming":
+            trackMode = .casual
         #endif
         default:
             break

@@ -392,6 +392,7 @@ struct ChatWorkFeedbackView: View {
     let reduced: Bool
     var owner: String = ""
     var collectionVisible: Bool? = nil
+    var horizontalPadding: CGFloat? = nil
     @State private var scrollVisible = false
     @State private var rotationOffset = 0
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -426,7 +427,7 @@ struct ChatWorkFeedbackView: View {
                 .fixedSize(horizontal: false, vertical: true)
                 .contentTransition(.opacity)
         }
-        .padding(.horizontal, Ink.Space.page)
+        .padding(.horizontal, horizontalPadding ?? Ink.Space.page)
         .frame(maxWidth: .infinity, minHeight: Self.rowHeight, alignment: .leading)
         .accessibilityElement(children: .combine)
         .onScrollVisibilityChange(threshold: 0.01) { visible in

@@ -68,6 +68,36 @@ final class ClioAppPR4ATests: XCTestCase {
         XCTAssertEqual(restored, "明天记得买咖啡\n还有牛奶")
     }
 
+    func testCasualTrackControllerLiveStatusStaysSingleLayer() {
+        let dir = makeTempDir("casual-live-status")
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let store = CasualTrackStore(
+            canonicalTeamDirectory: dir,
+            projectionDatabaseURL: dir.appendingPathComponent("casual.db")
+        )
+        let ctrl = CasualTrackController(botID: "chief", store: store, mergeWindowSeconds: 5.0)
+        XCTAssertEqual(ctrl.liveStatus, .none)
+
+        ctrl.stageCasualShot("chat-casual-orb")
+        XCTAssertEqual(ctrl.liveStatus, .feedback(ChatWorkFeedback(owner: "shot-c-u2", phase: .waiting)))
+
+        ctrl.stageCasualShot("chat-casual-thinking")
+        if case .thinking(let owner, let text) = ctrl.liveStatus {
+            XCTAssertEqual(owner, "shot-c-u2")
+            XCTAssertFalse(text.isEmpty)
+        } else {
+            XCTFail("Expected fused .thinking liveStatus, got \(ctrl.liveStatus)")
+        }
+
+        ctrl.stageCasualShot("chat-casual-streaming")
+        if case .streaming(let segments) = ctrl.liveStatus {
+            XCTAssertEqual(segments.count, 2)
+        } else {
+            XCTFail("Expected .streaming liveStatus, got \(ctrl.liveStatus)")
+        }
+    }
+
     func testCasualTrackFiltersBuiltInHiddenSkills() {
         let items = [
             "builtin/quiet-musing",

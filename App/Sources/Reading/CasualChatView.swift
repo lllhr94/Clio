@@ -119,9 +119,6 @@ struct CasualChatView<TopBar: View>: View {
                             bubbleRow(entry)
                                 .id(entry.id)
                         }
-                        if !controller.pendingBurstSegments.isEmpty {
-                            pendingBurstPreview
-                        }
                     }
                     if let pendingHandoffSummary {
                         HandoffConfirmCard(
@@ -136,12 +133,11 @@ struct CasualChatView<TopBar: View>: View {
                             onDismiss: { self.pendingHandoffSummary = nil }
                         )
                     }
-                    if controller.pendingReplies > 0 {
-                        Text(L.t("casual.waitingReply"))
-                            .font(Ink.footnote)
-                            .foregroundStyle(Ink.inkSoft)
+                    casualLiveSlot
+                    if !controller.pendingBurstSegments.isEmpty {
+                        pendingBurstPreview
                     }
-                    if let notice = controller.sendNotice {
+                    if controller.reconcileBatches.isEmpty, let notice = controller.sendNotice {
                         HStack(spacing: Ink.Space.s) {
                             Text(notice)
                                 .font(Ink.footnote)
@@ -215,6 +211,14 @@ struct CasualChatView<TopBar: View>: View {
                     withAnimation(.smooth) { proxy.scrollTo("casual-bottom", anchor: .bottom) }
                 }
             }
+            .onChange(of: controller.liveStatus) { _, status in
+                guard status != .none else { return }
+                let shouldFollow = isNearBottom || pendingUserAutoScroll
+                pendingUserAutoScroll = false
+                if shouldFollow {
+                    withAnimation(.smooth) { proxy.scrollTo("casual-bottom", anchor: .bottom) }
+                }
+            }
             .onChange(of: controller.sendNotice) { _, notice in
                 if notice != nil, isNearBottom { proxy.scrollTo("casual-bottom", anchor: .bottom) }
             }
@@ -229,6 +233,11 @@ struct CasualChatView<TopBar: View>: View {
             if let restored = controller.restoreQuietDraftIfNeeded(), draftInput.isEmpty {
                 draftInput = restored
             }
+            #if DEBUG
+            if let shot = Shots.name, shot.hasPrefix("chat-casual-") {
+                controller.stageCasualShot(shot)
+            }
+            #endif
         }
         .task(id: bot.id) {
             await controller.dispatchRecoveredInitialBatches(team: team, bot: bot) { suggested in
@@ -283,6 +292,44 @@ struct CasualChatView<TopBar: View>: View {
         }
     }
 
+    @ViewBuilder
+    private var casualLiveSlot: some View {
+        switch controller.liveStatus {
+        case .none:
+            EmptyView()
+        case .streaming(let segments):
+            VStack(alignment: .leading, spacing: Ink.Space.s) {
+                ForEach(Array(segments.enumerated()), id: \.offset) { _, segment in
+                    HStack {
+                        Text(segment)
+                            .font(Ink.reading)
+                            .foregroundStyle(Ink.ink)
+                            .padding(.horizontal, Ink.Space.m)
+                            .padding(.vertical, Ink.Space.s)
+                            .background(
+                                Ink.paperRaised,
+                                in: .rect(cornerRadius: Ink.Radius.small, style: .continuous)
+                            )
+                        Spacer(minLength: Ink.Space.xxl)
+                    }
+                }
+            }
+        case .thinking(let owner, let text):
+            ThinkingBox(text: text, live: true, owner: owner)
+                .id("casual-thinking-\(owner)")
+                .transition(.opacity)
+        case .feedback(let feedback):
+            ChatWorkFeedbackView(
+                phase: feedback.phase,
+                reduced: false,
+                owner: feedback.owner,
+                horizontalPadding: 0
+            )
+            .id("casual-orb-\(feedback.owner)")
+            .transition(.opacity)
+        }
+    }
+
     private var pendingBurstPreview: some View {
         HStack {
             Spacer(minLength: Ink.Space.xxl)
@@ -308,6 +355,11 @@ struct CasualChatView<TopBar: View>: View {
             Text(L.t("casual.reconcileTitle"))
                 .font(Ink.label)
                 .foregroundStyle(Ink.warn)
+            if let reason = controller.sendNotice, !reason.isEmpty {
+                Text(reason)
+                    .font(Ink.footnote)
+                    .foregroundStyle(Ink.inkSoft)
+            }
             ForEach(controller.reconcileBatches) { batch in
                 HStack(spacing: Ink.Space.s) {
                     Text(batch.combinedText)
@@ -377,6 +429,8 @@ struct CasualChatView<TopBar: View>: View {
         let inkColor = UIColor(Ink.ink).resolvedColor(with: traits)
         let softColor = UIColor(Ink.inkSoft).resolvedColor(with: traits)
         let accentColor = UIColor(Ink.accent).resolvedColor(with: traits)
+        let controlSize = ChatBarMetrics.controlHeight
+        let canSend = !draftInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         return HStack(alignment: .bottom, spacing: Ink.Space.s) {
             Menu {
                 Button("添加照片（转入正式对话）", systemImage: "photo") {
@@ -391,10 +445,12 @@ struct CasualChatView<TopBar: View>: View {
                 }
             } label: {
                 Image(systemName: "plus")
-                    .font(.system(size: Ink.Size.body, weight: .medium))
+                    .font(.system(size: ChatBarMetrics.iconFontSize, weight: .medium))
                     .foregroundStyle(Ink.inkSoft)
-                    .frame(width: 34, height: 34)
+                    .frame(width: controlSize, height: controlSize)
+                    .contentShape(Circle())
             }
+            .buttonStyle(PressStyle(haptic: false, grow: max(0, (44 - controlSize) / 2)))
             .accessibilityLabel("添加表情、图片或文件")
             .photosPicker(isPresented: $pickingCasualPhoto, selection: $casualPhotoPick, matching: .images)
             .task(id: casualPhotoPick) {
@@ -412,7 +468,7 @@ struct CasualChatView<TopBar: View>: View {
                 textColor: inkColor,
                 placeholderColor: softColor,
                 tintColor: accentColor,
-                minHeight: 34,
+                minHeight: controlSize,
                 maxLines: 4,
                 isFocused: $composerFocused,
                 accessibilityLabelText: L.format("casual.inputPlaceholder", bot.name),
@@ -420,7 +476,7 @@ struct CasualChatView<TopBar: View>: View {
                     handoffCasualImageData(data)
                 }
             )
-            .frame(maxWidth: .infinity, minHeight: 34, alignment: .leading)
+            .frame(maxWidth: .infinity, minHeight: controlSize, alignment: .leading)
 
             Button {
                 let text = draftInput.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -436,22 +492,23 @@ struct CasualChatView<TopBar: View>: View {
                     pendingUserAutoScroll = false
                 }
             } label: {
-                Image(systemName: "arrow.up.circle.fill")
-                    .font(.system(size: Ink.Size.title))
-                    .foregroundStyle(draftInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? Ink.inkFaint : Ink.accent)
-                    .frame(minWidth: 44, minHeight: 44)
-                    .contentShape(Rectangle())
+                Image(systemName: "arrow.up")
+                    .font(.system(size: ChatBarMetrics.titleFontSize, weight: .bold))
+                    .foregroundStyle(canSend ? Ink.paper : Ink.inkFaint)
+                    .frame(width: controlSize, height: controlSize)
+                    .background(canSend ? Ink.accent : Ink.mine, in: .circle)
+                    .contentShape(Circle())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(PressStyle(haptic: false, grow: max(0, (44 - controlSize) / 2)))
             .accessibilityLabel(L.t("actions.send"))
-            .disabled(draftInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            .disabled(!canSend)
         }
         .frame(maxWidth: .infinity)
-        .padding(.horizontal, Ink.Space.s)
-        .padding(.vertical, 6 * UIScale.factor)
+        .padding(.horizontal, 8 * ChatBarMetrics.scale)
+        .padding(.vertical, 7 * ChatBarMetrics.scale)
         .frostedChatChrome(in: RoundedRectangle(cornerRadius: max(26 * ChatBarMetrics.scale, Ink.Radius.card), style: .continuous))
         .padding(.horizontal, Ink.Space.page)
-        .padding(.vertical, Ink.Space.s)
+        .padding(.bottom, 8 * UIScale.factor)
         .background {
             FrostedEdgeMist(edge: .bottom)
                 .padding(.top, -20)
@@ -590,6 +647,13 @@ final class CasualTrackController: ObservableObject {
         return CasualTrackStore(canonicalTeamDirectory: Disk.root, projectionDatabaseURL: dbURL, isWriteFrozen: { Disk.frozen })
     }()
 
+    enum LiveStatus: Equatable {
+        case none
+        case streaming([String])
+        case thinking(owner: String, text: String)
+        case feedback(ChatWorkFeedback)
+    }
+
     let botID: String
     let store: CasualTrackStore
     let queue: CasualSendQueue
@@ -597,11 +661,66 @@ final class CasualTrackController: ObservableObject {
     @Published private(set) var entries: [CasualEntry] = []
     @Published private(set) var pendingBurstSegments: [String] = []
     @Published private(set) var pendingReplies = 0
+    @Published private(set) var activeFeedback: ChatWorkFeedback?
+    @Published private(set) var streamingText = ""
+    @Published private(set) var streamingReasoning = ""
     @Published private(set) var sendNotice: String?
     @Published private(set) var burstCommitFailed = false
     @Published private(set) var reconcileBatches: [CasualOutboxBatch] = []
     @Published private(set) var stickersUsedInCurrentTurn = 0
     private var recoveredInitialBatches: [CasualOutboxBatch] = []
+    private var activeBatchID: String?
+    private var waitWatchTask: Task<Void, Never>?
+
+    var liveStatus: LiveStatus {
+        let segments = streamingText
+            .components(separatedBy: "\n\n")
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        if !segments.isEmpty {
+            return .streaming(segments)
+        }
+        let reasoning = streamingReasoning.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !reasoning.isEmpty && pendingReplies > 0 {
+            return .thinking(owner: activeBatchID ?? botID, text: reasoning)
+        }
+        if let feedback = activeFeedback {
+            return .feedback(feedback)
+        }
+        if pendingReplies > 0 {
+            return .feedback(ChatWorkFeedback(owner: activeBatchID ?? botID, phase: .waiting))
+        }
+        return .none
+    }
+
+    #if DEBUG
+    func stageCasualShot(_ shot: String) {
+        waitWatchTask?.cancel()
+        entries = [
+            CasualEntry(id: "shot-c-u1", botID: botID, role: .user, text: "刚下班好累啊，晚上吃点啥好"),
+            CasualEntry(id: "shot-c-a1", botID: botID, role: .assistant, text: "辛苦啦！天有点凉，来碗热乎乎的番茄牛腩面或者小火锅最解乏。"),
+            CasualEntry(id: "shot-c-u2", botID: botID, role: .user, text: "好像不错，帮我随便挑两家附近安静点的小馆子风格"),
+        ]
+        pendingBurstSegments = []
+        sendNotice = nil
+        reconcileBatches = []
+        activeBatchID = "shot-c-u2"
+        pendingReplies = 1
+        if shot == "chat-casual-thinking" {
+            streamingText = ""
+            streamingReasoning = "先想想下班后想放松的氛围：\n最好灯光暖一点、不吵闹、适合一个人慢慢吃热汤面或者日式小锅。\n再给两种不同口味的选择，不给太大压力。"
+            activeFeedback = ChatWorkFeedback(owner: "shot-c-u2", phase: .thinking)
+        } else if shot == "chat-casual-streaming" {
+            streamingReasoning = ""
+            activeFeedback = nil
+            streamingText = "可以往两个方向挑：\n\n一种是巷子里的暖光小面馆，汤头浓、安静不吵，吃完就能散步回家"
+        } else {
+            streamingText = ""
+            streamingReasoning = ""
+            activeFeedback = ChatWorkFeedback(owner: "shot-c-u2", phase: .waiting)
+        }
+    }
+    #endif
 
     var canSendStickerInCurrentTurn: Bool {
         CasualTrackPolicy.allowsSticker(usedInCurrentTurn: stickersUsedInCurrentTurn, isCasualTrack: true)
@@ -832,7 +951,39 @@ final class CasualTrackController: ObservableObject {
         onSuggestHandoff: @escaping @MainActor (String) -> Void
     ) async {
         pendingReplies += 1
-        defer { pendingReplies -= 1 }
+        activeBatchID = batch.batchID
+        streamingText = ""
+        streamingReasoning = ""
+        activeFeedback = ChatWorkFeedback(owner: batch.batchID, phase: .waiting)
+        waitWatchTask?.cancel()
+        let watchedBatchID = batch.batchID
+        waitWatchTask = Task { [weak self] in
+            let milestones: [(Double, ChatWorkFeedback.Phase)] = [
+                (20, .waitingLong),
+                (60, .waitingRetry),
+            ]
+            var elapsed = 0.0
+            for (after, phase) in milestones {
+                do { try await Task.sleep(for: .seconds(after - elapsed)) } catch { return }
+                guard let self, !Task.isCancelled, self.activeBatchID == watchedBatchID else { return }
+                elapsed = after
+                if self.streamingText.isEmpty && self.streamingReasoning.isEmpty,
+                   self.activeFeedback?.phase == .waiting || self.activeFeedback?.phase == .waitingLong {
+                    self.activeFeedback = ChatWorkFeedback(owner: watchedBatchID, phase: phase)
+                }
+            }
+        }
+        defer {
+            waitWatchTask?.cancel()
+            waitWatchTask = nil
+            pendingReplies -= 1
+            if activeBatchID == batch.batchID {
+                activeBatchID = nil
+                streamingText = ""
+                streamingReasoning = ""
+                activeFeedback = nil
+            }
+        }
         sendNotice = nil
         do { try recordUserBatchEntryIfNeeded(batch) }
         catch { sendFailed(batch, key: "casual.sendWriteFailed"); return }
@@ -863,10 +1014,32 @@ final class CasualTrackController: ObservableObject {
         let skillHint = allowedSkills.isEmpty ? "" : "\n可用技能：" + allowedSkills.map(\.skill.name).joined(separator: "、")
         let systemPrompt = "你是「\(bot.name)」，当前在轻松闲谈轨和用户聊天。语气温和自然、简短分句；禁止自动改写记忆或执行重型任务；如果用户提出需要写代码、改文件或长流程处理的事项，先友好回应并建议转入正式对话。" + skillHint
 
+        let chatKey = TeamModel.key(bot: bot.id)
         let rawProvider = found.endpoint.provider(key: apiKey, stableSystemPrefix: systemPrompt)
-        let provider = team.loggedAuxiliaryProvider(rawProvider, chat: TeamModel.key(bot: bot.id), system: systemPrompt)
-        var agent = Agent(provider: provider, model: found.model, system: systemPrompt, tools: [])
-        agent.thinking = .auto
+        let loggedProvider = team.loggedAuxiliaryProvider(rawProvider, chat: chatKey, system: systemPrompt)
+        let outbound = team.outboundProvider(loggedProvider, endpoint: found.endpoint, model: found.model, chat: chatKey)
+        var agent = Agent(provider: outbound, model: found.model, system: systemPrompt, tools: [])
+        agent.contractKey = found.endpoint.contractKey(for: found.model)
+        agent.preserveNonToolReasoningTurns = found.endpoint.thinkingStyle == .deepseek || found.endpoint.kind.usesResponsesAPI
+        let thinkingResolution = team.resolvedThinking(
+            for: chatKey,
+            endpoint: found.endpoint,
+            model: found.model,
+            intent: .userChat,
+            snapshot: ModelsDev.currentSnapshot()
+        )
+        agent.isExplicitOff = thinkingResolution.requested.isExplicitOff
+        switch thinkingResolution.fulfillment {
+        case .fulfilled(let effective, _, _):
+            agent.thinking = effective.approximateLegacyThinking
+            agent.thinkingBodyFields = thinkingResolution.bodyFields
+        case .unfulfilledExplicitOff:
+            sendFailed(batch, key: "casual.serviceUnavailable")
+            return
+        case .unfulfilledSelection:
+            agent.thinking = .auto
+            agent.thinkingBodyFields = thinkingResolution.bodyFields
+        }
         if Pref.temperature >= 0 { agent.temperature = Pref.temperature }
         if Pref.topP >= 0 { agent.topP = Pref.topP }
         if Pref.frequencyPenalty != 0 { agent.frequencyPenalty = Pref.frequencyPenalty }
@@ -877,8 +1050,33 @@ final class CasualTrackController: ObservableObject {
         final class ReplyBuffer: @unchecked Sendable {
             private let lock = NSLock()
             private var streamed = ""
+            private var reasoned = ""
             private var finalMessage: String?
-            func append(_ chunk: String) { lock.withLock { streamed += chunk } }
+            private var lastFlush: TimeInterval = 0
+
+            func appendText(_ chunk: String) -> (text: String, shouldFlush: Bool) {
+                lock.withLock {
+                    let wasEmpty = streamed.isEmpty
+                    streamed += chunk
+                    let now = ProcessInfo.processInfo.systemUptime
+                    let flush = wasEmpty || (now - lastFlush >= 0.05)
+                    if flush { lastFlush = now }
+                    return (streamed, flush)
+                }
+            }
+
+            func appendReasoning(_ chunk: String) -> (reasoning: String, shouldFlush: Bool) {
+                lock.withLock {
+                    let wasEmpty = reasoned.isEmpty
+                    reasoned += chunk
+                    if reasoned.count > 4000 { reasoned = String(reasoned.suffix(3000)) }
+                    let now = ProcessInfo.processInfo.systemUptime
+                    let flush = wasEmpty || (now - lastFlush >= 0.12)
+                    if flush { lastFlush = now }
+                    return (reasoned, flush)
+                }
+            }
+
             func setFinal(_ text: String) { lock.withLock { finalMessage = text } }
             var text: String { lock.withLock { finalMessage ?? streamed } }
         }
@@ -887,10 +1085,32 @@ final class CasualTrackController: ObservableObject {
         let buffer = ReplyBuffer()
         let history = recentHistory + [.user(prompt)]
         do {
-            try await agent.run(history: history) { event in
+            try await agent.run(history: history) { [weak self] event in
                 switch event {
                 case .text(let chunk):
-                    buffer.append(chunk)
+                    let snap = buffer.appendText(chunk)
+                    if snap.shouldFlush {
+                        await MainActor.run {
+                            guard let self, self.activeBatchID == watchedBatchID else { return }
+                            if !self.streamingReasoning.isEmpty { self.streamingReasoning = "" }
+                            if self.activeFeedback != nil { self.activeFeedback = nil }
+                            self.streamingText = snap.text
+                        }
+                    }
+                case .reasoning(let chunk):
+                    let snap = buffer.appendReasoning(chunk)
+                    if snap.shouldFlush {
+                        await MainActor.run {
+                            guard let self, self.activeBatchID == watchedBatchID, self.streamingText.isEmpty else { return }
+                            self.activeFeedback = ChatWorkFeedback(owner: watchedBatchID, phase: .thinking)
+                            self.streamingReasoning = snap.reasoning
+                        }
+                    }
+                case .retrying:
+                    await MainActor.run {
+                        guard let self, self.activeBatchID == watchedBatchID, self.streamingText.isEmpty else { return }
+                        self.activeFeedback = ChatWorkFeedback(owner: watchedBatchID, phase: .reconnecting)
+                    }
                 case .message(let msg) where msg.role == .assistant && !msg.text.isEmpty:
                     buffer.setFinal(msg.text)
                 default:

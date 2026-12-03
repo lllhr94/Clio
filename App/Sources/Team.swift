@@ -802,6 +802,7 @@ final class TeamModel: ObservableObject {
         guard runs[key]?.token == token else { return nil }
         if waiting?.authChat == key { return ChatWorkFeedback(owner: owner, phase: .approval) }
         if hasStreaming && !detail.feedbackPhase.isUrgentNotice { return nil }
+        if detail.feedbackPhase == .writing && streamed[key] == nil { return nil }
         return ChatWorkFeedback(owner: owner, phase: detail.feedbackPhase)
     }
 
