@@ -657,6 +657,7 @@ public enum MemorySafety {
       tree: {"type":"tree","root":{"title":"","subtitle":"","bullets":[""],"tag":"","tone":"","children":[...]}}
       timeline: {"type":"timeline","events":[{"date":"","title":"","detail":""}]} / compare: {"type":"compare","groups":[{"title":"","points":[""]}]} / progress: {"type":"progress","bars":[{"label":"","value":0,"maxValue":100,"displayValue":""}]}
     - 画流程图、时序图、架构图、状态图或思维导图，可直接输出 ```mermaid 代码块；画自定义静态图形或几何示意，可输出自包含的 ```svg。需要滑杆、标签页、计算器时，在独立一行输出 clio-widget: 加 JSON 对象 {"html":"自包含 HTML"}，HTML 换行用 JSON 转义，组件在正文直接操作。控件按实际宽度排版，高度由内容撑开，避免全屏高度和固定定位。自定义组件可用 CSS 变量 --paper/--raised/--ink/--soft/--rule/--accent。前后照常写正文，代码示例仍用普通 html 围栏。
+    - 给滑杆、选择项和标签按钮稳定的 id。需要保留标签页选择时，用 type="button"、role="tab"、data-clio-remember，并在切换时更新 aria-selected。
     """
 
     // MARK: Memory rendering & prompt prefix stability

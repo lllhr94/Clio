@@ -421,10 +421,36 @@ private final class InlineHeightReceiver: NSObject, WKScriptMessageHandler {
 }
 
 @MainActor
+private final class InlineWidgetControlReceiver: NSObject, WKScriptMessageHandler {
+    let state: InlineWidgetControlState
+
+    init(_ state: InlineWidgetControlState) {
+        self.state = state
+    }
+
+    func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
+        guard !message.frameInfo.isMainFrame, let json = message.body as? String else { return }
+        state.receive(json)
+    }
+}
+
+@MainActor
 private final class OfflineWebPreview: NSObject, WKNavigationDelegate {
     let view: WKWebView
     private let preview: PreparedPreview
+    private static let controlsWorld = WKContentWorld.world(name: "ClioWidgetControls")
     var onExternalLink: ((URL) -> Void)?
+
+    func configureControls(_ state: InlineWidgetControlState?) {
+        guard let state else { return }
+        let userContent = view.configuration.userContentController
+        // Page scripts do not see the native state handler in this isolated world.
+        userContent.add(InlineWidgetControlReceiver(state), contentWorld: Self.controlsWorld, name: "clioWidgetControls")
+        userContent.addUserScript(WKUserScript(
+            source: InlineWidgetControl.script(restoring: state.values),
+            injectionTime: .atDocumentEnd, forMainFrameOnly: false, in: Self.controlsWorld
+        ))
+    }
 
     func configureInline(scheme: ColorScheme, onHeight: @escaping (CGFloat) -> Void) {
         let receiver = InlineHeightReceiver()
@@ -490,7 +516,14 @@ private final class OfflineWebPreview: NSObject, WKNavigationDelegate {
 
     func detachInlineCallbacks() {
         view.configuration.userContentController.removeScriptMessageHandler(forName: "clioInlineHeight")
+        detachControlState()
         onExternalLink = nil
+    }
+
+    func detachControlState() {
+        view.configuration.userContentController.removeScriptMessageHandler(
+            forName: "clioWidgetControls", contentWorld: Self.controlsWorld
+        )
     }
 
     func load() async -> Bool {
@@ -951,11 +984,13 @@ struct InlineInteractiveVisual: View {
     let theme: CardStyleKit.Theme
     let visible: Bool
     var reservedHeight: CGFloat? = nil
+    var controls: InlineWidgetControlState? = nil
 
     @Environment(\.openURL) private var openURL
     @State private var page: OfflineWebPreview?
     @State private var height: CGFloat?
     @State private var documentMeasured = false
+    @State private var documentLoaded = false
     @State private var showingLink = false
     @State private var link: URL?
     @State private var failed = false
@@ -963,18 +998,20 @@ struct InlineInteractiveVisual: View {
     @State private var heightUpdate: Task<Void, Never>?
 
     private var layoutHeight: CGFloat { height ?? reservedHeight ?? Ink.Bar.height }
+    private var documentReady: Bool { documentLoaded && documentMeasured }
 
     var body: some View {
+        let shouldLoad = visible && controls?.expanded != true
         ZStack(alignment: .leading) {
             if let page, !failed {
                 PreviewWebView(view: page.view)
                     .frame(height: layoutHeight)
                     .clipped()
-                    .opacity(documentMeasured ? 1 : 0)
-                    .allowsHitTesting(documentMeasured)
-                    .accessibilityHidden(!documentMeasured)
+                    .opacity(documentReady ? 1 : 0)
+                    .allowsHitTesting(documentReady)
+                    .accessibilityHidden(!documentReady)
             }
-            if failed || !documentMeasured {
+            if failed || !documentReady {
                 Label(L.t(failed ? "interactivePreview.unavailable" : "loading.generic"),
                       systemImage: "chart.xyaxis.line")
                     .font(Ink.footnote)
@@ -983,12 +1020,9 @@ struct InlineInteractiveVisual: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .task(id: "\(theme.signature)|\(visible)") {
-            if !visible {
-                reset(keepHeight: true)
-                return
-            }
-            if page != nil { reset() }
+        .task(id: "\(theme.signature)|\(shouldLoad)") {
+            unload()
+            guard shouldLoad else { return }
             let prepared = await Task.detached(priority: .userInitiated) {
                 PreparedPreview.makeInline(source, theme: theme, fitsChat: true)
             }.value
@@ -997,18 +1031,20 @@ struct InlineInteractiveVisual: View {
             guard let prepared, let rules else { failed = true; return }
             let next = OfflineWebPreview(prepared, rules: rules, muted: true)
             next.configureInline(scheme: scheme, onHeight: acceptHeight)
+            next.configureControls(controls)
             next.onExternalLink = { url in link = url; showingLink = true }
             page = next
             // Give WebKit its real viewport width even before the first height report.
             let loaded = await next.load()
             guard !Task.isCancelled, page === next else { next.stop(); return }
+            documentLoaded = loaded
             if !loaded { failed = true }
             if loaded && !documentMeasured {
                 try? await Task.sleep(for: .seconds(2))
                 if !Task.isCancelled, page === next, !documentMeasured { failed = true }
             }
         }
-        .onDisappear { reset() }
+        .onDisappear { unload() }
         .confirmationDialog(L.t("visualFigure.openExternalLink"), isPresented: $showingLink, titleVisibility: .visible) {
             if let link {
                 Button(L.t("visualFigure.openExternalLink")) { openURL(link) }
@@ -1033,7 +1069,7 @@ struct InlineInteractiveVisual: View {
         }
     }
 
-    private func reset(keepHeight: Bool = false) {
+    private func unload() {
         page?.stop()
         page?.detachInlineCallbacks()
         page = nil
@@ -1041,7 +1077,7 @@ struct InlineInteractiveVisual: View {
         heightUpdate = nil
         pendingHeight = nil
         documentMeasured = false
-        if !keepHeight { height = nil }
+        documentLoaded = false
         failed = false
     }
 }
@@ -1051,6 +1087,7 @@ struct InlineInteractiveVisual: View {
 struct InteractiveInlinePreviewPage: View {
     let source: InlineVisualSource
     let title: String
+    var controls: InlineWidgetControlState? = nil
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.colorScheme) private var scheme
@@ -1109,7 +1146,9 @@ struct InteractiveInlinePreviewPage: View {
             }
         }
         .preferredColorScheme(resolved)
+        .onAppear { controls?.expanded = true }
         .task(id: "\(source.contentHash)|\(theme.signature)") {
+            web?.detachControlState()
             web?.stop()
             web = nil
             ready = false
@@ -1122,15 +1161,18 @@ struct InteractiveInlinePreviewPage: View {
             guard let prepared, let rules else { failed = true; return }
             let page = OfflineWebPreview(prepared, rules: rules)
             page.view.overrideUserInterfaceStyle = resolved == .dark ? .dark : .light
+            page.configureControls(controls)
             web = page
             let loaded = await page.load()
-            guard !Task.isCancelled else { page.stop(); return }
+            guard !Task.isCancelled, web === page else { page.stop(); return }
             ready = loaded
             failed = !loaded
         }
         .onDisappear {
+            web?.detachControlState()
             web?.stop()
             web = nil
+            controls?.expanded = false
         }
     }
 }

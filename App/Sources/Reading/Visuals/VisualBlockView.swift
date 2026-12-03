@@ -3,6 +3,22 @@ import Prose
 import SwiftUI
 import UIKit
 
+struct InlineWidgetScope: Sendable {
+    let book: InlineWidgetControlBook
+    let reply: String
+}
+
+private struct InlineWidgetScopeKey: EnvironmentKey {
+    static let defaultValue: InlineWidgetScope? = nil
+}
+
+extension EnvironmentValues {
+    var inlineWidgetScope: InlineWidgetScope? {
+        get { self[InlineWidgetScopeKey.self] }
+        set { self[InlineWidgetScopeKey.self] = newValue }
+    }
+}
+
 /// Shared inline visual card view used by BOTH `ChatListUIKit` (via `ChatVisualBlockView`) and `ProseView`.
 /// - Layer 1 (`.native`): 120Hz native SwiftUI + Swift Charts primitives (KPI, line/area/bar/horizontalBar/stackedBar/donut/scatter,
 ///   heatmap matrix, dot-rating ranking, hierarchy tree, timeline, compare cards, progress bars).
@@ -13,9 +29,10 @@ struct InlineVisualCardView: View {
     var containerWidth: CGFloat = 350
     var onMeasuredHeight: ((CGFloat) -> Void)? = nil
     var onExpandNative: ((VisualCardSpec, NativeFigureSelection, Bool) -> Void)? = nil
-    var onExpandCanvas: ((InlineVisualSource) -> Void)? = nil
+    var onExpandCanvas: ((InlineVisualSource, InlineWidgetControlState?) -> Void)? = nil
     var visibility: InlineVisualVisibility? = nil
     var reservedHTMLHeight: CGFloat? = nil
+    var controls: InlineWidgetControlState? = nil
 
     @State private var expandedNativeSpec: VisualCardSpec?
     @State private var nativeSelection = NativeFigureSelection()
@@ -57,7 +74,7 @@ struct InlineVisualCardView: View {
             NativeVisualFullScreenSheet(spec: spec, selection: nativeSelection, showData: openDataFirst)
         }
         .fullScreenCover(item: $expandedCanvas) { src in
-            InteractiveInlinePreviewPage(source: src, title: src.kind.displayBadge)
+            InteractiveInlinePreviewPage(source: src, title: src.kind.displayBadge, controls: controls)
         }
     }
 
@@ -72,7 +89,7 @@ struct InlineVisualCardView: View {
 
     private func openCanvasFullScreen(_ src: InlineVisualSource) {
         if let onExpandCanvas {
-            onExpandCanvas(src)
+            onExpandCanvas(src, controls)
         } else {
             expandedCanvas = src
         }
@@ -209,7 +226,8 @@ struct InlineVisualCardView: View {
             } else {
                 let widget = InlineInteractiveVisual(
                     source: inline, scheme: scheme, theme: theme, visible: visibility?.visible ?? widgetInViewport,
-                    reservedHeight: reservedHTMLHeight.map { max(Ink.Bar.height, $0 - Self.widgetMenuHeight - Ink.Space.xs) }
+                    reservedHeight: reservedHTMLHeight.map { max(Ink.Bar.height, $0 - Self.widgetMenuHeight - Ink.Space.xs) },
+                    controls: controls
                 )
                 if visibility != nil {
                     widget.id(inline.contentHash)

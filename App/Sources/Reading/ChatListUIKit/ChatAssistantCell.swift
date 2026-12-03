@@ -1176,6 +1176,8 @@ final class ChatAssistantCell: UICollectionViewCell, ChatRevealDisplayClient {
                     containerWidth: entry.contentWidth,
                     style: style,
                     expectedHeight: measured.height,
+                    widgetScope: actions.map { InlineWidgetScope(book: $0.chat.inlineWidgetControls, reply: lineID) },
+                    widgetPosition: "list.\(vbIndex)",
                     onHeightChanged: { [weak self] h in
                         self?.callbacks.onBlockHeightChanged(lineID, heightKey, h)
                     }

@@ -1223,7 +1223,16 @@ private struct BlockView: View {
     /// long code is not folded until it is complete.
     var live = false
     var preparsed: PreparsedBlockItem? = nil
+    var widgetPosition: String? = nil
     @Environment(\.noteInk) private var noteInk
+    @Environment(\.inlineWidgetScope) private var inlineWidgetScope
+
+    private func widgetControls(for payload: InlineVisualPayload) -> InlineWidgetControlState? {
+        guard case .canvas(.html, let source) = payload,
+              let inlineWidgetScope, let widgetPosition else { return nil }
+        let fingerprint = InlineVisualSource(kind: .html, source: source).contentHash
+        return inlineWidgetScope.book.controls(for: inlineWidgetScope.reply, position: widgetPosition, source: fingerprint)
+    }
 
     var body: some View {
         switch block {
@@ -1286,7 +1295,7 @@ private struct BlockView: View {
         case .code(let language, let text, let closed):
             if style.inlineVisuals,
                let visual = InlineVisualDetector.classify(language: language, text: text, closed: closed) {
-                InlineVisualCardView(payload: visual)
+                InlineVisualCardView(payload: visual, controls: widgetControls(for: visual))
             } else {
                 let models = codeModels
                 CodeBlock(language: language, text: text, style: style, live: live, preparsedFolded: models.folded, preparsedFull: models.full)
@@ -2709,7 +2718,8 @@ private struct ReplyProseLayout: View {
                             style: style,
                             fading: false,
                             live: unfinished(block, live: live),
-                            preparsed: hasPreparsed ? preparsedBlock : nil
+                            preparsed: hasPreparsed ? preparsedBlock : nil,
+                            widgetPosition: "prose.\(cacheScope)\(index)"
                         )
                     }
                 }

@@ -1260,6 +1260,8 @@ final class ChatVisualBlockView: UIView {
         containerWidth: CGFloat,
         style: ChatListStyle,
         expectedHeight: CGFloat,
+        widgetScope: InlineWidgetScope?,
+        widgetPosition: String,
         onHeightChanged: @escaping (CGFloat) -> Void
     ) {
         self.onHeightChanged = onHeightChanged
@@ -1273,6 +1275,13 @@ final class ChatVisualBlockView: UIView {
         currentStyleKey = sig
         lastReportedHeight = expectedHeight
 
+        let controls: InlineWidgetControlState?
+        if case .canvas(.html, let source) = payload, let widgetScope {
+            let fingerprint = InlineVisualSource(kind: .html, source: source).contentHash
+            controls = widgetScope.book.controls(for: widgetScope.reply, position: widgetPosition, source: fingerprint)
+        } else {
+            controls = nil
+        }
         let rootView = InlineVisualCardView(
             payload: payload,
             containerWidth: currentWidth,
@@ -1282,11 +1291,12 @@ final class ChatVisualBlockView: UIView {
             onExpandNative: { [weak self] spec, selection, showData in
                 self?.presentFullScreen(NativeVisualFullScreenSheet(spec: spec, selection: selection, showData: showData))
             },
-            onExpandCanvas: { [weak self] src in
-                self?.presentFullScreen(InteractiveInlinePreviewPage(source: src, title: src.kind.displayBadge))
+            onExpandCanvas: { [weak self] src, controls in
+                self?.presentFullScreen(InteractiveInlinePreviewPage(source: src, title: src.kind.displayBadge, controls: controls))
             },
             visibility: visibility,
-            reservedHTMLHeight: expectedHeight
+            reservedHTMLHeight: expectedHeight,
+            controls: controls
         )
 
         let host: UIHostingController<InlineVisualCardView>

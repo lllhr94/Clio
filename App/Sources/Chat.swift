@@ -83,6 +83,7 @@ final class ChatModel {
     private(set) var pending: [ChatLine] = []
     /// Isolated domain for high-frequency token, thinking, pulse, and handoff updates.
     @ObservationIgnored let stream = ChatLiveStreamState()
+    @ObservationIgnored let inlineWidgetControls = InlineWidgetControlBook()
 
     var streamGeneration: Int { stream.generation }
     /// The part of the reply being written that is on screen so far.
@@ -627,12 +628,13 @@ final class ChatModel {
             }
             cancelToolRows()
             let next = build(all)
-            updateKeptRows(next, event: event)
             if case .replyCommitted(let id) = event,
                let committed = next.first(where: { $0.id == id && $0.kind == .bot }) {
+                inlineWidgetControls.commit(generation: stream.generation, to: id)
                 let styleKey: ProseStyleKey? = Pref.useUIKitChatList ? nil : ProseStyleKey.current()
                 schedulePrewarm([committed][...], styleKey: styleKey)
             }
+            updateKeptRows(next, event: event)
         case .finished:
             running = nil
             clearThinking()
