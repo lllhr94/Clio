@@ -109,6 +109,15 @@ final class ChatGPTOAuthTests: XCTestCase {
 
     // MARK: - RS256 JWKS ID Token Verification
 
+    func testDERPositiveIntegerHandlesLeadingZerosAndSlicedData() {
+        let sliced = Data([0xFF, 0x00, 0x00, 0x80]).dropFirst()
+        XCTAssertEqual(ChatGPTOAuthContract.derPositiveInteger(sliced), Data([0x02, 0x02, 0x00, 0x80]))
+        XCTAssertEqual(ChatGPTOAuthContract.derPositiveInteger(Data([0x80])), Data([0x02, 0x02, 0x00, 0x80]))
+        XCTAssertEqual(ChatGPTOAuthContract.derPositiveInteger(Data([0x00, 0x7F])), Data([0x02, 0x01, 0x7F]))
+        XCTAssertEqual(ChatGPTOAuthContract.derPositiveInteger(Data([0x00, 0x00])), Data([0x02, 0x01, 0x00]))
+    }
+
+
     func testVerifyIDTokenAcceptsValidRS256AndRejectsTamperingOrMismatchedClaims() throws {
         // Generate an ephemeral 2048-bit RSA keypair to test real RS256 DER + SecKeyVerifySignature.
         let params: [CFString: Any] = [
