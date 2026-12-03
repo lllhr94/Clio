@@ -1,4 +1,22 @@
 {
+  "chatWork": {
+    "preparing": "收到，我先理一理",
+    "waiting": "已发给模型，等它开口",
+    "waitingLong": "还在等模型回话",
+    "waitingRetry": "已经等了一分钟，可以停下重试",
+    "search": "我去查两眼",
+    "read": "正在读文件",
+    "tool": "正在处理这一步",
+    "toolWriting": "正在准备工具参数",
+    "toolWritingAmount": "正在准备工具参数，已写 %lld 字",
+    "writing": "有眉目了，正在写",
+    "approval": "等你确认后继续",
+    "reconnecting": "连接不稳，正在重连",
+    "interjected": "收到插话，接着做",
+    "interjectionQueued": "插话已排队，这一步后送达",
+    "queued": "这句先排队，上一轮还在忙",
+    "unsent": "还没发出"
+  },
   "subConversation": {
     "title": "支线追问",
     "independent": "独立对话",
@@ -85,6 +103,10 @@
     "filesAndTerminal": "书案与斗室"
   },
   "visualFigure": {
+    "drawing": "正在绘图…",
+    "openExternalLink": "打开外部链接",
+    "options": "图表选项",
+    "source": "查看源码",
     "chart": "图表",
     "data": "数据",
     "expand": "展开图表",
@@ -1769,6 +1791,9 @@
     "bypassFooter": "支持主机名、*.后缀、单 IP 或 CIDR（如 38.39.24.229, *.cn, 10.0.0.0/8）。本机回环地址始终直连。"
   },
   "thinking": {
+    "unavailableOff": "当前无法关闭",
+    "blockedOffDetail": "已保留「%@」。当前模型不能按这个设置发送，请先选可用档位。",
+    "savedUnavailable": "已保留「%@」，当前模型按默认档处理。",
     "default": "默认",
     "resetDefault": "恢复默认",
     "composerButton": "调整沉吟深浅",

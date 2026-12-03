@@ -195,6 +195,7 @@ extension TeamModel {
 
     func setThinkingSelection(_ selection: ThinkingSelection, in key: String) {
         var value = options(key)
+        guard value.effectiveThinkingSelection != selection else { return }
         value.setThinkingSelection(selection)
         setOptions(key, value)
     }

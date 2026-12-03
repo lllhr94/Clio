@@ -423,7 +423,9 @@ struct ChatPage: View {
                         team: team,
                         isRoom: isRoom,
                         bot: defaultBot,
-                        bridge: bridge
+                        bridge: bridge,
+                        rows: rows,
+                        waiting: waiting
                     )
                 }
             }

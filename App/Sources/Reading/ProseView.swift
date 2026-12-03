@@ -874,7 +874,7 @@ struct ProseView: View {
             reduceMotion: reduceMotion,
             inlineVisuals: inlineVisuals
         )
-        let blocks = streaming ? Prose.parse(Prose.mend(text)) : ParsedCache.blocks(text)
+        let blocks = streaming ? Prose.parseStreaming(text, repaired: Prose.mend(text)) : ParsedCache.blocks(text)
         // Paragraphs a little under one line apart, as in the reading apps that read best.
         VStack(alignment: .leading, spacing: style.paragraphGap) {
             ForEach(Array(blocks.enumerated()), id: \.offset) { index, block in
@@ -905,7 +905,7 @@ struct StreamingProse: View {
 
     var body: some View {
         let style = envStyle ?? ProseStyle.current(dark: scheme == .dark, reduceMotion: reduceMotion)
-        let blocks = scanner.receivedBytes == 0 ? Prose.parse(Prose.mend(text)) : sealed + tail
+        let blocks = scanner.receivedBytes == 0 ? Prose.parseStreaming(text, repaired: Prose.mend(text)) : sealed + tail
         ReplyProseLayout(text: text, blocks: blocks, style: style, streaming: true)
             .onChange(of: text, initial: true) { _, new in
                 // A shortened stream starts over; the caller gives every new reply its own identity.
@@ -919,7 +919,8 @@ struct StreamingProse: View {
                 for source in scanner.finished.dropFirst(count) {
                     sealed.append(contentsOf: ParsedCache.blocks(source))
                 }
-                tail = Prose.parse(Prose.mend(scanner.tail))
+                let source = scanner.tail
+                tail = Prose.parseStreaming(source, repaired: Prose.mend(source))
             }
     }
 }
@@ -934,7 +935,7 @@ struct StreamBlocks {
     private(set) var receivedBytes = 0
     private var pending = ""
     private var line = ""
-    private var fence: String?
+    private var fence: (marker: Character, count: Int)?
     private var previousBlank = false
     /// The last line with words in `pending`, and whether a blank came after it that may or may not end the block.
     private var lastContent = ""
@@ -958,12 +959,12 @@ struct StreamBlocks {
                     pending = ""
                 }
             }
-            if let marker = fence {
-                if trimmed.hasPrefix(marker) { fence = nil }
-            } else if trimmed.hasPrefix("```") {
-                fence = "```"
-            } else if trimmed.hasPrefix("~~~") {
-                fence = "~~~"
+            if let fence, trimmed.first == fence.marker {
+                let run = trimmed.prefix(while: { $0 == fence.marker }).count
+                if run >= fence.count, trimmed.dropFirst(run).allSatisfy(\.isWhitespace) { self.fence = nil }
+            } else if fence == nil, let first = trimmed.first, first == "`" || first == "~" {
+                let run = trimmed.prefix(while: { $0 == first }).count
+                if run >= 3, first != "`" || !trimmed.dropFirst(run).contains("`") { fence = (first, run) }
             }
             let boundary = blank && !previousBlank && fence == nil && !pending.isEmpty
             pending += line + "\n"

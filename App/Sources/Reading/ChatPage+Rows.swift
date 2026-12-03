@@ -1010,6 +1010,8 @@ struct ChatLiveTailView: View {
     let isRoom: Bool
     let bot: BotInfo
     let bridge: ChatRowBridge
+    let rows: [ChatLine]
+    let waiting: Approval?
 
     var body: some View {
         Group {
@@ -1026,6 +1028,11 @@ struct ChatLiveTailView: View {
             ChatLiveProseSlot(stream: chat.stream, chat: chat)
             ChatLiveToolTailSlot(team: team, chatKey: chat.key)
             ChatFailureCardSlot(chat: chat, team: team, bridge: bridge)
+            if let feedback = team.chatFeedback(for: chat.key, waiting: waiting, hasStreaming: chat.hasStreaming),
+               rows.contains(where: { $0.id == feedback.owner }) {
+                ChatWorkFeedbackView(phase: feedback.phase, reduced: false)
+                    .id(ChatListItemID.workStatus(feedback.owner))
+            }
             ForEach(team.queued[chat.key] ?? []) { item in
                 ChatQueuedRowSlot(item: item, chat: chat, team: team, bridge: bridge)
                     .transition(.opacity.combined(with: .offset(y: 8)))
@@ -1170,7 +1177,7 @@ private struct ChatQueuedRowSlot: View {
             .background(Ink.mine.opacity(0.55), in: .rect(cornerRadius: Ink.Radius.card, style: .continuous))
             .overlay(RoundedRectangle(cornerRadius: Ink.Radius.card, style: .continuous).strokeBorder(Ink.rule, style: StrokeStyle(lineWidth: 1, dash: [4, 3])))
             HStack(spacing: Ink.Space.m) {
-                Text(item.interject ? (working ? "插话 · 这一步做完就递给它" : "还没发出") : (working ? "排队中，这轮做完就发" : "还没发出")).font(Ink.footnote).foregroundStyle(Ink.inkFaint)
+                Text(L.t(working ? (item.interject ? "chatWork.interjectionQueued" : "chatWork.queued") : "chatWork.unsent")).font(Ink.footnote).foregroundStyle(Ink.inkFaint)
                 Button("撤回", systemImage: "arrow.uturn.backward") {
                     bridge.onWithdrawQueued(item)
                 }

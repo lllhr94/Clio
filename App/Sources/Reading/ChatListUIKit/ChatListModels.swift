@@ -745,6 +745,7 @@ enum ChatListItemID: Hashable, Sendable {
     case emptyStatus
     case earlierButton
     case line(String)
+    case workStatus(String)
     case liveFolding
     case livePulse
     case liveThinking
@@ -757,6 +758,7 @@ enum ChatListItemID: Hashable, Sendable {
     var rowID: String? {
         switch self {
         case .line(let id): return id
+        case .workStatus(let id): return "work-status-\(id)"
         case .liveFolding: return "folding"
         case .livePulse: return "pulse"
         case .liveThinking: return "thinking"
@@ -827,6 +829,7 @@ struct ChatListState {
     let sendingBlocked: Bool
     let faces: Bool
     let rows: [ChatListRowItem]
+    var workFeedback: ChatWorkFeedback? = nil
     let isCompressing: Bool
     let streamPulse: String
     let streamPulseSpeaker: BotInfo?
@@ -854,6 +857,7 @@ struct ChatListState {
               working == other.working,
               sendingBlocked == other.sendingBlocked,
               faces == other.faces,
+              workFeedback == other.workFeedback,
               isCompressing == other.isCompressing,
               hasStreaming == other.hasStreaming,
               showToolTail == other.showToolTail,

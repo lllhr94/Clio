@@ -64,6 +64,29 @@ final class Batch1CopyComposerThinkingTests: XCTestCase {
         XCTAssertTrue(eightLines.scrollable)
     }
 
+    func testThinkingSliderProjectsRequestFulfillment() {
+        let stops: [ThinkingSelection] = [.inheritDefault, .effort("low"), .effort("high")]
+        let alias = ThinkingSliderModel(
+            offeredSelections: stops, savedSelection: .effort("medium"),
+            fulfillment: .fulfilled(effective: .effort("high", budget: 1024), migratedFrom: .effort("medium"), note: nil)
+        )
+        XCTAssertTrue(alias.isCurrent(.effort("high")))
+        XCTAssertEqual(alias.savedSelection, .effort("medium"))
+        let fallback = ThinkingSliderModel(
+            offeredSelections: stops, savedSelection: .effort("max"),
+            fulfillment: .unfulfilledSelection(requested: .effort("max"), reason: "")
+        )
+        XCTAssertTrue(fallback.defaultFallback)
+        XCTAssertNil(fallback.activeIndex)
+        let blocked = ThinkingSliderModel(
+            offeredSelections: stops, savedSelection: .explicitOff,
+            fulfillment: .unfulfilledExplicitOff(reason: "")
+        )
+        XCTAssertTrue(blocked.blockedOff)
+        XCTAssertFalse(blocked.defaultFallback)
+        XCTAssertNil(blocked.activeIndex)
+    }
+
     func testThinkingSliderModelSeparatesDefaultResetAndMatchesModelStopCounts() {
         // DeepSeek V4 Flash: 4 real stops (off, low, high, max) + inheritDefault reset
         let deepseekOffered: [ThinkingSelection] = [.inheritDefault, .explicitOff, .effort("low"), .effort("high"), .effort("max")]

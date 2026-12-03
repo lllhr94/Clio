@@ -6,14 +6,16 @@ import UIKit
 /// Shared inline visual card view used by BOTH `ChatListUIKit` (via `ChatVisualBlockView`) and `ProseView`.
 /// - Layer 1 (`.native`): 120Hz native SwiftUI + Swift Charts primitives (KPI, line/area/bar/horizontalBar/stackedBar/donut/scatter,
 ///   heatmap matrix, dot-rating ranking, hierarchy tree, timeline, compare cards, progress bars).
-/// - Layer 2 (`.canvas`): Open-ended offline-sandboxed `SVG`/`HTML`/`Mermaid` rendered via Clio's single serial offscreen snapshotter,
-///   tapping opens `InteractiveInlinePreviewPage` for live full-screen interaction and automatic landscape rotation.
+/// - Layer 2 (`.canvas`): Sandboxed HTML opens inline when visible; SVG and Mermaid use an offscreen snapshot.
+///   All three can open in `InteractiveInlinePreviewPage`.
 struct InlineVisualCardView: View {
     let payload: InlineVisualPayload
     var containerWidth: CGFloat = 350
     var onMeasuredHeight: ((CGFloat) -> Void)? = nil
     var onExpandNative: ((VisualCardSpec, NativeFigureSelection, Bool) -> Void)? = nil
     var onExpandCanvas: ((InlineVisualSource) -> Void)? = nil
+    var visibility: InlineVisualVisibility? = nil
+    var reservedHTMLHeight: CGFloat? = nil
 
     @State private var expandedNativeSpec: VisualCardSpec?
     @State private var nativeSelection = NativeFigureSelection()
@@ -22,7 +24,10 @@ struct InlineVisualCardView: View {
     @State private var showingSource = false
     @State private var canvasImage: UIImage?
     @State private var canvasLoading = false
+    @State private var widgetInViewport = false
     @Environment(\.colorScheme) private var colorScheme
+
+    private static let widgetMenuHeight: CGFloat = 44
 
     var body: some View {
         Group {
@@ -32,7 +37,11 @@ struct InlineVisualCardView: View {
             case .native(let spec, let rawSource):
                 nativeCardContainer(spec: spec, rawSource: rawSource)
             case .canvas(let kind, let source):
-                canvasCardContainer(kind: kind, source: source)
+                if kind == .html {
+                    htmlWidget(source)
+                } else {
+                    canvasCardContainer(kind: kind, source: source)
+                }
             }
         }
         .fixedSize(horizontal: false, vertical: true)
@@ -72,32 +81,11 @@ struct InlineVisualCardView: View {
     // MARK: - Streaming Skeleton (Zero Scroll Jump)
 
     private func streamingSkeleton(label: String, badge: String) -> some View {
-        VStack(alignment: .leading, spacing: Ink.Space.m) {
-            HStack(spacing: Ink.Space.s) {
-                ProgressView()
-                    .controlSize(.small)
-                Text(label)
-                    .font(.system(size: Ink.Size.small, weight: .medium))
-                    .foregroundStyle(Ink.inkSoft)
-                Spacer(minLength: 0)
-                Text(badge)
-                    .font(.system(size: Ink.Size.micro, weight: .medium))
-                    .foregroundStyle(Ink.accent)
-                    .padding(.horizontal, Ink.Space.s)
-                    .padding(.vertical, 3)
-                    .background(Ink.accentWash, in: Capsule(style: .continuous))
-            }
-            RoundedRectangle(cornerRadius: Ink.Radius.small, style: .continuous)
-                .fill(Ink.mine.opacity(0.65))
-                .frame(height: 112 * UIScale.factor)
-                .overlay {
-                    Image(systemName: "chart.xyaxis.line")
-                        .font(.system(size: Ink.Size.title))
-                        .foregroundStyle(Ink.inkFaint.opacity(0.6))
-                }
-        }
-        .padding(Ink.Space.l)
-        .inkBlock()
+        Label(L.t("visualFigure.drawing"), systemImage: "chart.xyaxis.line")
+            .font(Ink.footnote)
+            .foregroundStyle(Ink.inkSoft)
+            .frame(minHeight: Ink.Bar.height, alignment: .leading)
+            .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     // MARK: - Layer 1 Native Visual Card
@@ -207,6 +195,47 @@ struct InlineVisualCardView: View {
     }
 
     // MARK: - Layer 2 Open-Ended Sandboxed Canvas Card (SVG / HTML / Mermaid)
+
+    private func htmlWidget(_ source: String) -> some View {
+        let inline = InlineVisualSource(kind: .html, source: source)
+        let scheme = CardStyleKit.Theme.visualScheme(fallback: colorScheme)
+        let theme = CardStyleKit.Theme.visualTheme(scheme: scheme)
+        return VStack(alignment: .leading, spacing: Ink.Space.xs) {
+            if showingSource {
+                Text(source)
+                    .font(Ink.code)
+                    .textSelection(.enabled)
+                    .foregroundStyle(Ink.ink)
+            } else {
+                let widget = InlineInteractiveVisual(
+                    source: inline, scheme: scheme, theme: theme, visible: visibility?.visible ?? widgetInViewport,
+                    reservedHeight: reservedHTMLHeight.map { max(Ink.Bar.height, $0 - Self.widgetMenuHeight - Ink.Space.xs) }
+                )
+                if visibility != nil {
+                    widget.id(inline.contentHash)
+                } else {
+                    widget.id(inline.contentHash)
+                        .onGeometryChange(for: Bool.self) { proxy in
+                            guard let bounds = proxy.bounds(of: .scrollView) else { return true }
+                            let frame = proxy.frame(in: .scrollView)
+                            return !CGRect(origin: .zero, size: bounds.size).intersection(frame).isEmpty
+                        } action: { widgetInViewport = $0 }
+                }
+            }
+            Menu {
+                Button(L.t("visualFigure.expand")) { openCanvasFullScreen(inline) }
+                Button(L.t(showingSource ? "visualFigure.chart" : "visualFigure.source")) { showingSource.toggle() }
+                Button(L.t("actions.copy")) { ClipboardFeedback.copy(source, stripInvisible: false) }
+            } label: {
+                Image(systemName: "ellipsis")
+                    .font(.system(size: Ink.Size.small))
+                    .frame(minWidth: Self.widgetMenuHeight, minHeight: Self.widgetMenuHeight)
+            }
+            .accessibilityLabel(L.t("visualFigure.options"))
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .onChange(of: inline.contentHash) { _, _ in showingSource = false }
+    }
 
     private func canvasCardContainer(kind: InlineCanvasKind, source: String) -> some View {
         let inlineSrc = InlineVisualSource(kind: kind, source: source)

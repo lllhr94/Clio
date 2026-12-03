@@ -43,8 +43,6 @@ extension ChatPage {
         if waiting != nil { cards.append(.waiting) }
         // Only the conversation that asked for the takeover shows it.
         if team.browser.handoff != nil, team.browser.handoffChat == nil || team.browser.handoffChat == chatKey { cards.append(.roam) }
-        let hideStreamingBar = hasStreaming && following && waiting == nil
-        if working, waiting == nil, liveWords != nil, !hideStreamingBar { cards.append(.working) }
         if !awayItems.isEmpty, waiting == nil { cards.append(.away) }
         return cards
     }
@@ -1964,20 +1962,21 @@ private struct ChatThinkingGaugeButton: View {
     let bot: BotInfo
     @Binding var overlayOpen: Bool
 
-    private var offered: [ThinkingSelection] {
-        ChatPage.offeredThinkingSelections(in: chat, team: team, fallback: bot)
-    }
-
-    private var savedSelection: ThinkingSelection {
-        team.options(chat.key).effectiveThinkingSelection
-    }
-
     private var model: ThinkingSliderModel {
-        ThinkingSliderModel(offeredSelections: offered, savedSelection: savedSelection)
+        ChatPage.thinkingSliderModel(in: chat, team: team, fallback: bot)
     }
 
     private var gaugeState: ThinkingDepthIndicator.GaugeState {
-        ThinkingDepthIndicator.gaugeState(offeredSelections: offered, savedSelection: savedSelection)
+        let preview = team.thinkingDragPreview
+        let proposed = overlayOpen && preview.chatKey == chat.key ? preview.selection : nil
+        if let proposed, model.stops.contains(proposed) {
+            return ThinkingDepthIndicator.gaugeState(offeredSelections: model.stops, savedSelection: proposed)
+        }
+        if model.blockedOff { return .unfulfilled }
+        if let index = model.activeIndex {
+            return ThinkingDepthIndicator.gaugeState(offeredSelections: model.stops, savedSelection: model.stops[index])
+        }
+        return .inheritDefault
     }
 
     var body: some View {
@@ -2012,16 +2011,8 @@ struct ChatThinkingSliderOverlayHost: View {
     @Binding var probingModelKeys: Set<String>
     @Binding var probeNotesByModelKey: [String: String]
 
-    private var offered: [ThinkingSelection] {
-        ChatPage.offeredThinkingSelections(in: chat, team: team, fallback: bot)
-    }
-
-    private var savedSelection: ThinkingSelection {
-        team.options(chat.key).effectiveThinkingSelection
-    }
-
     private var model: ThinkingSliderModel {
-        ThinkingSliderModel(offeredSelections: offered, savedSelection: savedSelection)
+        ChatPage.thinkingSliderModel(in: chat, team: team, fallback: bot)
     }
 
     private var canProbeDisable: Bool {
@@ -2064,10 +2055,21 @@ struct ChatThinkingSliderOverlayHost: View {
                     team.setThinkingSelection(next, in: chat.key)
                 },
                 onProbeDisable: runDisableProbe,
+                onPreview: { selection in
+                    let preview = team.thinkingDragPreview
+                    if let selection {
+                        preview.chatKey = chat.key
+                        preview.selection = selection
+                    } else if preview.chatKey == chat.key {
+                        preview.chatKey = nil
+                        preview.selection = nil
+                    }
+                },
                 onDismiss: {
                     isOpen = false
                 }
             )
+            .id(activeModelKey)
         } else {
             Color.clear
                 .onAppear { isOpen = false }
@@ -2489,7 +2491,7 @@ private struct ChatActionButtonCore: View {
         } else {
             mode = 3; symbol = "mic"; fill = .clear; label = "说话"
         }
-        return Button {
+        let action = Button {
             switch mode {
             case 0:
                 Haptics.light()
@@ -2581,6 +2583,12 @@ private struct ChatActionButtonCore: View {
                 }
             }
         }
+        return HStack(spacing: Ink.Space.xs) {
+            if working && Grant.Preset.current == .free {
+                ChatFreeModeBadge()
+            }
+            action
+        }
     }
 }
 
@@ -2638,6 +2646,9 @@ private struct ChatImmersiveBottomBar: View {
         let fabSize = ChatBarMetrics.jumpSize
         HStack(spacing: Ink.Space.xs) {
             if working {
+                if Grant.Preset.current == .free {
+                    ChatFreeModeBadge()
+                }
                 Button {
                     if confirmStop {
                         Haptics.light()

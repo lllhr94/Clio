@@ -57,6 +57,7 @@ public extension Prose {
         if bare.hasPrefix(InlineVisualDetector.chartDirective) {
             return lines.joined(separator: "\n")
         }
+        if bare.hasPrefix(InlineVisualDetector.widgetDirective) { return text }
         // A line that is only a mark: a heading, list or rule just begun.
         if bare.range(of: #"^(#{1,6}|[-*+]|\d+[.)]|>|=+|-{2,}|\|)$"#, options: .regularExpression) != nil {
             return lines.joined(separator: "\n")

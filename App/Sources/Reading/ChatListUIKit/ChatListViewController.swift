@@ -511,6 +511,7 @@ final class ChatListViewController: UIViewController, UICollectionViewDelegate, 
                 (cell as? ChatLiveToolTailCell)?.stopObserving()
             }
         }
+        discardPendingVisualTransfer()
         pendingRevealTransfers.removeAll()
         settlingRevealID = nil
         lastKnownRevealLimit = nil
@@ -983,6 +984,7 @@ final class ChatListViewController: UIViewController, UICollectionViewDelegate, 
         collectionView.register(ChatLiveThinkingCell.self, forCellWithReuseIdentifier: ChatLiveThinkingCell.reuseID)
         collectionView.register(ChatLiveFailureCell.self, forCellWithReuseIdentifier: ChatLiveFailureCell.reuseID)
         collectionView.register(ChatQueuedCell.self, forCellWithReuseIdentifier: ChatQueuedCell.reuseID)
+        collectionView.register(UICollectionViewCell.self, forCellWithReuseIdentifier: "ChatWorkStatus")
         collectionView.register(ChatLiveFoldingCell.self, forCellWithReuseIdentifier: ChatLiveFoldingCell.reuseID)
         collectionView.register(UICollectionViewCell.self, forCellWithReuseIdentifier: "ChatEmptyHostCell")
         collectionView.register(ChatTraceSummaryCell.self, forCellWithReuseIdentifier: ChatTraceSummaryCell.reuseID)
@@ -1068,6 +1070,9 @@ final class ChatListViewController: UIViewController, UICollectionViewDelegate, 
                 return .absolute(h)
             }
 
+        case .workStatus:
+            return .absolute(ChatWorkFeedbackView.rowHeight)
+
         case .liveFolding:
             let h = 24 + ChatCellMetrics.rowSpacing
             lastMeasuredItemHeights[itemID] = h
@@ -1148,6 +1153,16 @@ final class ChatListViewController: UIViewController, UICollectionViewDelegate, 
         )
     }
 
+    private func configureWorkStatus(_ cell: UICollectionViewCell) {
+        guard let state = currentState, let feedback = state.workFeedback else {
+            cell.contentConfiguration = nil
+            return
+        }
+        cell.contentConfiguration = UIHostingConfiguration {
+            ChatWorkFeedbackView(phase: feedback.phase, reduced: state.reduceMotion)
+        }.margins(.all, 0)
+    }
+
     private func dequeueAndConfigureCell(
         collectionView: UICollectionView,
         indexPath: IndexPath,
@@ -1173,6 +1188,11 @@ final class ChatListViewController: UIViewController, UICollectionViewDelegate, 
         case .line(let id):
             guard let row = rowByID[id] else { return UICollectionViewCell() }
             return configureRowCell(collectionView: collectionView, indexPath: indexPath, row: row, width: width)
+
+        case .workStatus:
+            let cell = collectionView.dequeueReusableCell(withReuseIdentifier: "ChatWorkStatus", for: indexPath)
+            configureWorkStatus(cell)
+            return cell
 
         case .liveFolding:
             return collectionView.dequeueReusableCell(withReuseIdentifier: ChatLiveFoldingCell.reuseID, for: indexPath)
@@ -1302,6 +1322,10 @@ final class ChatListViewController: UIViewController, UICollectionViewDelegate, 
             let entry = measureAssistant(row: row, width: width)
             let transfer = pendingSelectionTransfers.removeValue(forKey: row.line.id)
             let revealTransfer = pendingRevealTransfers.removeValue(forKey: row.line.id)
+            if let visual = pendingVisualTransfer, visual.id == row.line.id {
+                pendingVisualTransfer = nil
+                cell.adoptInteractiveVisuals(visual.blocks)
+            }
             cell.configure(
                 row: row,
                 entry: entry,
@@ -1376,8 +1400,18 @@ final class ChatListViewController: UIViewController, UICollectionViewDelegate, 
     }
 
     private var pendingSelectionTransfers: [String: ChatProseSelectionSnapshot] = [:]
+    private var pendingVisualTransfer: (id: String, token: UUID, blocks: [Int: ChatVisualBlockView])?
     private var pendingRevealTransfers: [String: ChatRevealHandoff] = [:]
     private var settlingRevealID: String?
+
+    private func discardPendingVisualTransfer() {
+        guard let transfer = pendingVisualTransfer else { return }
+        pendingVisualTransfer = nil
+        for block in transfer.blocks.values {
+            block.resetForReuse()
+            block.removeFromSuperview()
+        }
+    }
 
     private func makeAssistantCallbacks(lineID: String) -> ChatAssistantCell.Callbacks {
         ChatAssistantCell.Callbacks(
@@ -1771,6 +1805,7 @@ final class ChatListViewController: UIViewController, UICollectionViewDelegate, 
         expandedLookbackIDs.removeAll()
         unfoldedCodeSlices.removeAll()
         pendingSelectionTransfers.removeAll()
+        discardPendingVisualTransfer()
         pendingRevealTransfers.removeAll()
         settlingRevealID = nil
         lastKnownRevealLimit = nil
@@ -1886,6 +1921,10 @@ final class ChatListViewController: UIViewController, UICollectionViewDelegate, 
             guard indexPath.section < items.count else { continue }
             let itemID = items[indexPath.section]
             switch itemID {
+            case .workStatus:
+                if prev.workFeedback != next.workFeedback, let cell = collectionView.cellForItem(at: indexPath) {
+                    configureWorkStatus(cell)
+                }
             case .emptyStatus:
                 if Self.emptyContentChanged(prev: prev, next: next),
                    let cell = collectionView.cellForItem(at: indexPath) {
@@ -2150,6 +2189,15 @@ final class ChatListViewController: UIViewController, UICollectionViewDelegate, 
             let liveCell = itemIndexByID[.liveProse(prev.streamGeneration)].flatMap {
                 collectionView.cellForItem(at: IndexPath(item: 0, section: $0)) as? ChatAssistantCell
             }
+            if let blocks = liveCell?.takeInteractiveVisuals(), !blocks.isEmpty {
+                discardPendingVisualTransfer()
+                let token = UUID()
+                pendingVisualTransfer = (targetBotID, token, blocks)
+                DispatchQueue.main.async { [weak self] in
+                    guard let self, self.pendingVisualTransfer?.token == token else { return }
+                    self.discardPendingVisualTransfer()
+                }
+            }
             if let snap = liveCell?.currentProseSelectionSnapshot() {
                 pendingSelectionTransfers[targetBotID] = snap
             } else if currentStyle.fade && !currentStyle.reduceMotion {
@@ -2235,7 +2283,11 @@ final class ChatListViewController: UIViewController, UICollectionViewDelegate, 
             }
             var cellTypeReloadIDs: [ChatListItemID] = []
             for indexPath in collectionView.indexPathsForVisibleItems where indexPath.section < items.count {
-                if case .line(let lineID) = items[indexPath.section],
+                let itemID = items[indexPath.section]
+                if case .workStatus = itemID, prev.workFeedback != next.workFeedback,
+                   let cell = collectionView.cellForItem(at: indexPath) {
+                    configureWorkStatus(cell)
+                } else if case .line(let lineID) = itemID,
                    let newRow = nextRowMap[lineID],
                    oldRowMap[lineID] != nil,
                    oldRowMap[lineID] != newRow {
@@ -2451,6 +2503,8 @@ final class ChatListViewController: UIViewController, UICollectionViewDelegate, 
         for indexPath in collectionView.indexPathsForVisibleItems where indexPath.section < items.count {
             let itemID = items[indexPath.section]
             switch itemID {
+            case .workStatus:
+                if let cell = collectionView.cellForItem(at: indexPath) { configureWorkStatus(cell) }
             case .emptyStatus:
                 if let cell = collectionView.cellForItem(at: indexPath) {
                     configureEmptyCell(cell)
@@ -3266,6 +3320,7 @@ final class ChatListViewController: UIViewController, UICollectionViewDelegate, 
         case .livePulse: return "live:pulse"
         case .liveThinking: return "live:thinking"
         case .liveFailure: return "live:failure"
+        case .workStatus(let id): return "work:\(id)"
         case .liveFolding: return "live:folding"
         case .liveToolTail: return "live:toolTail"
         case .queued(let id): return "queued:\(id)"
@@ -3631,6 +3686,7 @@ final class ChatListViewController: UIViewController, UICollectionViewDelegate, 
     private func revealSettlingAssistantCellsImmediately() {
         settlingRevealID = nil
         lastKnownRevealLimit = nil
+        discardPendingVisualTransfer()
         pendingRevealTransfers.removeAll()
         for cell in collectionView.visibleCells {
             (cell as? ChatAssistantCell)?.revealAll()
@@ -4300,6 +4356,7 @@ final class ChatListViewController: UIViewController, UICollectionViewDelegate, 
     func collectionView(_ collectionView: UICollectionView, willDisplay cell: UICollectionViewCell, forItemAt indexPath: IndexPath) {
         if let assistant = cell as? ChatAssistantCell {
             assistant.setRevealVisible(true)
+            assistant.setInteractiveVisualViewport(collectionView)
         } else if let toolTailCell = cell as? ChatLiveToolTailCell {
             let chatKey = currentState?.chatKey ?? actions.chat.key
             let tail = actions.team.toolTail(for: chatKey)
@@ -4313,6 +4370,7 @@ final class ChatListViewController: UIViewController, UICollectionViewDelegate, 
     func collectionView(_ collectionView: UICollectionView, didEndDisplaying cell: UICollectionViewCell, forItemAt indexPath: IndexPath) {
         if let assistant = cell as? ChatAssistantCell {
             assistant.setRevealVisible(false)
+            assistant.setInteractiveVisualViewport(nil)
             for uuid in assistant.activeSelectionOwnerIDs() {
                 handleSelectionChanged(uuid, false)
             }
@@ -4379,10 +4437,12 @@ final class ChatListViewController: UIViewController, UICollectionViewDelegate, 
             if let rowID = itemID.rowID {
                 ids.append(rowID)
             }
-            if let cell = collectionView.cellForItem(at: path) as? ChatAssistantCell,
-               let owner = cell.latestFooterOwnerID {
-                latestOwner = owner
-                latestRect = cell.footerActionsRectInWindow()
+            if let cell = collectionView.cellForItem(at: path) as? ChatAssistantCell {
+                cell.refreshInteractiveVisualVisibility()
+                if let owner = cell.latestFooterOwnerID {
+                    latestOwner = owner
+                    latestRect = cell.footerActionsRectInWindow()
+                }
             } else if let trackedHeroID,
                       matchedHeroTarget == nil,
                       let user = collectionView.cellForItem(at: path) as? ChatUserCell,

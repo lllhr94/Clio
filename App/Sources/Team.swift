@@ -143,6 +143,7 @@ final class TeamModel: ObservableObject {
             }
         }
     }
+    let thinkingDragPreview = ThinkingDragPreview()
     var doing: [String: String] = [:] {
         willSet {
             if Set(doing.keys) != Set(newValue.keys) { objectWillChange.send() }
@@ -164,6 +165,9 @@ final class TeamModel: ObservableObject {
     @Observable @MainActor
     final class WorkDetail {
         fileprivate(set) var words: String?
+        fileprivate(set) var feedbackOwner: String?
+        fileprivate(set) var feedbackToken: UUID?
+        fileprivate(set) var feedbackPhase: ChatWorkFeedback.Phase = .preparing
         init(_ words: String?) { self.words = words }
     }
     private var workDetails: [String: WorkDetail] = [:]
@@ -754,9 +758,12 @@ final class TeamModel: ObservableObject {
         spend.turns += 1
         counted.spend = spend
         setOptions(key, counted)
-        if let turn = history(key).last(where: { $0.message.role == .user && $0.note != true }) {
-            Snapshots.shared.begin(key, turn: turn.id)
-        }
+        let trigger = history(key).last { $0.message.role == .user && $0.note != true }
+        if let trigger { Snapshots.shared.begin(key, turn: trigger.id) }
+        let feedback = workDetail(for: key)
+        feedback.feedbackOwner = trigger?.id
+        feedback.feedbackToken = token
+        feedback.feedbackPhase = .preparing
         doing[key] = "正在想"
         toolCount[key] = 0
         LiveTurns.begin(chat: key, name: chatName(key), face: LiveFace.png(for: bots.first { Self.key(bot: $0.id) == key }))
@@ -767,6 +774,21 @@ final class TeamModel: ObservableObject {
         }
         runs[key] = (token, task, Date(), nil)
         WidgetFeed.publish(self)
+    }
+
+    private func setFeedbackPhase(_ phase: ChatWorkFeedback.Phase, for key: String, expectedToken: UUID?) {
+        guard let feedback = workDetails[key], let token = runs[key]?.token,
+              expectedToken == token, feedback.feedbackToken == token, feedback.feedbackPhase != phase else { return }
+        feedback.feedbackPhase = phase
+    }
+
+    func chatFeedback(for key: String, waiting: Approval?, hasStreaming: Bool) -> ChatWorkFeedback? {
+        let detail = workDetail(for: key)
+        guard let owner = detail.feedbackOwner, let token = runs[key]?.token,
+              detail.feedbackToken == token else { return nil }
+        if waiting?.authChat == key { return ChatWorkFeedback(owner: owner, phase: .approval) }
+        guard detail.feedbackPhase != .writing || !hasStreaming else { return nil }
+        return ChatWorkFeedback(owner: owner, phase: detail.feedbackPhase)
     }
 
     /// Extra time iOS gives a turn after the app leaves the screen, by turn.
@@ -948,7 +970,7 @@ final class TeamModel: ObservableObject {
 
     /// Checks before ANY network activity (including `foldQuietly`) whether an `explicitOff` selection
     /// lacks a verified off-encoding on the speaker(s) that will run in this turn.
-    private func preflightUnfulfilledExplicitOffReason(for key: String, snapshot: ModelsDevCatalogSnapshot) -> String? {
+    func preflightUnfulfilledExplicitOffReason(for key: String, snapshot: ModelsDevCatalogSnapshot) -> String? {
         guard options(key).effectiveThinkingSelection.isExplicitOff else { return nil }
         let targetBots: [BotInfo]
         if key.hasPrefix("room-"), let room = rooms.first(where: { Self.key(room: $0.id) == key }) {
@@ -1061,6 +1083,8 @@ final class TeamModel: ObservableObject {
         let wasActiveToken = (runs[key]?.token == token)
         if wasActiveToken {
             runs[key] = nil
+            workDetails[key]?.feedbackOwner = nil
+            workDetails[key]?.feedbackToken = nil
             doing[key] = nil
             activeTurnExperienceSource.removeValue(forKey: key)
         }
@@ -1134,6 +1158,7 @@ final class TeamModel: ObservableObject {
             return false
         }
         let epoch = epochs[key, default: 0]
+        let feedbackToken = runs[key]?.token
         #if DEBUG
         let overrideProvider = turnProviderOverrideForTesting?(endpoint, found.model, experienceSource)
         #else
@@ -1319,16 +1344,25 @@ final class TeamModel: ObservableObject {
         }
         agent.screen = Self.screen
         pulseSplitters[key] = nil
+        setFeedbackPhase(.waiting, for: key, expectedToken: feedbackToken)
         doing[key] = room == nil ? "已递出，等它开口" : "\(bot.name)：已递出，等它开口"
         heard[key] = Date()
         // Before the first word nothing comes back: say so, and say it again when the wait grows long.
         let watch = Task { [weak self] in
-            for (after, words) in [(20.0, "还在等服务回话"), (60.0, "等了一分钟，可以停下重来")] {
-                try? await Task.sleep(nanoseconds: UInt64(after * 1_000_000_000))
+            let updates: [(after: Double, phase: ChatWorkFeedback.Phase, words: String)] = [
+                (20, .waitingLong, "还在等服务回话"),
+                (60, .waitingRetry, "等了一分钟，可以停下重来"),
+            ]
+            var checked = 0.0
+            for (after, phase, words) in updates {
+                try? await Task.sleep(for: .seconds(after - checked))
                 guard let self, !Task.isCancelled else { return }
+                if let feedbackToken, self.runs[key]?.token != feedbackToken { return }
+                checked = after
                 // Only while still waiting for the first word: a long tool run has its own label.
                 let still = self.doing[key].map { $0.contains("已递出") || $0 == "还在等服务回话" } ?? false
                 if still, let last = self.heard[key], Date().timeIntervalSince(last) >= after - 1 {
+                    self.setFeedbackPhase(phase, for: key, expectedToken: feedbackToken)
                     self.doing[key] = words
                 }
             }
@@ -1338,7 +1372,7 @@ final class TeamModel: ObservableObject {
         let retries = sharedRetries ?? WholeTurnRetryArbiter()
         do {
             try await agent.run(history: messages, retryArbiter: retries) { [weak self] event in
-                await self?.hear(event, chat: key, speaker: speaker, epoch: epoch, presentation: presentation)
+                await self?.hear(event, chat: key, speaker: speaker, epoch: epoch, presentation: presentation, feedbackToken: feedbackToken)
             }
             if passState.passed {
                 guard !Task.isCancelled, epochs[key, default: 0] == epoch else { return false }
@@ -1494,7 +1528,7 @@ final class TeamModel: ObservableObject {
     }
 
     func hear(_ event: AgentEvent, chat key: String, speaker: String?, epoch: Int? = nil,
-              presentation: CompanionTurnPresentation? = nil) async {
+              presentation: CompanionTurnPresentation? = nil, feedbackToken: UUID? = nil) async {
         let generation = epoch ?? epochs[key, default: 0]
         guard epochs[key, default: 0] == generation else { return }
         heard[key] = Date()
@@ -1512,15 +1546,18 @@ final class TeamModel: ObservableObject {
                     if doing[key] != "心里起了念头" { doing[key] = "心里起了念头" }
                     notify(key, .pulse(felt, speaker: speaker ?? runs[key]?.companion))
                 case .text(let piece):
+                    setFeedbackPhase(.writing, for: key, expectedToken: feedbackToken)
                     if doing[key] != "正在回复" { doing[key] = "正在回复" }
                     streamed[key, default: (speaker: speaker, text: "")].text += piece
                     notify(key, .text(piece))
                 }
             }
         case .reasoning(let piece):
+            if streamed[key] == nil { setFeedbackPhase(.preparing, for: key, expectedToken: feedbackToken) }
             if doing[key] != "正在想", streamed[key] == nil { doing[key] = "正在想" }
             notify(key, .thinking(piece, firstPerson: presentation?.bot.firstPersonThoughts == true))
-        case .toolStarted(let id, _, let label):
+        case .toolStarted(let id, let name, let label):
+            setFeedbackPhase(ChatWorkFeedback.Phase.tool(name), for: key, expectedToken: feedbackToken)
             lastWritingStatus[key] = nil
             labels[id] = label
             LiveTurns.step(chat: key)
@@ -1530,6 +1567,7 @@ final class TeamModel: ObservableObject {
             toolTail(for: key).clear()
             notify(key, .tool(label))
         case .retrying(let attempt):
+            setFeedbackPhase(.reconnecting, for: key, expectedToken: feedbackToken)
             doing[key] = "连接不稳，正在重连（第 \(attempt) 次）"
         case .cutShort(let short):
             cutShort[key] = short
@@ -1550,9 +1588,11 @@ final class TeamModel: ObservableObject {
             append(Entry(id: UUID().uuidString, at: Now.ms, message: .assistant("本次请求不接受「\(level.title)」思考设置，已按模型默认继续；你的原设定仍保留。"), note: true), to: key)
             Diag.note("思考设置被拒：\(level.rawValue)；\(said)")
         case .toolWriting(let name, let characters):
+            if let feedbackToken, runs[key]?.token != feedbackToken { return }
             let now = ContinuousClock.now
             if let last = lastWritingStatus[key], now - last < .milliseconds(250) { return }
             let step = characters / 500 * 500
+            setFeedbackPhase(.toolWriting(characters: step), for: key, expectedToken: feedbackToken)
             let amount = step == 0 ? "一些" : step < 1000 ? "\(step) 字" : String(format: "%.1f 千字", Double(step) / 1000)
             let what = ["write_file": "写文件", "edit_file": "改文件", "shell": "命令", "run_js": "脚本"][name] ?? name
             let words = "落笔：备好「\(what)」要用的内容，已写 \(amount)"
@@ -1665,7 +1705,14 @@ final class TeamModel: ObservableObject {
             } else {
                 append(entry, to: key, event: message.role == .assistant ? .replyCommitted(entry.id) : .changed)
             }
-            if message.role == .user { doing[key] = "收到插话，接着做" }
+            if message.role == .user {
+                if matchedInterjectId != nil, let feedback = workDetails[key],
+                   feedbackToken != nil, feedbackToken == runs[key]?.token, feedback.feedbackToken == feedbackToken {
+                    feedback.feedbackOwner = entry.id
+                    feedback.feedbackPhase = .interjected
+                }
+                doing[key] = "收到插话，接着做"
+            }
             if message.role == .assistant, !message.text.isEmpty { touch(key, preview: message.text, speaker: speaker) }
         case .usage(let input, let output, let cached):
             written[key, default: 0] += output

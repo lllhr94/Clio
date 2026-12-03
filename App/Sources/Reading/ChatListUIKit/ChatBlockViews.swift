@@ -1215,6 +1215,16 @@ final class ChatVisualBlockView: UIView {
     weak var hostViewController: UIViewController?
     private var hostingController: UIHostingController<InlineVisualCardView>?
     private var currentPayload: InlineVisualPayload?
+    private let visibility = InlineVisualVisibility()
+    var hasInteractiveHTML: Bool {
+        if case .canvas(.html, _) = currentPayload { return true }
+        return false
+    }
+
+    func setInteractiveVisible(_ visible: Bool) {
+        if visibility.visible != visible { visibility.visible = visible }
+    }
+
     private var currentWidth: CGFloat = 0
     private var currentStyleKey: String = ""
     private var lastReportedHeight: CGFloat = 0
@@ -1223,7 +1233,9 @@ final class ChatVisualBlockView: UIView {
     nonisolated static func estimatedHeight(for payload: InlineVisualPayload) -> CGFloat {
         switch payload {
         case .streaming:
-            return 176
+            return 44
+        case .canvas(.html, _):
+            return 92
         case .canvas:
             return 240
         case .native(let spec, _):
@@ -1272,7 +1284,9 @@ final class ChatVisualBlockView: UIView {
             },
             onExpandCanvas: { [weak self] src in
                 self?.presentFullScreen(InteractiveInlinePreviewPage(source: src, title: src.kind.displayBadge))
-            }
+            },
+            visibility: visibility,
+            reservedHTMLHeight: expectedHeight
         )
 
         let host: UIHostingController<InlineVisualCardView>
@@ -1288,6 +1302,10 @@ final class ChatVisualBlockView: UIView {
             host = created
         }
 
+        if hasInteractiveHTML {
+            setNeedsLayout()
+            return
+        }
         let fitted = ceil(host.sizeThatFits(in: CGSize(width: currentWidth, height: UIView.layoutFittingExpandedSize.height)).height)
         if fitted > 20 {
             let activeStyle = style
@@ -1337,6 +1355,9 @@ final class ChatVisualBlockView: UIView {
     }
 
     func resetForReuse() {
+        hostingController?.view.removeFromSuperview()
+        hostingController = nil
+        setInteractiveVisible(false)
         currentPayload = nil
         currentStyleKey = ""
         lastReportedHeight = 0
@@ -1345,6 +1366,7 @@ final class ChatVisualBlockView: UIView {
 
     override func layoutSubviews() {
         super.layoutSubviews()
+        clipsToBounds = true
         hostingController?.view.frame = bounds
     }
 }

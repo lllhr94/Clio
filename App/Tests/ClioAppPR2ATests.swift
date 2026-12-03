@@ -241,6 +241,14 @@ final class ClioAppPR2ATests: XCTestCase {
         let intersected = team.offeredThinkingSelections(in: roomKey, roomId: room.id, fallback: botA)
         XCTAssertEqual(intersected, [.inheritDefault, .effort("low"), .effort("high")])
 
+        let roomChat = ChatModel(room: room, team: team)
+        team.setThinkingSelection(.explicitOff, in: roomKey)
+        let blocked = ChatPage.thinkingSliderModel(in: roomChat, team: team, fallback: botA)
+        XCTAssertTrue(blocked.blockedOff)
+        XCTAssertFalse(blocked.defaultFallback)
+        XCTAssertTrue(blocked.isUnfulfilled)
+        XCTAssertFalse(blocked.stops.contains(.explicitOff))
+
         // When gathering has conversation-level model override (`options.model != nil`), override wins directly!
         team.setModel("ds/deepseek-flash", in: roomKey)
         let overridden = team.offeredThinkingSelections(in: roomKey, roomId: room.id, fallback: botA)
@@ -248,5 +256,31 @@ final class ClioAppPR2ATests: XCTestCase {
             overridden,
             [.inheritDefault, .explicitOff, .effort("low"), .effort("high"), .effort("max")]
         )
+        let restored = ChatPage.thinkingSliderModel(in: roomChat, team: team, fallback: botA)
+        XCTAssertFalse(restored.blockedOff)
+        XCTAssertEqual(restored.effectiveSelection, .explicitOff)
+    }
+
+    func testToolWritingFeedbackBelongsToTheRunningMessage() async throws {
+        let team = TeamModel()
+        team.phase = .demo
+        let key = TeamModel.key(bot: UUID().uuidString)
+        let entry = Entry(id: "user-1", at: 1, message: .user("请整理文件"))
+        team.append(entry, to: key)
+        team.start(key, userInitiated: false)
+        let run = try XCTUnwrap(team.runs[key])
+        defer { run.task.cancel() }
+
+        await team.hear(.toolWriting(name: "write_file", characters: 1500), chat: key, speaker: nil, feedbackToken: UUID())
+        XCTAssertEqual(team.chatFeedback(for: key, waiting: nil, hasStreaming: false),
+                       ChatWorkFeedback(owner: entry.id, phase: .preparing))
+
+        await team.hear(.toolWriting(name: "write_file", characters: 789), chat: key, speaker: nil, feedbackToken: run.token)
+        XCTAssertEqual(team.chatFeedback(for: key, waiting: nil, hasStreaming: false),
+                       ChatWorkFeedback(owner: entry.id, phase: .toolWriting(characters: 500)))
+
+        await team.hear(.retrying(attempt: 1), chat: key, speaker: nil, feedbackToken: run.token)
+        XCTAssertEqual(team.chatFeedback(for: key, waiting: nil, hasStreaming: false),
+                       ChatWorkFeedback(owner: entry.id, phase: .reconnecting))
     }
 }

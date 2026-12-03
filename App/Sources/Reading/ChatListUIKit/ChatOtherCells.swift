@@ -1251,9 +1251,7 @@ final class ChatQueuedCell: UICollectionViewCell {
         }
 
         statusLabel.font = UIFont.systemFont(ofSize: Ink.Size.small)
-        statusLabel.text = item.interject
-            ? (working ? "插话 · 这一步做完就递给它" : "还没发出")
-            : (working ? "排队中，这轮做完就发" : "还没发出")
+        statusLabel.text = L.t(working ? (item.interject ? "chatWork.interjectionQueued" : "chatWork.queued") : "chatWork.unsent")
 
         withdrawButton.isEnabled = !sendingBlocked
         sendNowButton.isEnabled = !sendingBlocked

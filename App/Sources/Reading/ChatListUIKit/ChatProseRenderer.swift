@@ -666,7 +666,7 @@ final class ChatProseBuilder: @unchecked Sendable {
             return (ParsedCache.blocks(rawText), 0, nil)
         }
         guard let streamKey else {
-            return (Prose.parse(ProseStreamRepairCore.repair(rawText).repaired), 0, nil)
+            return (Prose.parseStreaming(rawText, repaired: ProseStreamRepairCore.repair(rawText).repaired), 0, nil)
         }
         scannerLock.lock()
         defer { scannerLock.unlock() }
@@ -704,10 +704,10 @@ final class ChatProseBuilder: @unchecked Sendable {
         entry.receivedText = rawText
         streamScanners[streamKey] = entry
         if entry.scanner.receivedBytes == 0 {
-            return (Prose.parse(ProseStreamRepairCore.repair(rawText).repaired), 0, nil)
+            return (Prose.parseStreaming(rawText, repaired: ProseStreamRepairCore.repair(rawText).repaired), 0, nil)
         }
-        let repairedTail = ProseStreamRepairCore.repair(entry.scanner.tail).repaired
-        let tailBlocks = repairedTail.isEmpty ? [] : Prose.parse(repairedTail)
+        let tail = entry.scanner.tail
+        let tailBlocks = Prose.parseStreaming(tail, repaired: ProseStreamRepairCore.repair(tail).repaired)
         return (entry.sealedBlocks + tailBlocks, entry.sealedBlocks.count, entry.identity)
     }
 

@@ -113,7 +113,9 @@ final class PreparedPreview: Sendable {
 
     /// Builds an offline CSP-sandboxed preview from an in-memory inline `SVG`, `HTML`, or `Mermaid` block,
     /// automatically injecting Clio's `CardStyleKit` paper-ink theme tokens so generated graphics feel native.
-    static func makeInline(_ inline: InlineVisualSource, theme: CardStyleKit.Theme) -> PreparedPreview? {
+    static func makeInline(
+        _ inline: InlineVisualSource, theme: CardStyleKit.Theme, fitsChat: Bool = false
+    ) -> PreparedPreview? {
         guard !inline.source.isEmpty, inline.source.utf8.count <= 2 * 1024 * 1024 else { return nil }
         let policy = """
         <meta charset="utf-8">
@@ -159,7 +161,8 @@ final class PreparedPreview: Sendable {
             } else {
                 injected = policy + styleKit + inner
             }
-            let htmlSizing = "<style>html,body{height:auto;min-height:0}</style>"
+            let overflow = fitsChat ? ";overflow:hidden" : ""
+            let htmlSizing = "<style>html,body{height:auto;min-height:0\(overflow)}</style>"
             if let closeBody = injected.range(of: "</body>", options: [.caseInsensitive, .backwards]) {
                 child = String(injected[..<closeBody.lowerBound]) + htmlSizing + heightReporter + String(injected[closeBody.lowerBound...])
             } else {
@@ -237,20 +240,37 @@ final class PreparedPreview: Sendable {
             """
         }
 
+        // Varying the iframe's viewport with its measured content creates a feedback loop
+        // for CSS using vh, percentage heights or height media queries. Only its host follows content.
+        let frameHeight = fitsChat ? "\(inlineHeightLimit)px" : "100%"
+        let overflow = fitsChat ? ";overflow:hidden" : ""
         let quoted = child.replacingOccurrences(of: "&", with: "&amp;").replacingOccurrences(of: "\"", with: "&quot;")
         let html = """
         <!doctype html><html><head><meta charset="utf-8">
         <meta name="viewport" content="width=device-width, initial-scale=1">
         <meta http-equiv="x-dns-prefetch-control" content="off">
         <meta http-equiv="Content-Security-Policy" content="\(restricted); frame-src 'self' about:">
-        <style>html,body{margin:0;width:100%;height:100%;background:transparent}iframe{display:block;border:0;width:100%;height:100%}</style>
+        <style>html,body{margin:0;width:100%;height:100%;background:transparent\(overflow)}iframe{display:block;border:0;width:100%;height:\(frameHeight)}</style>
         <script>
         window.__clioMeasuredHeight = 0;
         window.__clioChildReady = false;
         window.addEventListener('message', function(e) {
-          if (e && e.data && typeof e.data.__clioHeight === 'number' && e.data.__clioHeight > 20) {
+          if (e.source === document.getElementById('clio-frame')?.contentWindow && e.data && typeof e.data.__clioHeight === 'number' && e.data.__clioHeight > 20) {
             window.__clioMeasuredHeight = Math.ceil(e.data.__clioHeight);
-            if (e.data.__clioReady) window.__clioChildReady = true;
+            if (e.data.__clioReady) {
+              window.__clioChildReady = true;
+              if (!window.__clioHeightScheduled) {
+                window.__clioHeightScheduled = true;
+                requestAnimationFrame(() => {
+                  window.__clioHeightScheduled = false;
+                  const height = window.__clioMeasuredHeight;
+                  if (Number.isFinite(height) && height !== window.__clioLastSentHeight) {
+                    window.__clioLastSentHeight = height;
+                    window.webkit?.messageHandlers?.clioInlineHeight?.postMessage(height);
+                  }
+                });
+              }
+            }
           }
         });
         </script>
@@ -262,6 +282,8 @@ final class PreparedPreview: Sendable {
         guard (try? Data(html.utf8).write(to: file, options: [.atomic, .completeFileProtection])) != nil else { return nil }
         return preview
     }
+
+    static let inlineHeightLimit = 1200
 
     private static let cachedMermaidLock = NSLock()
     private static var cachedMermaidSource: String?
@@ -307,6 +329,31 @@ private struct PreviewRequest: Equatable {
 }
 
 extension CardStyleKit.Theme {
+    @MainActor
+    static func visualScheme(fallback: ColorScheme) -> ColorScheme {
+        switch Clio.Theme.shared.scheme {
+        case "light": return .light
+        case "dark": return .dark
+        default: return fallback
+        }
+    }
+
+    @MainActor
+    static func visualTheme(scheme: ColorScheme) -> Self {
+        let dark = scheme == .dark
+        var theme = current(dark: dark)
+        let traits = UITraitCollection(userInterfaceStyle: dark ? .dark : .light)
+        func hex(_ color: Color) -> String? {
+            var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+            guard UIColor(color).resolvedColor(with: traits).getRed(&r, green: &g, blue: &b, alpha: &a) else { return nil }
+            return String(format: "#%02x%02x%02x", Int(r * 255), Int(g * 255), Int(b * 255))
+        }
+        theme.paperOverride = hex(Ink.paper)
+        theme.raisedOverride = hex(Ink.paperRaised)
+        theme.inkOverride = hex(Ink.ink)
+        return theme
+    }
+
     @MainActor
     static func current(dark: Bool) -> Self {
         let look = Clio.Theme.shared
@@ -363,9 +410,30 @@ private enum PreviewRules {
 }
 
 @MainActor
+private final class InlineHeightReceiver: NSObject, WKScriptMessageHandler {
+    var receive: ((CGFloat) -> Void)?
+
+    func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
+        guard message.frameInfo.isMainFrame, let value = message.body as? NSNumber else { return }
+        let height = CGFloat(value.doubleValue)
+        if height.isFinite, height > 20 { receive?(height) }
+    }
+}
+
+@MainActor
 private final class OfflineWebPreview: NSObject, WKNavigationDelegate {
     let view: WKWebView
     private let preview: PreparedPreview
+    var onExternalLink: ((URL) -> Void)?
+
+    func configureInline(scheme: ColorScheme, onHeight: @escaping (CGFloat) -> Void) {
+        let receiver = InlineHeightReceiver()
+        receiver.receive = onHeight
+        view.configuration.userContentController.add(receiver, name: "clioInlineHeight")
+        view.overrideUserInterfaceStyle = scheme == .dark ? .dark : .light
+        view.scrollView.isScrollEnabled = false
+        view.scrollView.bounces = false
+    }
     private var waiting: CheckedContinuation<Bool, Never>?
     private var timer: Task<Void, Never>?
     private var snapshot: CheckedContinuation<UIImage?, Never>?
@@ -418,6 +486,11 @@ private final class OfflineWebPreview: NSObject, WKNavigationDelegate {
         if muted {
             view.scrollView.contentInsetAdjustmentBehavior = .never
         }
+    }
+
+    func detachInlineCallbacks() {
+        view.configuration.userContentController.removeScriptMessageHandler(forName: "clioInlineHeight")
+        onExternalLink = nil
     }
 
     func load() async -> Bool {
@@ -483,7 +556,15 @@ private final class OfflineWebPreview: NSObject, WKNavigationDelegate {
     }
 
     func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction) async -> WKNavigationActionPolicy {
-        guard let url = action.request.url, let frame = action.targetFrame else { return .cancel }
+        guard let url = action.request.url else { return .cancel }
+        if let onExternalLink, action.navigationType == .linkActivated,
+           let parts = URLComponents(url: url, resolvingAgainstBaseURL: false),
+           ["https", "http"].contains(parts.scheme?.lowercased() ?? ""),
+           parts.host?.isEmpty == false, parts.user == nil, parts.password == nil {
+            onExternalLink(url)
+            return .cancel
+        }
+        guard let frame = action.targetFrame else { return .cancel }
         if !frame.isMainFrame {
             return ["about:srcdoc", "about:blank"].contains(url.absoluteString) ? .allow : .cancel
         }
@@ -858,6 +939,113 @@ private struct PreviewWebView: UIViewRepresentable {
     func updateUIView(_ uiView: WKWebView, context: Context) {}
 }
 
+@MainActor @Observable
+final class InlineVisualVisibility {
+    var visible = false
+}
+
+/// The inline view owns only its visible document. Size messages come from the wrapper, never from layout proposals.
+struct InlineInteractiveVisual: View {
+    let source: InlineVisualSource
+    let scheme: ColorScheme
+    let theme: CardStyleKit.Theme
+    let visible: Bool
+    var reservedHeight: CGFloat? = nil
+
+    @Environment(\.openURL) private var openURL
+    @State private var page: OfflineWebPreview?
+    @State private var height: CGFloat?
+    @State private var documentMeasured = false
+    @State private var showingLink = false
+    @State private var link: URL?
+    @State private var failed = false
+    @State private var pendingHeight: CGFloat?
+    @State private var heightUpdate: Task<Void, Never>?
+
+    private var layoutHeight: CGFloat { height ?? reservedHeight ?? Ink.Bar.height }
+
+    var body: some View {
+        ZStack(alignment: .leading) {
+            if let page, !failed {
+                PreviewWebView(view: page.view)
+                    .frame(height: layoutHeight)
+                    .clipped()
+                    .opacity(documentMeasured ? 1 : 0)
+                    .allowsHitTesting(documentMeasured)
+                    .accessibilityHidden(!documentMeasured)
+            }
+            if failed || !documentMeasured {
+                Label(L.t(failed ? "interactivePreview.unavailable" : "loading.generic"),
+                      systemImage: "chart.xyaxis.line")
+                    .font(Ink.footnote)
+                    .foregroundStyle(Ink.inkSoft)
+                    .frame(minHeight: layoutHeight, alignment: .leading)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .task(id: "\(theme.signature)|\(visible)") {
+            if !visible {
+                reset(keepHeight: true)
+                return
+            }
+            if page != nil { reset() }
+            let prepared = await Task.detached(priority: .userInitiated) {
+                PreparedPreview.makeInline(source, theme: theme, fitsChat: true)
+            }.value
+            let rules = await PreviewRules.get()
+            guard !Task.isCancelled else { return }
+            guard let prepared, let rules else { failed = true; return }
+            let next = OfflineWebPreview(prepared, rules: rules, muted: true)
+            next.configureInline(scheme: scheme, onHeight: acceptHeight)
+            next.onExternalLink = { url in link = url; showingLink = true }
+            page = next
+            // Give WebKit its real viewport width even before the first height report.
+            let loaded = await next.load()
+            guard !Task.isCancelled, page === next else { next.stop(); return }
+            if !loaded { failed = true }
+            if loaded && !documentMeasured {
+                try? await Task.sleep(for: .seconds(2))
+                if !Task.isCancelled, page === next, !documentMeasured { failed = true }
+            }
+        }
+        .onDisappear { reset() }
+        .confirmationDialog(L.t("visualFigure.openExternalLink"), isPresented: $showingLink, titleVisibility: .visible) {
+            if let link {
+                Button(L.t("visualFigure.openExternalLink")) { openURL(link) }
+            }
+            Button(L.t("actions.cancel"), role: .cancel) {}
+        } message: {
+            if let link { Text(link.absoluteString) }
+        }
+    }
+
+    private func acceptHeight(_ value: CGFloat) {
+        guard value.isFinite, value > 20 else { return }
+        pendingHeight = min(CGFloat(PreparedPreview.inlineHeightLimit), ceil(value))
+        guard heightUpdate == nil else { return }
+        heightUpdate = Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(60))
+            guard !Task.isCancelled else { return }
+            heightUpdate = nil
+            guard let pendingHeight else { return }
+            if abs((height ?? 0) - pendingHeight) > 1 { height = pendingHeight }
+            documentMeasured = true
+        }
+    }
+
+    private func reset(keepHeight: Bool = false) {
+        page?.stop()
+        page?.detachInlineCallbacks()
+        page = nil
+        heightUpdate?.cancel()
+        heightUpdate = nil
+        pendingHeight = nil
+        documentMeasured = false
+        if !keepHeight { height = nil }
+        failed = false
+    }
+}
+
 /// Full-screen live interactive sandbox page for an in-memory inline `SVG`, `HTML`, or `Mermaid` visual,
 /// supporting pinch-zoom, sliders/tabs, automatic landscape rotation, source view, and one-tap copy.
 struct InteractiveInlinePreviewPage: View {
@@ -872,7 +1060,8 @@ struct InteractiveInlinePreviewPage: View {
     @State private var showingSource = false
 
     var body: some View {
-        let theme = CardStyleKit.Theme.current(dark: scheme == .dark)
+        let resolved = CardStyleKit.Theme.visualScheme(fallback: scheme)
+        let theme = CardStyleKit.Theme.visualTheme(scheme: resolved)
         NavigationStack {
             ZStack {
                 if showingSource {
@@ -919,6 +1108,7 @@ struct InteractiveInlinePreviewPage: View {
                 }
             }
         }
+        .preferredColorScheme(resolved)
         .task(id: "\(source.contentHash)|\(theme.signature)") {
             web?.stop()
             web = nil
@@ -931,6 +1121,7 @@ struct InteractiveInlinePreviewPage: View {
             guard !Task.isCancelled else { return }
             guard let prepared, let rules else { failed = true; return }
             let page = OfflineWebPreview(prepared, rules: rules)
+            page.view.overrideUserInterfaceStyle = resolved == .dark ? .dark : .light
             web = page
             let loaded = await page.load()
             guard !Task.isCancelled else { page.stop(); return }
