@@ -38,7 +38,9 @@ gh api -X POST repos/lllhr94/Clio/actions/workflows/build.yml/dispatches \
 - `publish=true`：在 `main` 上替换 `latest` 发布；在其他分支上发到 `probe-<分支>` 测试发布。
 - `shots=true`：另外在模拟器里拍亮色、暗色各 8 张主要界面截图，推到 `shots/<运行编号>` 分支。
 
-产物是未签名的 IPA，在手机上自签安装。
+产物是未签名 IPA。GitHub Actions 的 Artifacts 下载项是外层 ZIP，解压后将里面的 `Clio-unsigned.ipa` 导入手机签名工具。试签发布提供直接下载的 `.ipa` 文件。
+
+已有通过完整 CI 的分支构建时，在 Build 工作流填 `probe_run_id`（Actions 运行链接末尾的数字）即可复用那份 IPA。默认只下载和校验原包。确定要公开发试签直链时显式开启 `publish`，运行摘要会给出带原构建号的试签包链接。
 
 ## 参与协作
 
