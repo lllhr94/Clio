@@ -509,6 +509,7 @@ final class ChatListViewController: UIViewController, UICollectionViewDelegate, 
                 (cell as? ChatAssistantCell)?.setRevealVisible(false)
                 (cell as? ChatAssistantCell)?.prepareForReuse()
                 (cell as? ChatLiveToolTailCell)?.stopObserving()
+                (cell as? ChatWorkStatusCell)?.setVisible(false)
             }
         }
         discardPendingVisualTransfer()
@@ -669,7 +670,10 @@ final class ChatListViewController: UIViewController, UICollectionViewDelegate, 
             activeKeyboardDeadline = 0
             updateCollectionInsetsIfNeeded()
         }
-        collectionView?.visibleCells.forEach { ($0 as? ChatAssistantCell)?.setRevealVisible(true) }
+        collectionView?.visibleCells.forEach { cell in
+            (cell as? ChatAssistantCell)?.setRevealVisible(true)
+            (cell as? ChatWorkStatusCell)?.setVisible(true)
+        }
         updateTopEdgeContainerLayout(animated: false)
         startStyleObservationIfVisible()
     }
@@ -682,7 +686,10 @@ final class ChatListViewController: UIViewController, UICollectionViewDelegate, 
            presented.presentingViewController === topHost {
             presented.dismiss(animated: false)
         }
-        collectionView?.visibleCells.forEach { ($0 as? ChatAssistantCell)?.setRevealVisible(false) }
+        collectionView?.visibleCells.forEach { cell in
+            (cell as? ChatAssistantCell)?.setRevealVisible(false)
+            (cell as? ChatWorkStatusCell)?.setVisible(false)
+        }
         styleObservationGeneration &+= 1
         activeKeyboardDeadline = 0
         isInteractiveKeyboardTracking = false
@@ -984,7 +991,7 @@ final class ChatListViewController: UIViewController, UICollectionViewDelegate, 
         collectionView.register(ChatLiveThinkingCell.self, forCellWithReuseIdentifier: ChatLiveThinkingCell.reuseID)
         collectionView.register(ChatLiveFailureCell.self, forCellWithReuseIdentifier: ChatLiveFailureCell.reuseID)
         collectionView.register(ChatQueuedCell.self, forCellWithReuseIdentifier: ChatQueuedCell.reuseID)
-        collectionView.register(UICollectionViewCell.self, forCellWithReuseIdentifier: "ChatWorkStatus")
+        collectionView.register(ChatWorkStatusCell.self, forCellWithReuseIdentifier: ChatWorkStatusCell.reuseID)
         collectionView.register(ChatLiveFoldingCell.self, forCellWithReuseIdentifier: ChatLiveFoldingCell.reuseID)
         collectionView.register(UICollectionViewCell.self, forCellWithReuseIdentifier: "ChatEmptyHostCell")
         collectionView.register(ChatTraceSummaryCell.self, forCellWithReuseIdentifier: ChatTraceSummaryCell.reuseID)
@@ -1154,13 +1161,7 @@ final class ChatListViewController: UIViewController, UICollectionViewDelegate, 
     }
 
     private func configureWorkStatus(_ cell: UICollectionViewCell) {
-        guard let state = currentState, let feedback = state.workFeedback else {
-            cell.contentConfiguration = nil
-            return
-        }
-        cell.contentConfiguration = UIHostingConfiguration {
-            ChatWorkFeedbackView(phase: feedback.phase, reduced: state.reduceMotion)
-        }.margins(.all, 0)
+        (cell as? ChatWorkStatusCell)?.configure(currentState?.workFeedback, reduced: currentState?.reduceMotion ?? false)
     }
 
     private func dequeueAndConfigureCell(
@@ -1190,7 +1191,7 @@ final class ChatListViewController: UIViewController, UICollectionViewDelegate, 
             return configureRowCell(collectionView: collectionView, indexPath: indexPath, row: row, width: width)
 
         case .workStatus:
-            let cell = collectionView.dequeueReusableCell(withReuseIdentifier: "ChatWorkStatus", for: indexPath)
+            let cell = collectionView.dequeueReusableCell(withReuseIdentifier: ChatWorkStatusCell.reuseID, for: indexPath)
             configureWorkStatus(cell)
             return cell
 
@@ -1922,7 +1923,8 @@ final class ChatListViewController: UIViewController, UICollectionViewDelegate, 
             let itemID = items[indexPath.section]
             switch itemID {
             case .workStatus:
-                if prev.workFeedback != next.workFeedback, let cell = collectionView.cellForItem(at: indexPath) {
+                if prev.workFeedback != next.workFeedback || prev.reduceMotion != next.reduceMotion,
+                   let cell = collectionView.cellForItem(at: indexPath) {
                     configureWorkStatus(cell)
                 }
             case .emptyStatus:
@@ -2284,7 +2286,7 @@ final class ChatListViewController: UIViewController, UICollectionViewDelegate, 
             var cellTypeReloadIDs: [ChatListItemID] = []
             for indexPath in collectionView.indexPathsForVisibleItems where indexPath.section < items.count {
                 let itemID = items[indexPath.section]
-                if case .workStatus = itemID, prev.workFeedback != next.workFeedback,
+                if case .workStatus = itemID, prev.workFeedback != next.workFeedback || prev.reduceMotion != next.reduceMotion,
                    let cell = collectionView.cellForItem(at: indexPath) {
                     configureWorkStatus(cell)
                 } else if case .line(let lineID) = itemID,
@@ -4354,6 +4356,7 @@ final class ChatListViewController: UIViewController, UICollectionViewDelegate, 
     }
 
     func collectionView(_ collectionView: UICollectionView, willDisplay cell: UICollectionViewCell, forItemAt indexPath: IndexPath) {
+        (cell as? ChatWorkStatusCell)?.setVisible(isViewVisible)
         if let assistant = cell as? ChatAssistantCell {
             assistant.setRevealVisible(true)
             assistant.setInteractiveVisualViewport(collectionView)
@@ -4368,6 +4371,7 @@ final class ChatListViewController: UIViewController, UICollectionViewDelegate, 
     }
 
     func collectionView(_ collectionView: UICollectionView, didEndDisplaying cell: UICollectionViewCell, forItemAt indexPath: IndexPath) {
+        (cell as? ChatWorkStatusCell)?.setVisible(false)
         if let assistant = cell as? ChatAssistantCell {
             assistant.setRevealVisible(false)
             assistant.setInteractiveVisualViewport(nil)
