@@ -3,9 +3,11 @@
 
 name: Build
 
-# Built only when asked. A build checks that everything compiles; only a build with publish on replaces the
-# latest IPA, and that happens once every task of a version is green (section 13.5 of the plan).
+# The isolated SIWC test branch also builds an unsigned artifact on push. It cannot publish a release.
 on:
+  push:
+    branches:
+      - test/clio-siwc-single-consent
   workflow_dispatch:
     inputs:
       fast:
@@ -42,7 +44,7 @@ permissions:
 jobs:
   engine:
     name: Lint & Engine (AgentKit)
-    if: ${{ inputs.probe_run_id == '' }}
+    if: ${{ github.event_name == 'push' || (inputs.probe_run_id == '') }}
     runs-on: ${{ inputs.runner || 'macos-latest' }}
     timeout-minutes: 30
     defaults:
@@ -107,7 +109,7 @@ jobs:
 
   app-tests:
     name: ClioAppTests (simulator)
-    if: ${{ inputs.probe_run_id == '' && !inputs.swiftpm_only }}
+    if: ${{ github.event_name == 'push' || (inputs.probe_run_id == '' && !inputs.swiftpm_only) }}
     runs-on: ${{ inputs.runner || 'macos-latest' }}
     timeout-minutes: 75
     defaults:
@@ -455,7 +457,7 @@ jobs:
 
   build-ipa:
     name: Build Release IPA
-    if: ${{ inputs.probe_run_id == '' && !inputs.fast && !inputs.swiftpm_only }}
+    if: ${{ github.event_name == 'push' || (inputs.probe_run_id == '' && !inputs.fast && !inputs.swiftpm_only) }}
     runs-on: ${{ inputs.runner || 'macos-latest' }}
     timeout-minutes: 60
     outputs:
@@ -596,7 +598,7 @@ jobs:
   publish:
     name: Publish Release IPA
     needs: [engine, app-tests, build-ipa]
-    if: ${{ inputs.probe_run_id == '' && !inputs.fast && !inputs.swiftpm_only && inputs.publish }}
+    if: ${{ github.event_name == 'workflow_dispatch' && (inputs.probe_run_id == '' && !inputs.fast && !inputs.swiftpm_only && inputs.publish) }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -650,7 +652,7 @@ jobs:
 
   probe-from-run:
     name: Prepare probe from existing IPA
-    if: ${{ inputs.probe_run_id != '' }}
+    if: ${{ github.event_name == 'workflow_dispatch' && (inputs.probe_run_id != '') }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     defaults:
