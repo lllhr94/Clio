@@ -67,12 +67,7 @@ final class ChatWorkOrbSurface: UIView {
     }
 
     static func dustColor(for traits: UITraitCollection, tint: UIColor) -> UIColor {
-        if traits.userInterfaceStyle == .dark {
-            // Keep rear depth dust dark and receding on both ink-grey and OLED black,
-            // including under the monochrome `mo` palette.
-            return UIColor(Ink.orbDust).resolvedColor(with: traits)
-        }
-        // In light mode, gently soften dust under monochrome `mo` so front/back layers stay distinct.
+        // Soften dust slightly under monochrome `mo` in both appearances so front/back layers stay distinct.
         var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0
         if tint.getRed(&r, green: &g, blue: &b, alpha: nil) {
             let maxC = max(r, max(g, b)), minC = min(r, min(g, b))
