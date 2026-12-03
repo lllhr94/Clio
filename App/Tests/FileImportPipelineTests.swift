@@ -619,7 +619,6 @@ final class FileImportPipelineTests: XCTestCase {
         try contents.write(to: lateFile)
         coordinator.documentPicker(picker3, didPickDocumentsAt: [lateFile])
         XCTAssertEqual(clearedIDs.filter { $0 == req3.id }.count, 1)
-        XCTAssertTrue(outcome.failed.isEmpty)
         XCTAssertNil(coordinator.activeRequest)
         let picked = try XCTUnwrap(pickedLeases.first)
         XCTAssertEqual(picked.url, lateFile)
@@ -628,6 +627,7 @@ final class FileImportPipelineTests: XCTestCase {
             boundaryRoot: tempRoot, relativeBase: tempRoot,
             extractPDFSidecar: false, applyLocalDataProtection: false, opID: req3.opID, source: .formal
         )
+        XCTAssertTrue(outcome.failed.isEmpty)
         let importedPath = try XCTUnwrap(outcome.paths.first)
         XCTAssertEqual(try Data(contentsOf: tempRoot.appendingPathComponent(importedPath)), contents)
         coordinator.documentPicker(picker3, didPickDocumentsAt: [lateFile])
