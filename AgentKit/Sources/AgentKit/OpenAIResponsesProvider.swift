@@ -46,6 +46,7 @@ public struct OpenAIResponsesProvider: ModelProvider, CatalogReportingProvider {
         var http = URLRequest(url: url)
         http.httpMethod = "POST"
         http.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        http.setValue("text/event-stream", forHTTPHeaderField: "Accept")
         http.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
         var mergedHeaders = customHeaders
         for (k, v) in request.customHeaders { mergedHeaders[k] = v }
@@ -104,19 +105,57 @@ public struct OpenAIResponsesProvider: ModelProvider, CatalogReportingProvider {
         try await catalog(session: nil)
     }
 
+    /// Parses both standard OpenAI Platform catalogs (`{"data":[{"id":...}]}`) and
+    /// Sign in with ChatGPT catalogs (`{"models":[{"slug":...,"display_name":...,"visibility":"list"}]}`).
+    public static func parseCatalog(
+        _ list: JSONValue
+    ) -> (ids: [String], windows: [String: Int], displayNames: [String: String]) {
+        var windows: [String: Int] = [:]
+        var displayNames: [String: String] = [:]
+
+        if let dataEntries = list["data"]?.array, !dataEntries.isEmpty {
+            var ids: [String] = []
+            for entry in dataEntries {
+                guard let id = entry["id"]?.string, !id.isEmpty else { continue }
+                ids.append(id)
+                if let window = OpenAIProvider.reportedWindow(entry) { windows[id] = window }
+                if let name = entry["display_name"]?.string?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty {
+                    displayNames[id] = name
+                }
+            }
+            return (ids.sorted(), windows, displayNames)
+        }
+
+        if let modelEntries = list["models"]?.array {
+            var ids: [String] = []
+            var seen: Set<String> = []
+            for entry in modelEntries {
+                if let visibility = entry["visibility"]?.string, visibility != "list" {
+                    continue
+                }
+                guard let slug = (entry["slug"]?.string ?? entry["id"]?.string)?
+                    .trimmingCharacters(in: .whitespacesAndNewlines),
+                    !slug.isEmpty,
+                    seen.insert(slug).inserted else { continue }
+                ids.append(slug)
+                if let window = OpenAIProvider.reportedWindow(entry) { windows[slug] = window }
+                if let name = entry["display_name"]?.string?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty {
+                    displayNames[slug] = name
+                }
+            }
+            return (ids, windows, displayNames)
+        }
+
+        return ([], [:], [:])
+    }
+
     func catalog(session: URLSession?) async throws -> (ids: [String], windows: [String: Int]) {
         var http = URLRequest(url: try HTTP.endpoint(baseURL, "/models"))
         http.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
         HTTP.applyNonSecretHeaders(customHeaders, to: &http)
         let list = try await HTTP.get(http, session: session, scope: networkScope, rejectAllRedirects: fixedRoute)
-        var windows: [String: Int] = [:]
-        var ids: [String] = []
-        for entry in list["data"]?.array ?? [] {
-            guard let id = entry["id"]?.string else { continue }
-            ids.append(id)
-            if let window = OpenAIProvider.reportedWindow(entry) { windows[id] = window }
-        }
-        return (ids.sorted(), windows)
+        let parsed = Self.parseCatalog(list)
+        return (parsed.ids, parsed.windows)
     }
 
     /// Checks whether a target Responses contract that requires stateless encrypted reasoning continuation

@@ -206,6 +206,15 @@ final class PR2BEngineTests: XCTestCase {
         let probe = await provider.probeCodexImageCapabilities(session: session)
         XCTAssertTrue(probe.supported)
         XCTAssertEqual(probe.supportedModels, ["gpt-image-1"])
+
+        // Sign in with ChatGPT catalog (`models[].slug` + `visibility == "list"`) preserves server order & display names.
+        let siwcRaw = Data(#"{"models":[{"slug":"gpt-5.4","display_name":"GPT-5.4","visibility":"list","context_length":400000},{"slug":"internal-hidden","display_name":"Hidden","visibility":"hidden"},{"slug":"gpt-5-mini","display_name":"GPT-5 mini","visibility":"list"}]}"#.utf8)
+        let siwcJSON = try JSONDecoder().decode(JSONValue.self, from: siwcRaw)
+        let parsedSIWC = OpenAIResponsesProvider.parseCatalog(siwcJSON)
+        XCTAssertEqual(parsedSIWC.ids, ["gpt-5.4", "gpt-5-mini"])
+        XCTAssertEqual(parsedSIWC.displayNames["gpt-5.4"], "GPT-5.4")
+        XCTAssertEqual(parsedSIWC.displayNames["gpt-5-mini"], "GPT-5 mini")
+        XCTAssertEqual(parsedSIWC.windows["gpt-5.4"], 400_000)
     }
 
     // MARK: 2. OpenAIProvider Bugfix & Header Hygiene
