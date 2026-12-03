@@ -849,6 +849,13 @@ struct ChatListState {
     let headerHeight: CGFloat
     let reduceMotion: Bool
 
+    var liveProseSpeaker: BotInfo? {
+        ChatPage.liveReplySpeaker(
+            defaultBot: defaultBot, activeSpeaker: streamSpeaker, faces: faces, isRoom: isRoom,
+            after: rows.last(where: { $0.line.kind != .note })?.line
+        )
+    }
+
     var orbHost: ChatWorkOrbHost {
         ChatWorkOrbHost.resolve(
             rows: rows.map(\.line),
