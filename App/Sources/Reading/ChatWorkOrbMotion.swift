@@ -354,6 +354,9 @@ struct ChatWorkOrbMotion {
     private static func wave(_ angle: Double) -> Double { (1 + sin(angle)) * 0.5 }
 
     private static func hash(_ index: Int, _ salt: Int) -> Double {
-        Double((index * (salt * 8 + 19) + salt * 23 + 11) % 127) / 127
+        let multiplier = salt * 8 + 19
+        let offset = salt * 23 + 11
+        let bucket = (index * multiplier + offset) % 127
+        return Double(bucket) / 127.0
     }
 }

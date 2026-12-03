@@ -99,7 +99,7 @@ final class ChatWorkStatusCell: UICollectionViewCell {
     static let reuseID = "ChatWorkStatus"
 
     @MainActor @Observable
-    private final class Presentation {
+    fileprivate final class Presentation {
         var feedback: ChatWorkFeedback?
         var reduced = false
         var visible = false
