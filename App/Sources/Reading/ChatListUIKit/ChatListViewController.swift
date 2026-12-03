@@ -2276,7 +2276,11 @@ final class ChatListViewController: UIViewController, UICollectionViewDelegate, 
             }
             var cellTypeReloadIDs: [ChatListItemID] = []
             for indexPath in collectionView.indexPathsForVisibleItems where indexPath.section < items.count {
-                if case .line(let lineID) = items[indexPath.section],
+                let itemID = items[indexPath.section]
+                if case .workStatus = itemID, prev.workFeedback != next.workFeedback,
+                   let cell = collectionView.cellForItem(at: indexPath) {
+                    configureWorkStatus(cell)
+                } else if case .line(let lineID) = itemID,
                    let newRow = nextRowMap[lineID],
                    oldRowMap[lineID] != nil,
                    oldRowMap[lineID] != newRow {

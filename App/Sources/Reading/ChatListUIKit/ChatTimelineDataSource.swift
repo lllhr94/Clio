@@ -84,9 +84,6 @@ final class ChatTimelineDataSource {
         }
         for row in state.rows {
             out.append(.line(row.line.id))
-            if !state.historyInView, state.workFeedback?.owner == row.line.id {
-                out.append(.workStatus(row.line.id))
-            }
         }
         if !state.historyInView {
             if state.isCompressing { out.append(.liveFolding) }
@@ -95,6 +92,9 @@ final class ChatTimelineDataSource {
             if state.hasStreaming { out.append(.liveProse(state.streamGeneration)) }
             if state.showToolTail { out.append(.liveToolTail) }
             if state.failureCardError != nil { out.append(.liveFailure) }
+            if let feedback = state.workFeedback, state.rows.contains(where: { $0.line.id == feedback.owner }) {
+                out.append(.workStatus(feedback.owner))
+            }
             for q in state.queuedItems { out.append(.queued(q.id)) }
         }
         out.append(.bottomSpacer)

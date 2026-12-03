@@ -1010,6 +1010,8 @@ struct ChatLiveTailView: View {
     let isRoom: Bool
     let bot: BotInfo
     let bridge: ChatRowBridge
+    let rows: [ChatLine]
+    let waiting: Approval?
 
     var body: some View {
         Group {
@@ -1026,6 +1028,11 @@ struct ChatLiveTailView: View {
             ChatLiveProseSlot(stream: chat.stream, chat: chat)
             ChatLiveToolTailSlot(team: team, chatKey: chat.key)
             ChatFailureCardSlot(chat: chat, team: team, bridge: bridge)
+            if let feedback = team.chatFeedback(for: chat.key, waiting: waiting, hasStreaming: chat.hasStreaming),
+               rows.contains(where: { $0.id == feedback.owner }) {
+                ChatWorkFeedbackView(phase: feedback.phase, reduced: false)
+                    .id(ChatListItemID.workStatus(feedback.owner))
+            }
             ForEach(team.queued[chat.key] ?? []) { item in
                 ChatQueuedRowSlot(item: item, chat: chat, team: team, bridge: bridge)
                     .transition(.opacity.combined(with: .offset(y: 8)))

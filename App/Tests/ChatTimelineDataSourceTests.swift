@@ -48,6 +48,45 @@ final class ChatTimelineDataSourceTests: XCTestCase {
         XCTAssertEqual(ChatLiveToolTailCell.displayedLines(lines, compact: false), lines)
     }
 
+    func testWorkStatusFollowsTheCurrentTurnWithoutFollowingQueuedMessages() {
+        let feedback = ChatWorkFeedback(owner: "question", phase: .tool)
+        let queued = TeamModel.Queued(text: "下一轮", photos: [])
+        let question = row("question", .user)
+        XCTAssertEqual(ChatTimelineDataSource.buildItemIDs(for: state(rows: [question], feedback: feedback)), [
+            .line("question"), .workStatus("question"), .bottomSpacer,
+        ])
+
+        let rows = [question, row("step", .steps), row("partial", .bot)]
+        XCTAssertEqual(ChatTimelineDataSource.buildItemIDs(for: state(
+            rows: rows, feedback: feedback, streaming: true, queued: [queued]
+        )), [
+            .line("question"), .line("step"), .line("partial"), .liveProse(1), .liveToolTail,
+            .workStatus("question"), .queued(queued.id), .bottomSpacer,
+        ])
+    }
+
+    func testWorkStatusIsHiddenInHistoryAndWithoutItsOwner() {
+        let feedback = ChatWorkFeedback(owner: "current", phase: .waiting)
+        let history = state(rows: [row("current", .user)], feedback: feedback, historyInView: true)
+        let differentTurn = state(rows: [row("other", .user)], feedback: feedback)
+        XCTAssertFalse(ChatTimelineDataSource.buildItemIDs(for: history).contains(.workStatus("current")))
+        XCTAssertFalse(ChatTimelineDataSource.buildItemIDs(for: differentTurn).contains(.workStatus("current")))
+    }
+
+    private func state(
+        rows: [ChatListRowItem], feedback: ChatWorkFeedback, historyInView: Bool = false,
+        streaming: Bool = false, queued: [TeamModel.Queued] = []
+    ) -> ChatListState {
+        ChatListState(
+            chatKey: "chat", loaded: true, canLoadEarlier: false, isLoadingEarlier: false, historyInView: historyInView,
+            isRoom: false, defaultBot: BotInfo(id: "bot", name: "Clio"), teamBots: [], working: true,
+            sendingBlocked: false, faces: false, rows: rows, workFeedback: feedback, isCompressing: false,
+            streamPulse: "", streamPulseSpeaker: nil, streamReasoning: "", streamText: streaming ? "在写" : "",
+            streamGeneration: 1, hasStreaming: streaming, fresh: nil, showToolTail: streaming, failureCardError: nil,
+            queuedItems: queued, emptyPetState: "", starters: [], reach: "", headerHeight: 0, reduceMotion: false
+        )
+    }
+
     private func row(_ id: String, _ kind: ChatLine.Kind, opens: Bool = false) -> ChatListRowItem {
         ChatListRowItem(line: ChatLine(id: id, kind: kind, text: id), opens: opens, lit: false,
                         isFirst: false, isFreshWriting: false, freshShown: nil, isLatestBot: false,

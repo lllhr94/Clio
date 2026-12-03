@@ -66,13 +66,7 @@ struct WorkingBar: View {
                 }
                 .layoutPriority(-1)
                 if free {
-                    Text("放手")
-                        .font(.system(size: Ink.Size.micro, weight: .semibold))
-                        .foregroundStyle(Ink.warn)
-                        .padding(.horizontal, 6)
-                        .frame(height: 18)
-                        .background(Ink.warn.opacity(0.14), in: .capsule)
-                        .fixedSize()
+                    ChatFreeModeBadge()
                 }
                 TimelineView(.periodic(from: since, by: 1)) { context in
                     let seconds = max(0, Int(context.date.timeIntervalSince(since)))
@@ -95,6 +89,18 @@ struct WorkingBar: View {
         .frame(maxWidth: .infinity, alignment: .center)
         .accessibilityElement(children: .combine)
         .accessibilityHint("回到对话最底下")
+    }
+}
+
+struct ChatFreeModeBadge: View {
+    var body: some View {
+        Text(Grant.Preset.free.title)
+            .font(.system(size: Ink.Size.micro, weight: .semibold))
+            .foregroundStyle(Ink.warn)
+            .padding(.horizontal, Ink.Space.xs)
+            .padding(.vertical, Ink.Space.xs)
+            .background(Ink.warn.opacity(0.14), in: .capsule)
+            .fixedSize()
     }
 }
 

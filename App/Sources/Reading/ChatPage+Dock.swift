@@ -2491,7 +2491,7 @@ private struct ChatActionButtonCore: View {
         } else {
             mode = 3; symbol = "mic"; fill = .clear; label = "说话"
         }
-        return Button {
+        let action = Button {
             switch mode {
             case 0:
                 Haptics.light()
@@ -2583,6 +2583,12 @@ private struct ChatActionButtonCore: View {
                 }
             }
         }
+        return HStack(spacing: Ink.Space.xs) {
+            if working && Grant.Preset.current == .free {
+                ChatFreeModeBadge()
+            }
+            action
+        }
     }
 }
 
@@ -2640,6 +2646,9 @@ private struct ChatImmersiveBottomBar: View {
         let fabSize = ChatBarMetrics.jumpSize
         HStack(spacing: Ink.Space.xs) {
             if working {
+                if Grant.Preset.current == .free {
+                    ChatFreeModeBadge()
+                }
                 Button {
                     if confirmStop {
                         Haptics.light()
