@@ -630,12 +630,13 @@ private struct SetupServiceList: View {
 
     var body: some View {
         let addedServices = Set(endpoints.compactMap(\.service))
-        let firstID = Service.catalog.first?.id
+        let visibleCatalog = Service.catalog.filter { !$0.oauthOnly }
+        let firstID = visibleCatalog.first?.id
         VStack(alignment: .leading, spacing: Ink.Space.s) {
             FieldTitle(text: L.t("settings.chooseProvider"), note: "都能用自己的密钥直连。不在里面的，选最后的「自定义」")
             // One list, top to bottom, like every other list in Clio.
             VStack(spacing: 0) {
-                ForEach(Service.catalog) { item in
+                ForEach(visibleCatalog) { item in
                     if item.id != firstID { Kit.divider }
                     tile(item, added: !item.custom && addedServices.contains(item.id))
                 }

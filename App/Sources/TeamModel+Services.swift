@@ -124,9 +124,15 @@ extension TeamModel {
     }
 
     func signOutOAuth(for endpointID: String) {
+        let priorSession = ProviderOAuthStore.loadSession(for: endpointID)
         ProviderOAuthStore.clear(for: endpointID)
         if let endpoint = settings.endpoints.first(where: { $0.id == endpointID }) {
             Self.discardCredential(Self.credentialSnapshot(endpoint))
+        }
+        if let priorSession, priorSession.providerKind == ChatGPTOAuthContract.providerKind {
+            Task.detached(priority: .utility) {
+                await ChatGPTOAuth.revokeBestEffort(session: priorSession)
+            }
         }
         objectWillChange.send()
     }
@@ -218,10 +224,16 @@ extension TeamModel {
     }
 
     func removeEndpoint(_ id: String) {
+        let priorSession = ProviderOAuthStore.loadSession(for: id)
         let removed = settings.endpoints.filter { $0.id == id }
         let remaining = settings.endpoints.filter { $0.id != id }
         ProviderOAuthStore.clear(for: id)
         Self.discardCredentials(from: removed, keeping: remaining)
+        if let priorSession, priorSession.providerKind == ChatGPTOAuthContract.providerKind {
+            Task.detached(priority: .utility) {
+                await ChatGPTOAuth.revokeBestEffort(session: priorSession)
+            }
+        }
         applyRemovedEndpoint(id)
     }
 
@@ -268,11 +280,17 @@ extension TeamModel {
                 self.applyRemovedEndpoint(id)
             }
             let remaining = self.settings.endpoints
-            await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            let priorSession: ProviderOAuthSession? = await withCheckedContinuation { continuation in
                 Self.endpointEditQueue.async {
+                    let loaded = ProviderOAuthStore.loadSession(for: id)
                     ProviderOAuthStore.clear(for: id)
                     Self.discardCredentials(from: removed, keeping: remaining)
-                    continuation.resume()
+                    continuation.resume(returning: loaded)
+                }
+            }
+            if let priorSession, priorSession.providerKind == ChatGPTOAuthContract.providerKind {
+                Task.detached(priority: .utility) {
+                    await ChatGPTOAuth.revokeBestEffort(session: priorSession)
                 }
             }
             return true

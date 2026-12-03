@@ -29,6 +29,8 @@ struct ProviderOAuthConfig: Codable, Equatable, Sendable {
     var callbackMode: ProviderOAuthCallbackMode
     var loopbackPort: Int?
     var callbackPath: String
+    var resource: String?
+    var requiredScope: String?
 
     init(
         authorizationURL: String,
@@ -37,7 +39,9 @@ struct ProviderOAuthConfig: Codable, Equatable, Sendable {
         scope: String = "",
         callbackMode: ProviderOAuthCallbackMode = .customScheme,
         loopbackPort: Int? = nil,
-        callbackPath: String = "/callback"
+        callbackPath: String = "/callback",
+        resource: String? = nil,
+        requiredScope: String? = nil
     ) {
         self.authorizationURL = authorizationURL.trimmingCharacters(in: .whitespacesAndNewlines)
         self.tokenURL = tokenURL.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -46,6 +50,10 @@ struct ProviderOAuthConfig: Codable, Equatable, Sendable {
         self.callbackMode = callbackMode
         self.loopbackPort = loopbackPort
         self.callbackPath = Self.normalizedPath(callbackPath)
+        let trimmedResource = resource?.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.resource = (trimmedResource?.isEmpty == false) ? trimmedResource : nil
+        let trimmedRequired = requiredScope?.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.requiredScope = (trimmedRequired?.isEmpty == false) ? trimmedRequired : nil
     }
 
     static func normalizedPath(_ raw: String) -> String {
@@ -83,6 +91,38 @@ struct ProviderOAuthSession: Codable, Equatable, Sendable {
     var signedInAt: Date
     var needsReauth: Bool
     var lastError: String?
+    var providerKind: String?
+    var idToken: String?
+    var subject: String?
+    var grantedScope: String?
+
+    init(
+        config: ProviderOAuthConfig,
+        accessToken: String,
+        refreshToken: String?,
+        expiresAt: Date?,
+        accountLabel: String?,
+        signedInAt: Date,
+        needsReauth: Bool,
+        lastError: String?,
+        providerKind: String? = nil,
+        idToken: String? = nil,
+        subject: String? = nil,
+        grantedScope: String? = nil
+    ) {
+        self.config = config
+        self.accessToken = accessToken
+        self.refreshToken = refreshToken
+        self.expiresAt = expiresAt
+        self.accountLabel = accountLabel
+        self.signedInAt = signedInAt
+        self.needsReauth = needsReauth
+        self.lastError = lastError
+        self.providerKind = providerKind
+        self.idToken = idToken
+        self.subject = subject
+        self.grantedScope = grantedScope
+    }
 
     enum CodingKeys: String, CodingKey {
         case config
@@ -93,6 +133,10 @@ struct ProviderOAuthSession: Codable, Equatable, Sendable {
         case signedInAt = "signed_in_at"
         case needsReauth = "needs_reauth"
         case lastError = "last_error"
+        case providerKind = "provider_kind"
+        case idToken = "id_token"
+        case subject
+        case grantedScope = "granted_scope"
     }
 
     func isExpiring(now: Date = Date(), skew: TimeInterval = 90) -> Bool {
@@ -109,6 +153,8 @@ struct ProviderOAuthMeta: Codable, Equatable, Sendable {
     var callbackMode: ProviderOAuthCallbackMode
     var signedInAt: Date
     var lastError: String?
+    var providerKind: String?
+    var grantedScope: String?
 
     init(from session: ProviderOAuthSession) {
         accountLabel = session.accountLabel
@@ -117,6 +163,8 @@ struct ProviderOAuthMeta: Codable, Equatable, Sendable {
         callbackMode = session.config.callbackMode
         signedInAt = session.signedInAt
         lastError = session.lastError
+        providerKind = session.providerKind
+        grantedScope = session.grantedScope
     }
 }
 
@@ -257,6 +305,15 @@ enum ProviderPKCEOAuth {
         let refreshToken: String?
         let expiresAt: Date?
         let accountLabel: String?
+        let idToken: String?
+        let scope: String?
+    }
+
+    nonisolated static func scopeMatches(required: String?, granted: String?) -> Bool {
+        guard let required, !required.isEmpty else { return true }
+        guard let granted, !granted.isEmpty else { return false }
+        let grantedSet = Set(granted.split(whereSeparator: \.isWhitespace).map(String.init))
+        return required.split(whereSeparator: \.isWhitespace).allSatisfy { grantedSet.contains(String($0)) }
     }
 
     private nonisolated static let refreshGate = SessionTokenGate()
@@ -394,6 +451,7 @@ enum ProviderPKCEOAuth {
             let expiresIn: Int?
             let refreshToken: String?
             let idToken: String?
+            let scope: String?
             let error: String?
             let errorDescription: String?
 
@@ -403,6 +461,7 @@ enum ProviderPKCEOAuth {
                 case expiresIn = "expires_in"
                 case refreshToken = "refresh_token"
                 case idToken = "id_token"
+                case scope
                 case error
                 case errorDescription = "error_description"
             }
@@ -436,7 +495,16 @@ enum ProviderPKCEOAuth {
         }
         let label = decoded.idToken.flatMap(extractAccountLabel(fromJWT:))
             ?? extractAccountLabel(fromJWT: access)
-        return TokenPayload(accessToken: access, refreshToken: cleanRefresh, expiresAt: expiresAt, accountLabel: label)
+        let cleanIDToken = decoded.idToken?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanScope = decoded.scope?.trimmingCharacters(in: .whitespacesAndNewlines)
+        return TokenPayload(
+            accessToken: access,
+            refreshToken: cleanRefresh,
+            expiresAt: expiresAt,
+            accountLabel: label,
+            idToken: (cleanIDToken?.isEmpty == false) ? cleanIDToken : nil,
+            scope: (cleanScope?.isEmpty == false) ? cleanScope : nil
+        )
     }
 
     nonisolated static func extractAccountLabel(fromJWT token: String) -> String? {
@@ -576,6 +644,10 @@ enum ProviderPKCEOAuth {
             return nil
         }
         if current.needsReauth || ProviderOAuthStore.meta(for: endpoint.id)?.needsReauth == true { return nil }
+        if !scopeMatches(required: current.config.requiredScope, granted: current.grantedScope) {
+            ProviderOAuthStore.markNeedsReauth(L.t("services.chatgptPlanScopeRequired"), for: endpoint.id)
+            return nil
+        }
         if !current.isExpiring() { return current.accessToken }
         guard let refresh = current.refreshToken, !refresh.isEmpty else {
             ProviderOAuthStore.markNeedsReauth(L.t("services.oauthTokenExpired"), for: endpoint.id)
@@ -611,11 +683,15 @@ enum ProviderPKCEOAuth {
                     request.httpShouldHandleCookies = false
                     request.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
                     request.setValue("application/json", forHTTPHeaderField: "Accept")
-                    request.httpBody = formEncodedBody([
+                    var formPairs: [(String, String)] = [
                         ("grant_type", "refresh_token"),
                         ("refresh_token", latestRefresh),
                         ("client_id", latest.config.clientID),
-                    ])
+                    ]
+                    if let resource = latest.config.resource, !resource.isEmpty {
+                        formPairs.append(("resource", resource))
+                    }
+                    request.httpBody = formEncodedBody(formPairs)
                     let (data, response) = try await session.data(for: request, delegate: OAuthRedirectGuard())
                     guard let http = response as? HTTPURLResponse else {
                         throw Failure.tokenExchangeFailed(L.t("services.oauthInvalidTokenResponse"))
@@ -638,8 +714,16 @@ enum ProviderPKCEOAuth {
                     var updated = latest
                     updated.accessToken = payload.accessToken
                     if let rotated = payload.refreshToken { updated.refreshToken = rotated }
+                    if let newIDToken = payload.idToken { updated.idToken = newIDToken }
+                    if let newScope = payload.scope { updated.grantedScope = newScope }
                     updated.expiresAt = payload.expiresAt
                     if let label = payload.accountLabel { updated.accountLabel = label }
+                    if !scopeMatches(required: updated.config.requiredScope, granted: updated.grantedScope) {
+                        try? gate.withCurrentEpoch(epoch) { _ in
+                            ProviderOAuthStore.markNeedsReauthInsideEpoch(L.t("services.chatgptPlanScopeRequired"), for: endpointID)
+                        }
+                        throw Failure.tokenExchangeFailed(L.t("services.chatgptPlanScopeRequired"))
+                    }
                     updated.needsReauth = false
                     updated.lastError = nil
                     try gate.withCurrentEpoch(epoch) { _ in

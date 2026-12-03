@@ -1,5 +1,16 @@
 # 现状与交接
 
+## ChatGPT 官方订阅登录（SIWC）正式融入模型服务（12-03，`batch-0.38`）
+
+- **审计 PR #137 并正式生产化接入**：基于 PR #137 的 OpenAI Sign in with ChatGPT（Token Sharing for Open Source）两步授权规范，修复原原型存在的 6 项生产问题后正式融入 Clio 模型服务体系（移除了未集成的 `#if DEBUG` 独立原型页与 `Spikes/`）：
+  1. 全链路接入 `NetworkRuntime` 代理路由、`OAuthRedirectGuard` 禁止重定向与 `URLAccessPurpose.oauthEndpoint` 私网/Fake-IP 诊断（不再绕过应用内代理）。
+  2. 统一接入 `ProviderOAuthStore`（`Vault` 本机钥匙串存储、不进云备份、`UserDefaults` 非密钥展示元数据）与 `SessionTokenGate` 单飞刷新锁，补齐刷新请求必带 `resource=https://api.openai.com/v1` 与必选 `chatgpt.tokens.use.direct` scope 校验。
+  3. 修复钥匙串冷启动读错永久锁死界面的隐患；修复断开连接后被旧 `subject` 卡死无法换号的问题；`invalid_client` 自动清除本机注册缓存便于重登恢复；登出及删除服务时后台尽最大努力调用 OpenAI OIDC 发现的 `revocation_endpoint`（严校验 `https://auth.openai.com`）。
+  4. 升级 `OpenAIResponsesProvider.parseCatalog` 与 `catalog()`，同时兼容标准平台 `data[].id` 与 ChatGPT 官方 `models[].slug`（过滤 `visibility == "list"`、保留官方排序并自动带入 `display_name` 友好名称），补齐 `Accept: text/event-stream`。
+  5. 入口与界面：`Services.swift` 新增 `chatgpt` 预设（`oauthOnly: true`，不破坏既有 `openai` 域名映射）；`AddServiceSheet` 置顶「使用 ChatGPT 登录」卡片；新增纸墨风格两步登录页 `ChatGPTOAuthSheet`（含可折叠的本机 Safari 回调自测与重置注册）；`ServicePage` 锁定官方地址 `https://api.openai.com/v1` 防令牌外发，登出后直接展示重登入口而非密钥框。
+  6. 补齐单测：`App/Tests/ChatGPTOAuthTests.swift`（回调/授权 URL/真实 RSA-2048 RS256 JWKS 验签与防篡改/老 OAuth 会话向后兼容）与 `AgentKit/Tests/AgentKitTests/PR2BEngineTests.swift`（SIWC `models[]` 目录解析）。
+- **同期已合入 PR**：PR #133（CI 复用发试签直链）、PR #134（互动图表控件状态保留）、PR #135（正文状态墨点球）、PR #136（闲聊发送修复与思考档位触感）均已合入 `batch-0.38`。
+
 ## 0.38 正文状态墨点球
 
 - 聊天状态行采用定稿的墨点球。等待、思考、查找、执行、写作、协作与待确认跟随实际事件，成功、停止和失败收束成各自造型。切换对话页或开始下一轮时清理上一轮的收束状态。

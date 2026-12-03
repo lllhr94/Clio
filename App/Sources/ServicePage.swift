@@ -18,6 +18,7 @@ struct ServicePage: View {
     @State private var managingModels = false
     @State private var showAdvanced = false
     @State private var showingPKCE = false
+    @State private var showingChatGPTOAuth = false
     @State private var editing: String?
     @State private var removing = false
     @State private var deleted = false
@@ -140,6 +141,13 @@ struct ServicePage: View {
         .sheet(isPresented: $showingPKCE) {
             if let endpoint {
                 ProviderPKCEOAuthSheet(team: team, existingEndpoint: endpoint) {
+                    oauthRevision &+= 1
+                }
+            }
+        }
+        .sheet(isPresented: $showingChatGPTOAuth) {
+            if let endpoint {
+                ChatGPTOAuthSheet(team: team, existingEndpoint: endpoint) {
                     oauthRevision &+= 1
                 }
             }
@@ -398,11 +406,16 @@ struct ServicePage: View {
 
     // MARK: 2. Upfront Connection & Key / OAuth Auth Card
 
+    private func isChatGPTOAuth(_ endpoint: Endpoint, meta: ProviderOAuthMeta?) -> Bool {
+        meta?.providerKind == ChatGPTOAuthContract.providerKind || endpoint.service == "chatgpt"
+    }
+
     private func connectionAndAuthCard(_ endpoint: Endpoint) -> some View {
         let _ = oauthRevision
         let oauthMeta = ProviderOAuthStore.meta(for: endpoint.id)
+        let isChatGPT = isChatGPTOAuth(endpoint, meta: oauthMeta)
         return VStack(alignment: .leading, spacing: Ink.Space.s) {
-            SectionTitle(oauthMeta != nil ? L.t("services.oauthAccountSection") : L.t("settings.connectionAndKey"))
+            SectionTitle((oauthMeta != nil || isChatGPT) ? L.t("services.oauthAccountSection") : L.t("settings.connectionAndKey"))
             VStack(alignment: .leading, spacing: Ink.Space.m) {
                 stackedField(L.t("servicePage.nameLabel")) {
                     TextField(L.t("servicePage.nameLabel"), text: $name)
@@ -414,18 +427,25 @@ struct ServicePage: View {
 
                 stackedField(L.t("servicePage.addressLabel")) {
                     VStack(alignment: .leading, spacing: Ink.Space.s) {
-                        TextField("https://…", text: $address)
-                            .font(Ink.mono(Ink.Size.sub))
-                            .keyboardType(.URL)
-                            .textInputAutocapitalization(.never)
-                            .autocorrectionDisabled()
-                            .onSubmit { Task { await save(endpoint) } }
+                        if isChatGPT {
+                            twoToneResolvedPath(endpoint)
+                            Text(L.t("services.chatgptAddressLocked"))
+                                .font(.system(size: Ink.Size.micro))
+                                .foregroundStyle(Ink.inkFaint)
+                        } else {
+                            TextField("https://…", text: $address)
+                                .font(Ink.mono(Ink.Size.sub))
+                                .keyboardType(.URL)
+                                .textInputAutocapitalization(.never)
+                                .autocorrectionDisabled()
+                                .onSubmit { Task { await save(endpoint) } }
 
-                        if let service, service.addresses.count > 1 {
-                            regionPills(service: service, endpoint: endpoint)
+                            if let service, service.addresses.count > 1 {
+                                regionPills(service: service, endpoint: endpoint)
+                            }
+
+                            twoToneResolvedPath(endpoint)
                         }
-
-                        twoToneResolvedPath(endpoint)
                     }
                 }
 
@@ -433,12 +453,35 @@ struct ServicePage: View {
 
                 if let oauthMeta {
                     oauthAccountBlock(endpoint, meta: oauthMeta)
+                } else if isChatGPT {
+                    chatgptSignedOutBlock
                 } else {
                     apiKeyBlock(endpoint)
                 }
             }
             .padding(Ink.Space.l)
             .paperCard()
+        }
+    }
+
+    private var chatgptSignedOutBlock: some View {
+        VStack(alignment: .leading, spacing: Ink.Space.m) {
+            Text(L.t("services.chatgptSignedOutNote"))
+                .font(Ink.footnote)
+                .foregroundStyle(Ink.inkSoft)
+                .fixedSize(horizontal: false, vertical: true)
+            Button {
+                Haptics.light()
+                showingChatGPTOAuth = true
+            } label: {
+                Label(L.t("services.chatgptTitle"), systemImage: "person.badge.key")
+                    .font(.system(size: Ink.Size.small, weight: .semibold))
+                    .foregroundStyle(Ink.accent)
+                    .padding(.horizontal, Ink.Space.m)
+                    .frame(height: 36 * UIScale.factor)
+                    .background(Ink.accentWash, in: Capsule())
+            }
+            .buttonStyle(PressStyle(haptic: false, grow: 4))
         }
     }
 
@@ -477,7 +520,16 @@ struct ServicePage: View {
     }
 
     private func oauthAccountBlock(_ endpoint: Endpoint, meta: ProviderOAuthMeta) -> some View {
-        VStack(alignment: .leading, spacing: Ink.Space.m) {
+        let isChatGPT = isChatGPTOAuth(endpoint, meta: meta)
+        let subtitle: String
+        if meta.needsReauth {
+            subtitle = meta.lastError ?? L.t("services.oauthReauthNeeded")
+        } else if isChatGPT {
+            subtitle = L.t("services.chatgptPlanAuthorized")
+        } else {
+            subtitle = meta.callbackMode.title
+        }
+        return VStack(alignment: .leading, spacing: Ink.Space.m) {
             HStack(spacing: Ink.Space.s) {
                 Circle()
                     .fill(meta.needsReauth ? Ink.warn : Ink.ok)
@@ -487,7 +539,7 @@ struct ServicePage: View {
                         .font(.system(size: Ink.Size.sub, weight: .semibold))
                         .foregroundStyle(Ink.ink)
                         .lineLimit(1)
-                    Text(meta.needsReauth ? (meta.lastError ?? L.t("services.oauthReauthNeeded")) : meta.callbackMode.title)
+                    Text(subtitle)
                         .font(.system(size: Ink.Size.micro))
                         .foregroundStyle(meta.needsReauth ? Ink.warn : Ink.inkFaint)
                 }
@@ -497,16 +549,20 @@ struct ServicePage: View {
             HStack(spacing: Ink.Space.s) {
                 Button {
                     Haptics.light()
-                    showingPKCE = true
+                    if isChatGPT {
+                        showingChatGPTOAuth = true
+                    } else {
+                        showingPKCE = true
+                    }
                 } label: {
                     Label(L.t("services.oauthReauthorize"), systemImage: "arrow.triangle.2.circlepath")
                         .font(.system(size: Ink.Size.small, weight: .semibold))
                         .foregroundStyle(Ink.accent)
                         .padding(.horizontal, Ink.Space.m)
-                        .frame(height: 32 * UIScale.factor)
+                        .frame(height: 36 * UIScale.factor)
                         .background(Ink.accentWash, in: Capsule())
                 }
-                .buttonStyle(PressStyle(haptic: false))
+                .buttonStyle(PressStyle(haptic: false, grow: 4))
 
                 Button(role: .destructive) {
                     Haptics.light()
@@ -519,10 +575,10 @@ struct ServicePage: View {
                         .font(.system(size: Ink.Size.small, weight: .medium))
                         .foregroundStyle(Ink.stop)
                         .padding(.horizontal, Ink.Space.m)
-                        .frame(height: 32 * UIScale.factor)
+                        .frame(height: 36 * UIScale.factor)
                         .background(Ink.stopWash, in: Capsule())
                 }
-                .buttonStyle(PressStyle(haptic: false))
+                .buttonStyle(PressStyle(haptic: false, grow: 4))
             }
         }
     }

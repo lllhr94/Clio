@@ -56,6 +56,8 @@ struct Service: Identifiable, Equatable {
     var keyless = false
     /// Default fallback token when `keyless` is true and the user leaves the key blank (e.g. `"magpie"`).
     var defaultKey: String? = nil
+    /// Connected exclusively through a dedicated official OAuth flow rather than an API key form.
+    var oauthOnly = false
 
     var category: Category { custom ? .customAndLocal : group }
     var group: Category = .recommended
@@ -66,6 +68,7 @@ struct Service: Identifiable, Equatable {
         "magpie": "usemagpie.ai",
         "deepseek": "deepseek.com", "kimi": "kimi.com", "qwen": "tongyi.aliyun.com", "glm": "bigmodel.cn",
         "doubao": "doubao.com", "siliconflow": "siliconflow.cn", "minimax": "minimaxi.com", "openai": "openai.com",
+        "chatgpt": "openai.com",
         "claude": "claude.ai", "gemini": "gemini.google.com", "grok": "grok.com", "openrouter": "openrouter.ai",
         "zhipu-coding": "bigmodel.cn", "minimax-coding": "minimaxi.com", "stepfun": "stepfun.com",
         "modelscope": "modelscope.cn", "opencode-go": "opencode.ai", "aihubmix": "aihubmix.com", "kimi-code": "kimi.com",
@@ -122,6 +125,10 @@ struct Service: Identifiable, Equatable {
                 addresses: [Address(label: "官方", url: "https://api.openai.com/v1")],
                 keyPage: "https://platform.openai.com/api-keys", style: .effort,
                 suggested: [], many: true),
+        Service(id: "chatgpt", name: "ChatGPT", note: "用 ChatGPT 订阅账号官方登录（Plus / Pro 套餐额度）", kind: .openaiResponses,
+                addresses: [Address(label: "官方", url: "https://api.openai.com/v1")],
+                keyPage: "https://chatgpt.com", style: .effort,
+                suggested: [], many: true, oauthOnly: true),
         Service(id: "claude", name: "Claude", note: "Anthropic；国内要能连外网", kind: .anthropic,
                 addresses: [Address(label: "官方", url: "https://api.anthropic.com")],
                 keyPage: "https://console.anthropic.com/settings/keys", style: .none,

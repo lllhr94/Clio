@@ -10,6 +10,7 @@ struct AddServiceSheet: View {
     @State private var detent: PresentationDetent = .large
     @State private var destination: SetupRoute?
     @State private var magpieKind: Endpoint.Kind = .openaiResponses
+    @State private var showingChatGPT = false
     @State private var showingPKCE = false
 
     private struct SetupRoute: Identifiable, Hashable {
@@ -29,6 +30,14 @@ struct AddServiceSheet: View {
             || cleanSearch.contains("喜鹊")
     }
 
+    private var showsChatGPTCard: Bool {
+        if cleanSearch.isEmpty { return true }
+        return "chatgpt openai plus pro 订阅 套餐 oauth 登录".contains(cleanSearch)
+            || cleanSearch.contains("chatgpt")
+            || cleanSearch.contains("openai")
+            || cleanSearch.contains("plus")
+    }
+
     private var showsPKCECard: Bool {
         if cleanSearch.isEmpty { return true }
         return "oauth pkce 登录 账号 浏览器 回调".contains(cleanSearch)
@@ -39,10 +48,10 @@ struct AddServiceSheet: View {
     private var filteredPresets: [Service] {
         let pool: [Service]
         if cleanSearch.isEmpty {
-            pool = Service.catalog.filter { $0.category == category && $0.id != "magpie" }
+            pool = Service.catalog.filter { $0.category == category && $0.id != "magpie" && !$0.oauthOnly }
         } else {
             pool = Service.catalog.filter { item in
-                guard item.id != "magpie" else { return false }
+                guard item.id != "magpie", !item.oauthOnly else { return false }
                 return item.name.lowercased().contains(cleanSearch)
                     || item.note.lowercased().contains(cleanSearch)
                     || item.id.lowercased().contains(cleanSearch)
@@ -63,6 +72,9 @@ struct AddServiceSheet: View {
                 VStack(alignment: .leading, spacing: Ink.Space.m) {
                     if showsFeaturedMagpie, let magpie = Service.byID["magpie"] {
                         magpieGatewayCard(magpie)
+                    }
+                    if showsChatGPTCard {
+                        chatgptOAuthCard
                     }
                     if showsPKCECard {
                         oauthPKCECard
@@ -99,6 +111,9 @@ struct AddServiceSheet: View {
                         .navigationTitle(service.name)
                         .navigationBarTitleDisplayMode(.inline)
                 }
+            }
+            .sheet(isPresented: $showingChatGPT) {
+                ChatGPTOAuthSheet(team: team, existingEndpoint: nil, onDone: onDone)
             }
             .sheet(isPresented: $showingPKCE) {
                 ProviderPKCEOAuthSheet(team: team, existingEndpoint: nil, onDone: onDone)
@@ -171,6 +186,44 @@ struct AddServiceSheet: View {
         .padding(.leading, Ink.Space.s)
         .padding(.trailing, Ink.Space.l)
         .paperCard()
+    }
+
+    private var chatgptOAuthCard: some View {
+        Button {
+            Haptics.light()
+            showingChatGPT = true
+        } label: {
+            HStack(spacing: Ink.Space.m) {
+                Capsule(style: .continuous)
+                    .fill(Ink.ok)
+                    .frame(width: 3.5 * UIScale.factor)
+                    .padding(.vertical, Ink.Space.xs)
+                if let chatgpt = Service.byID["chatgpt"] {
+                    ServiceIcon(service: chatgpt, size: Kit.badge)
+                } else {
+                    IconBadge(symbol: "sparkles", tint: Ink.Tile.accent)
+                }
+                VStack(alignment: .leading, spacing: Ink.Space.xs / 2) {
+                    Text(L.t("services.chatgptTitle"))
+                        .font(.system(size: Ink.Size.sub, weight: .semibold))
+                        .foregroundStyle(Ink.ink)
+                        .lineLimit(1)
+                    Text(L.t("services.chatgptSubtitle"))
+                        .font(.system(size: Ink.Size.micro))
+                        .foregroundStyle(Ink.inkSoft)
+                        .lineLimit(1)
+                }
+                Spacer(minLength: Ink.Space.xs)
+                Kit.chevron
+            }
+            .padding(.vertical, Ink.Space.m)
+            .padding(.leading, Ink.Space.s)
+            .padding(.trailing, Ink.Space.l)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .paperCard()
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(PressStyle())
     }
 
     private var oauthPKCECard: some View {
