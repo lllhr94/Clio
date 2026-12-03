@@ -511,7 +511,7 @@ final class ChatListViewController: UIViewController, UICollectionViewDelegate, 
                 (cell as? ChatLiveToolTailCell)?.stopObserving()
             }
         }
-        pendingVisualTransfer = nil
+        discardPendingVisualTransfer()
         pendingRevealTransfers.removeAll()
         settlingRevealID = nil
         lastKnownRevealLimit = nil
@@ -1400,9 +1400,18 @@ final class ChatListViewController: UIViewController, UICollectionViewDelegate, 
     }
 
     private var pendingSelectionTransfers: [String: ChatProseSelectionSnapshot] = [:]
-    private var pendingVisualTransfer: (id: String, blocks: [Int: ChatVisualBlockView])?
+    private var pendingVisualTransfer: (id: String, token: UUID, blocks: [Int: ChatVisualBlockView])?
     private var pendingRevealTransfers: [String: ChatRevealHandoff] = [:]
     private var settlingRevealID: String?
+
+    private func discardPendingVisualTransfer() {
+        guard let transfer = pendingVisualTransfer else { return }
+        pendingVisualTransfer = nil
+        for block in transfer.blocks.values {
+            block.resetForReuse()
+            block.removeFromSuperview()
+        }
+    }
 
     private func makeAssistantCallbacks(lineID: String) -> ChatAssistantCell.Callbacks {
         ChatAssistantCell.Callbacks(
@@ -1796,7 +1805,7 @@ final class ChatListViewController: UIViewController, UICollectionViewDelegate, 
         expandedLookbackIDs.removeAll()
         unfoldedCodeSlices.removeAll()
         pendingSelectionTransfers.removeAll()
-        pendingVisualTransfer = nil
+        discardPendingVisualTransfer()
         pendingRevealTransfers.removeAll()
         settlingRevealID = nil
         lastKnownRevealLimit = nil
@@ -2181,14 +2190,12 @@ final class ChatListViewController: UIViewController, UICollectionViewDelegate, 
                 collectionView.cellForItem(at: IndexPath(item: 0, section: $0)) as? ChatAssistantCell
             }
             if let blocks = liveCell?.takeInteractiveVisuals(), !blocks.isEmpty {
-                pendingVisualTransfer = (targetBotID, blocks)
+                discardPendingVisualTransfer()
+                let token = UUID()
+                pendingVisualTransfer = (targetBotID, token, blocks)
                 DispatchQueue.main.async { [weak self] in
-                    guard let self, self.pendingVisualTransfer?.id == targetBotID else { return }
-                    self.pendingVisualTransfer?.blocks.values.forEach {
-                        $0.resetForReuse()
-                        $0.removeFromSuperview()
-                    }
-                    self.pendingVisualTransfer = nil
+                    guard let self, self.pendingVisualTransfer?.token == token else { return }
+                    self.discardPendingVisualTransfer()
                 }
             }
             if let snap = liveCell?.currentProseSelectionSnapshot() {
@@ -3679,7 +3686,7 @@ final class ChatListViewController: UIViewController, UICollectionViewDelegate, 
     private func revealSettlingAssistantCellsImmediately() {
         settlingRevealID = nil
         lastKnownRevealLimit = nil
-        pendingVisualTransfer = nil
+        discardPendingVisualTransfer()
         pendingRevealTransfers.removeAll()
         for cell in collectionView.visibleCells {
             (cell as? ChatAssistantCell)?.revealAll()
