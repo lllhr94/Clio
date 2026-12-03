@@ -322,6 +322,7 @@ extension ChatPage {
                 let found = meta?.urls ?? []
                 if let shown = writing {
                     StreamingProse(text: String(line.text.prefix(shown)))
+                        .environment(\.inlineWidgetScope, InlineWidgetScope(book: chat.inlineWidgetControls, reply: line.id))
                 } else {
                     // Long-press selects words (across paragraphs); what the old long-press menu had is behind ⋯ under the reply.
                     // When the sources row is under it, a 「来源：」 list the model wrote at the end is not shown twice.
@@ -331,6 +332,7 @@ extension ChatPage {
                     if let note = looked.note { LookbackLine(text: note) }
                     SelectableProse(text: looked.rest)
                         .equatable()
+                        .environment(\.inlineWidgetScope, InlineWidgetScope(book: chat.inlineWidgetControls, reply: line.id))
                 }
                 if let meta, !found.isEmpty {
                     SourcesRow(urls: found, titles: meta.titles) { url in
@@ -905,10 +907,12 @@ struct ChatSettledRowView: View, Equatable {
             }
             if isFreshWriting {
                 ChatFreshProseView(fullText: line.text, stream: chat.stream)
+                    .environment(\.inlineWidgetScope, InlineWidgetScope(book: chat.inlineWidgetControls, reply: line.id))
             } else {
                 if let lookbackNote { LookbackLine(text: lookbackNote) }
                 SelectableProse(text: lookbackRest, entryID: line.id)
                     .equatable()
+                    .environment(\.inlineWidgetScope, InlineWidgetScope(book: chat.inlineWidgetControls, reply: line.id))
             }
             if !isFreshWriting, let meta = lineMeta, !meta.urls.isEmpty {
                 SourcesRow(urls: meta.urls, titles: meta.titles) { url in
@@ -1078,6 +1082,10 @@ private struct ChatLiveProseSlot: View {
     var body: some View {
         if chat.hasStreaming {
             StreamingProse(text: stream.text)
+                .environment(
+                    \.inlineWidgetScope,
+                    InlineWidgetScope(book: chat.inlineWidgetControls, reply: "streaming-\(stream.generation)")
+                )
                 .id(stream.generation)
                 .id("streaming")
         }
