@@ -49,8 +49,12 @@ public enum Prose {
     }
 
     public static func parse(_ text: String, streaming: Bool = false) -> [Block] {
+        parse(text, streaming: streaming, syntheticCloser: false)
+    }
+
+    private static func parse(_ text: String, streaming: Bool, syntheticCloser: Bool) -> [Block] {
         var lines = text.replacingOccurrences(of: "\r\n", with: "\n").components(separatedBy: "\n")[...]
-        return parse(&lines, streaming: streaming)
+        return parse(&lines, streaming: streaming, syntheticCloser: syntheticCloser)
     }
 
     /// Tail repair may withhold the next Markdown line along with its leading newline.
@@ -62,12 +66,22 @@ public enum Prose {
            source.utf8.starts(with: repaired.utf8) {
             return parse(repaired + "\n", streaming: true)
         }
+        if repaired.utf8.count > source.utf8.count {
+            let addition = String(decoding: repaired.utf8.dropFirst(source.utf8.count), as: UTF8.self)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            if let marker = fence(addition), isClosingFence(addition, marker: marker.char, count: marker.count),
+               repaired.utf8.starts(with: source.utf8) {
+                return parse(repaired, streaming: true, syntheticCloser: true)
+            }
+        }
         return parse(repaired, streaming: true)
     }
 
     // MARK: Lines
 
-    private static func parse(_ lines: inout ArraySlice<String>, depth: Int = 0, streaming: Bool = false) -> [Block] {
+    private static func parse(
+        _ lines: inout ArraySlice<String>, depth: Int = 0, streaming: Bool = false, syntheticCloser: Bool = false
+    ) -> [Block] {
         var blocks: [Block] = []
         var paragraph: [String] = []
         var orphanedVisualFence: (marker: Character, count: Int)?
@@ -79,6 +93,8 @@ public enum Prose {
         }
 
         while let line = lines.first {
+            // An inserted closer can close ordinary code for display. It cannot open a new block.
+            if syntheticCloser && lines.count == 1 { break }
             let trimmed = line.trimmingCharacters(in: .whitespaces)
 
             if trimmed.isEmpty {
@@ -118,7 +134,7 @@ public enum Prose {
 
             if let orphan = orphanedVisualFence,
                isClosingFence(trimmed, marker: orphan.marker, count: orphan.count),
-               isLoneLegacyCloser(in: lines, marker: orphan.marker, count: orphan.count) {
+               isLoneLegacyCloser(in: syntheticCloser ? lines.dropLast() : lines, marker: orphan.marker, count: orphan.count) {
                 flush()
                 blocks.append(.paragraph(line))
                 orphanedVisualFence = nil
@@ -148,12 +164,13 @@ public enum Prose {
 
             if let opener = fence(trimmed),
                InlineVisualDetector.isCanvasFence(opener.language) || opener.language.lowercased() == "html" {
-                let bodyLines = lines.dropFirst()
+                let bodyLines = syntheticCloser ? lines.dropFirst().dropLast() : lines.dropFirst()
                 let (boundary, closer) = legacyCanvasBoundary(in: bodyLines, marker: opener.char, count: opener.count)
                 let prefix = bodyLines[..<boundary]
                 let markedHTML = opener.language.lowercased() == "html"
                     && InlineVisualDetector.isOptedIn(prefix.joined(separator: "\n"))
                 if InlineVisualDetector.isCanvasFence(opener.language) || markedHTML {
+                    orphanedVisualFence = nil
                     if let closer, streaming && lines.index(after: closer) == lines.endIndex {
                         flush()
                         blocks.append(.code(language: opener.language, text: prefix.joined(separator: "\n"), closed: false))
@@ -321,6 +338,7 @@ public enum Prose {
     ) -> (end: Int, closer: Int?) {
         var markdownStart: Int?
         var previousBlank = false
+        var previousContent = ""
         for index in lines.indices {
             let line = lines[index]
             let trimmed = line.trimmingCharacters(in: .whitespaces)
@@ -339,9 +357,15 @@ public enum Prose {
             }
             if markdownStart == nil, previousBlank,
                heading(trimmed) != nil || item(line) != nil || trimmed.hasPrefix("> ") {
+                // After a complete piece of markup, recovered Markdown stays visible even
+                // while the opening delimiter of a later unlabeled code block is arriving.
+                if previousContent.range(of: #"(?:</[A-Za-z][A-Za-z0-9:-]*\s*>|/>)$"#, options: .regularExpression) != nil {
+                    return (index, nil)
+                }
                 markdownStart = index
             }
             previousBlank = trimmed.isEmpty
+            if !previousBlank { previousContent = trimmed }
         }
         return (markdownStart ?? lines.endIndex, nil)
     }

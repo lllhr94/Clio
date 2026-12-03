@@ -103,6 +103,19 @@ final class ProseVisualTests: XCTestCase {
             .heading(level: 2, text: "后文"),
             .code(language: "", text: "普通代码", closed: true),
         ])
+        let prefix = "```clio-card\n<section>图表</section>\n\n## 后文\n\n保留这段。\n\n"
+        for rest in ["", "```", "```\n", "```\n普通代码\n", "```\n普通代码\n```\n"] {
+            let raw = prefix + rest
+            for repaired in [ProseStreamRepairCore.repair(raw).repaired, Prose.mend(raw)] {
+                let streamed = Prose.parseStreaming(raw, repaired: repaired)
+                XCTAssertEqual(streamed.dropFirst().prefix(2), [
+                    .heading(level: 2, text: "后文"), .paragraph("保留这段。"),
+                ][...])
+                if rest.hasSuffix("\n```\n") {
+                    XCTAssertEqual(streamed.last, .code(language: "", text: "普通代码", closed: true))
+                }
+            }
+        }
     }
 
     func testInlineVisualDetectorHandlesLayer2SVGHTMLMermaidAndPreservesCodeSnippets() {
