@@ -118,7 +118,6 @@ struct ChatPage: View {
     @State var idleMood = ChatIdleMood()
     @State var notice = ChatComposerNotice()
     @State var followState = ChatFollowState()
-    @State var workTimer = ChatWorkTimer()
     @State var bridge = ChatRowBridge()
     /// How many of the newest lines are drawn; 「更早的」 adds more.
     @State var shownCount = 60
@@ -327,19 +326,6 @@ struct ChatPage: View {
         guard doing != nil || waiting != nil else { return false }
         if let last = chat.lines.last, last.kind == .steps, last.live { return false }
         return !chat.hasStreaming || waiting != nil
-    }
-
-    /// What it is doing, in plain words, for the line under the conversation.
-    var liveWords: String? {
-        Live.words(doing, name: bot.name, waiting: waiting != nil)
-    }
-
-    var liveIcon: String {
-        if waiting != nil { return "seal" }
-        guard let doing else { return "ellipsis" }
-        let name = doing.split(separator: "：", maxSplits: 1).first.map(String.init) ?? doing
-        if doing.contains("：") { return Trace.icon(for: name) }
-        return doing == "正在回复" ? "pencil.line" : "sparkles"
     }
 
     /// Under the name: what it is doing while it works; otherwise this conversation's title, once one is written.
@@ -978,7 +964,6 @@ struct ChatPage: View {
             notice: notice,
             awayState: awayState,
             contextMetrics: contextMetrics,
-            workTimer: workTimer,
             finding: finding,
             multiSelectMode: multiSelectMode,
             historyInView: historyPage != nil,
@@ -1010,7 +995,6 @@ struct ChatPage: View {
                 setComposerFocused(false)
                 UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
             },
-            onToEnd: returnToLatest,
             onReturnToLatest: returnToLatest,
             onClearComposer: clearComposer,
             onListen: listen,
@@ -1061,7 +1045,6 @@ struct ChatPage: View {
             awayState: awayState,
             contextMetrics: contextMetrics,
             followState: followState,
-            workTimer: workTimer,
             usageOpen: usageOpen,
             isTyping: isComposerFocused,
             onStir: stir,
@@ -2022,11 +2005,6 @@ final class ChatViewportMetrics {
 }
 
 @MainActor @Observable
-final class ChatWorkTimer {
-    var since: Date?
-}
-
-@MainActor @Observable
 final class ChatDictationSlot {
     private(set) var instance: Dictation?
 
@@ -2273,7 +2251,6 @@ struct ChatConversationObservers: View {
     let awayState: ChatAwayState
     let contextMetrics: ChatContextMetrics
     let followState: ChatFollowState
-    let workTimer: ChatWorkTimer
 
     let usageOpen: Bool
     let isTyping: Bool
@@ -2299,9 +2276,6 @@ struct ChatConversationObservers: View {
             .frame(width: 0, height: 0)
             .allowsHitTesting(false)
             .accessibilityHidden(true)
-            .onChange(of: working, initial: true) { _, now in
-                workTimer.since = now ? (workTimer.since ?? Date()) : nil
-            }
             .onChange(of: working) { _, now in
                 onStir()
                 guard !now, chat.error == nil, chat.lines.last?.kind == .bot else { return }

@@ -14,30 +14,13 @@ extension ChatPage {
     // MARK: Dock: the cards above the composer
 
     /// The cards that can sit above the composer, the most pressing first.
-    enum DockCard: Hashable { case waiting, roam, working, away }
-
-    var dockCards: [DockCard] {
-        Self.dockCards(
-            team: team,
-            chatKey: chat.key,
-            waiting: waiting,
-            working: working,
-            liveWords: liveWords,
-            awayItems: awayState.items,
-            hasStreaming: chat.hasStreaming,
-            following: followState.following
-        )
-    }
+    enum DockCard: Hashable { case waiting, roam, away }
 
     static func dockCards(
         team: TeamModel,
         chatKey: String,
         waiting: Approval?,
-        working: Bool,
-        liveWords: String?,
-        awayItems: [Happening],
-        hasStreaming: Bool = false,
-        following: Bool = true
+        awayItems: [Happening]
     ) -> [DockCard] {
         var cards: [DockCard] = []
         if waiting != nil { cards.append(.waiting) }
@@ -45,23 +28,6 @@ extension ChatPage {
         if team.browser.handoff != nil, team.browser.handoffChat == nil || team.browser.handoffChat == chatKey { cards.append(.roam) }
         if !awayItems.isEmpty, waiting == nil { cards.append(.away) }
         return cards
-    }
-
-    var dock: some View {
-        ChatDockAreaView(
-            chat: chat,
-            team: team,
-            bot: bot,
-            awayState: awayState,
-            workTimer: workTimer,
-            calmPetMotion: calmPetMotion,
-            dockOpen: $dockOpen,
-            typing: $typing,
-            roaming: $roaming,
-            followState: followState,
-            onPresentApproval: { approval in presentApproval(approval) },
-            onToEnd: returnToLatest
-        )
     }
 
     var draftField: some View {
@@ -97,11 +63,9 @@ extension ChatPage {
             petPerch: petPerch,
             dictationSlot: dictationSlot,
             draftState: draftState,
-            followState: followState,
             notice: notice,
             awayState: awayState,
             contextMetrics: contextMetrics,
-            workTimer: workTimer,
             historyInView: historyPage != nil,
             largeText: largeText,
             confirmStop: confirmStop,
@@ -121,7 +85,6 @@ extension ChatPage {
             files: $files,
             importingFileCount: importingFileCount,
             onPresentApproval: { approval in presentApproval(approval) },
-            onToEnd: returnToLatest,
             onReturnToLatest: returnToLatest,
             onClearComposer: clearComposer,
             onListen: listen,
@@ -413,7 +376,6 @@ struct ChatBottomStackView<FindBar: View>: View {
     let notice: ChatComposerNotice
     let awayState: ChatAwayState
     let contextMetrics: ChatContextMetrics
-    let workTimer: ChatWorkTimer
 
     let finding: Bool
     var multiSelectMode: Bool = false
@@ -445,7 +407,6 @@ struct ChatBottomStackView<FindBar: View>: View {
 
     let onPresentApproval: (Approval) -> Void
     var onResignFocusForSheet: (() -> Void)? = nil
-    let onToEnd: () -> Void
     let onReturnToLatest: () -> Void
     let onClearComposer: () -> Void
     let onListen: () -> Void
@@ -577,11 +538,9 @@ struct ChatBottomStackView<FindBar: View>: View {
                             petPerch: petPerch,
                             dictationSlot: dictationSlot,
                             draftState: draftState,
-                            followState: followState,
                             notice: notice,
                             awayState: awayState,
                             contextMetrics: contextMetrics,
-                            workTimer: workTimer,
                             historyInView: historyInView,
                             largeText: largeText,
                             confirmStop: confirmStop,
@@ -602,7 +561,6 @@ struct ChatBottomStackView<FindBar: View>: View {
                             files: $files,
                             importingFileCount: importingFileCount,
                             onPresentApproval: onPresentApproval,
-                            onToEnd: onToEnd,
                             onReturnToLatest: onReturnToLatest,
                             onClearComposer: onClearComposer,
                             onListen: onListen,
@@ -895,11 +853,9 @@ struct ChatComposerBarView: View {
     let petPerch: PetPerch
     let dictationSlot: ChatDictationSlot
     let draftState: ChatDraft
-    let followState: ChatFollowState
     let notice: ChatComposerNotice
     let awayState: ChatAwayState
     let contextMetrics: ChatContextMetrics
-    let workTimer: ChatWorkTimer
 
     let historyInView: Bool
     let largeText: Bool
@@ -923,7 +879,6 @@ struct ChatComposerBarView: View {
     var importingFileCount: Int = 0
 
     let onPresentApproval: (Approval) -> Void
-    let onToEnd: () -> Void
     let onReturnToLatest: () -> Void
     let onClearComposer: () -> Void
     let onListen: () -> Void
@@ -943,7 +898,6 @@ struct ChatComposerBarView: View {
                 team: team,
                 bot: bot,
                 awayState: awayState,
-                workTimer: workTimer,
                 calmPetMotion: calmPetMotion,
                 viewportMetrics: viewportMetrics,
                 cardBudget: cardBudget,
@@ -951,9 +905,7 @@ struct ChatComposerBarView: View {
                 showingSubtasks: $showingSubtasks,
                 typing: typing,
                 roaming: $roaming,
-                followState: followState,
-                onPresentApproval: onPresentApproval,
-                onToEnd: onToEnd
+                onPresentApproval: onPresentApproval
             )
             ChatDictationProblemView(dictationSlot: dictationSlot)
             ChatComposerMainCard(
@@ -1003,7 +955,6 @@ private struct ChatDockAreaView: View {
     @ObservedObject var team: TeamModel
     let bot: BotInfo
     let awayState: ChatAwayState
-    let workTimer: ChatWorkTimer
     let calmPetMotion: Bool
     var viewportMetrics: ChatViewportMetrics? = nil
     var cardBudget: ChatDockCardBudget.Allocation? = nil
@@ -1012,26 +963,14 @@ private struct ChatDockAreaView: View {
     var showingSubtasks: Binding<Bool>? = nil
     let typing: Binding<Bool>
     @Binding var roaming: Bool
-    let followState: ChatFollowState
 
     let onPresentApproval: (Approval) -> Void
-    let onToEnd: () -> Void
 
     private var chatViewportHeight: CGFloat {
         viewportMetrics?.size.height ?? 0
     }
 
-    private var doing: String? { team.workDetail(for: chat.key).words }
-    private var working: Bool { doing != nil || chat.hasStreaming }
     private var waiting: Approval? { team.approvals.first { $0.chat == chat.key } }
-    private var liveWords: String? { Live.words(doing, name: bot.name, waiting: waiting != nil) }
-    private var liveIcon: String {
-        if waiting != nil { return "seal" }
-        guard let doing else { return "ellipsis" }
-        let name = doing.split(separator: "：", maxSplits: 1).first.map(String.init) ?? doing
-        if doing.contains("：") { return Trace.icon(for: name) }
-        return doing == "正在回复" ? "pencil.line" : "sparkles"
-    }
     private var petDockMotion: Animation {
         calmPetMotion ? .easeInOut(duration: 0.22) : Ink.Motion.unfold
     }
@@ -1040,11 +979,7 @@ private struct ChatDockAreaView: View {
             team: team,
             chatKey: chat.key,
             waiting: waiting,
-            working: working,
-            liveWords: liveWords,
-            awayItems: awayState.items,
-            hasStreaming: chat.hasStreaming,
-            following: followState.following
+            awayItems: awayState.items
         )
     }
 
@@ -1247,20 +1182,6 @@ private struct ChatDockAreaView: View {
             RoamSlip(browser: team.browser) {
                 typing.wrappedValue = false
                 roaming = true
-            }
-        case .working:
-            if let words = liveWords {
-                WorkingBar(
-                    words: words,
-                    icon: liveIcon,
-                    tools: team.toolCount[chat.key] ?? 0,
-                    since: workTimer.since ?? Date(),
-                    free: Grant.Preset.current == .free
-                ) {
-                    followState.following = true
-                    onToEnd()
-                }
-                .transition(.move(edge: .bottom).combined(with: .opacity))
             }
         case .away:
             ChatAwayCardView(team: team, awayState: awayState)

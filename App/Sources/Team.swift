@@ -140,6 +140,7 @@ final class TeamModel: ObservableObject {
             for key in Set(oldValue.keys).union(epochs.keys) where oldValue[key] != epochs[key] {
                 if compressionFailures[key] != nil { compressionFailures[key] = nil }
                 if toolOutputUndo[key] != nil { toolOutputUndo[key] = nil }
+                workDetails[key]?.clearFeedback()
             }
         }
     }
@@ -168,7 +169,16 @@ final class TeamModel: ObservableObject {
         fileprivate(set) var feedbackOwner: String?
         fileprivate(set) var feedbackToken: UUID?
         fileprivate(set) var feedbackPhase: ChatWorkFeedback.Phase = .preparing
+        @ObservationIgnored fileprivate var feedbackExpiry: Task<Void, Never>?
+
         init(_ words: String?) { self.words = words }
+
+        fileprivate func clearFeedback() {
+            feedbackExpiry?.cancel()
+            feedbackExpiry = nil
+            feedbackOwner = nil
+            feedbackToken = nil
+        }
     }
     private var workDetails: [String: WorkDetail] = [:]
     private var lastWritingStatus: [String: ContinuousClock.Instant] = [:]
@@ -244,8 +254,6 @@ final class TeamModel: ObservableObject {
         KeepAwake.start()
     }
 
-    /// Tools used in the turn running now, per conversation (for the bar above the composer).
-    @Published var toolCount: [String: Int] = [:]
     /// 定时: what companions do again and again at set times.
     @Published var routines: [Routine] = []
     /// 远游: the one browser every companion shares with the user.
@@ -761,11 +769,11 @@ final class TeamModel: ObservableObject {
         let trigger = history(key).last { $0.message.role == .user && $0.note != true }
         if let trigger { Snapshots.shared.begin(key, turn: trigger.id) }
         let feedback = workDetail(for: key)
+        feedback.clearFeedback()
         feedback.feedbackOwner = trigger?.id
         feedback.feedbackToken = token
         feedback.feedbackPhase = .preparing
         doing[key] = "正在想"
-        toolCount[key] = 0
         LiveTurns.begin(chat: key, name: chatName(key), face: LiveFace.png(for: bots.first { Self.key(bot: $0.id) == key }))
         activeTurnExperienceSource[key] = experienceSource
         let task = Task { [weak self] in
@@ -784,11 +792,26 @@ final class TeamModel: ObservableObject {
 
     func chatFeedback(for key: String, waiting: Approval?, hasStreaming: Bool) -> ChatWorkFeedback? {
         let detail = workDetail(for: key)
-        guard let owner = detail.feedbackOwner, let token = runs[key]?.token,
-              detail.feedbackToken == token else { return nil }
+        guard let owner = detail.feedbackOwner, let token = detail.feedbackToken else { return nil }
+        if detail.feedbackPhase.orbMode.isTerminal, runs[key] == nil {
+            return ChatWorkFeedback(owner: owner, phase: detail.feedbackPhase)
+        }
+        guard runs[key]?.token == token else { return nil }
         if waiting?.authChat == key { return ChatWorkFeedback(owner: owner, phase: .approval) }
         guard detail.feedbackPhase != .writing || !hasStreaming else { return nil }
         return ChatWorkFeedback(owner: owner, phase: detail.feedbackPhase)
+    }
+
+    private func finishChatFeedback(_ phase: ChatWorkFeedback.Phase?, for key: String, token: UUID) {
+        guard let detail = workDetails[key], detail.feedbackToken == token else { return }
+        guard let phase, detail.feedbackOwner != nil else { detail.clearFeedback(); return }
+        detail.feedbackPhase = phase
+        // Let the final shape settle in the same row. The next turn or page change clears it immediately.
+        detail.feedbackExpiry = Task { [weak detail] in
+            do { try await Task.sleep(for: .seconds(2.6)) } catch { return }
+            guard let detail, detail.feedbackToken == token else { return }
+            detail.clearFeedback()
+        }
     }
 
     /// Extra time iOS gives a turn after the app leaves the screen, by turn.
@@ -1028,6 +1051,7 @@ final class TeamModel: ObservableObject {
             let cancelled = Task.isCancelled
             let wasActiveToken = (runs[key]?.token == token)
             if wasActiveToken {
+                finishChatFeedback(cancelled ? .stopped : .error, for: key, token: token)
                 runs[key] = nil
                 doing[key] = nil
                 activeTurnExperienceSource.removeValue(forKey: key)
@@ -1081,14 +1105,18 @@ final class TeamModel: ObservableObject {
             settleUsage(key)
         }
         let wasActiveToken = (runs[key]?.token == token)
+        let paused = wasActiveToken && (pausing[key]?.token == token)
         if wasActiveToken {
+            let outcome: ChatWorkFeedback.Phase?
+            if paused { outcome = nil }
+            else if cancelled { outcome = .stopped }
+            else if runs[key]?.companion != nil { outcome = ok ? .complete : .error }
+            else { outcome = nil }
+            finishChatFeedback(outcome, for: key, token: token)
             runs[key] = nil
-            workDetails[key]?.feedbackOwner = nil
-            workDetails[key]?.feedbackToken = nil
             doing[key] = nil
             activeTurnExperienceSource.removeValue(forKey: key)
         }
-        let paused = wasActiveToken && (pausing[key]?.token == token)
         if pausing[key]?.token == token {
             if paused {
                 notePause(key, token: token)
@@ -1562,7 +1590,6 @@ final class TeamModel: ObservableObject {
             labels[id] = label
             LiveTurns.step(chat: key)
             BackgroundTurn.step(chat: key, doing: label)
-            toolCount[key, default: 0] += 1
             doing[key] = label
             toolTail(for: key).clear()
             notify(key, .tool(label))
