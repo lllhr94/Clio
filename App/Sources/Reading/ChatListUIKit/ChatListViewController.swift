@@ -5,6 +5,16 @@ import QuartzCore
 import SwiftUI
 import UIKit
 
+private final class ChatWorkFeedbackCell: UICollectionViewCell {
+    static let reuseID = "ChatWorkStatus"
+    let visibility = ChatWorkFeedbackVisibility()
+
+    override func prepareForReuse() {
+        super.prepareForReuse()
+        visibility.isVisible = false
+    }
+}
+
 /// Pass-through container registered with `UIScrollEdgeElementContainerInteraction` so status bar taps and
 /// transparent gaps between floating top-bar controls fall through to `UICollectionView` and sidebar swipe.
 private final class PassThroughTopEdgeContainerView: UIView {
@@ -984,7 +994,7 @@ final class ChatListViewController: UIViewController, UICollectionViewDelegate, 
         collectionView.register(ChatLiveThinkingCell.self, forCellWithReuseIdentifier: ChatLiveThinkingCell.reuseID)
         collectionView.register(ChatLiveFailureCell.self, forCellWithReuseIdentifier: ChatLiveFailureCell.reuseID)
         collectionView.register(ChatQueuedCell.self, forCellWithReuseIdentifier: ChatQueuedCell.reuseID)
-        collectionView.register(UICollectionViewCell.self, forCellWithReuseIdentifier: "ChatWorkStatus")
+        collectionView.register(ChatWorkFeedbackCell.self, forCellWithReuseIdentifier: ChatWorkFeedbackCell.reuseID)
         collectionView.register(ChatLiveFoldingCell.self, forCellWithReuseIdentifier: ChatLiveFoldingCell.reuseID)
         collectionView.register(UICollectionViewCell.self, forCellWithReuseIdentifier: "ChatEmptyHostCell")
         collectionView.register(ChatTraceSummaryCell.self, forCellWithReuseIdentifier: ChatTraceSummaryCell.reuseID)
@@ -1158,8 +1168,9 @@ final class ChatListViewController: UIViewController, UICollectionViewDelegate, 
             cell.contentConfiguration = nil
             return
         }
+        let visibility = (cell as? ChatWorkFeedbackCell)?.visibility
         cell.contentConfiguration = UIHostingConfiguration {
-            ChatWorkFeedbackView(phase: feedback.phase, reduced: state.reduceMotion)
+            ChatWorkFeedbackView(phase: feedback.phase, reduced: state.reduceMotion, visibility: visibility)
         }.margins(.all, 0)
     }
 
@@ -1190,7 +1201,7 @@ final class ChatListViewController: UIViewController, UICollectionViewDelegate, 
             return configureRowCell(collectionView: collectionView, indexPath: indexPath, row: row, width: width)
 
         case .workStatus:
-            let cell = collectionView.dequeueReusableCell(withReuseIdentifier: "ChatWorkStatus", for: indexPath)
+            let cell = collectionView.dequeueReusableCell(withReuseIdentifier: ChatWorkFeedbackCell.reuseID, for: indexPath)
             configureWorkStatus(cell)
             return cell
 
@@ -4364,6 +4375,8 @@ final class ChatListViewController: UIViewController, UICollectionViewDelegate, 
             toolTailCell.configure(tail: tail, style: currentStyle, expectedHeight: expected, compact: currentState?.hasStreaming == true) { [weak self] h in
                 self?.handleLiveToolTailHeightChanged(h)
             }
+        } else if let status = cell as? ChatWorkFeedbackCell {
+            status.visibility.isVisible = true
         }
     }
 
@@ -4398,6 +4411,8 @@ final class ChatListViewController: UIViewController, UICollectionViewDelegate, 
             }
         } else if let toolTailCell = cell as? ChatLiveToolTailCell {
             toolTailCell.stopObserving()
+        } else if let status = cell as? ChatWorkFeedbackCell {
+            status.visibility.isVisible = false
         }
     }
 
