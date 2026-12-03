@@ -970,7 +970,7 @@ final class TeamModel: ObservableObject {
 
     /// Checks before ANY network activity (including `foldQuietly`) whether an `explicitOff` selection
     /// lacks a verified off-encoding on the speaker(s) that will run in this turn.
-    private func preflightUnfulfilledExplicitOffReason(for key: String, snapshot: ModelsDevCatalogSnapshot) -> String? {
+    func preflightUnfulfilledExplicitOffReason(for key: String, snapshot: ModelsDevCatalogSnapshot) -> String? {
         guard options(key).effectiveThinkingSelection.isExplicitOff else { return nil }
         let targetBots: [BotInfo]
         if key.hasPrefix("room-"), let room = rooms.first(where: { Self.key(room: $0.id) == key }) {
@@ -1349,12 +1349,20 @@ final class TeamModel: ObservableObject {
         heard[key] = Date()
         // Before the first word nothing comes back: say so, and say it again when the wait grows long.
         let watch = Task { [weak self] in
-            for (after, words) in [(20.0, "还在等服务回话"), (60.0, "等了一分钟，可以停下重来")] {
-                try? await Task.sleep(nanoseconds: UInt64(after * 1_000_000_000))
+            let updates: [(after: Double, phase: ChatWorkFeedback.Phase, words: String)] = [
+                (20, .waitingLong, "还在等服务回话"),
+                (60, .waitingRetry, "等了一分钟，可以停下重来"),
+            ]
+            var checked = 0.0
+            for (after, phase, words) in updates {
+                try? await Task.sleep(for: .seconds(after - checked))
                 guard let self, !Task.isCancelled else { return }
+                if let feedbackToken, self.runs[key]?.token != feedbackToken { return }
+                checked = after
                 // Only while still waiting for the first word: a long tool run has its own label.
                 let still = self.doing[key].map { $0.contains("已递出") || $0 == "还在等服务回话" } ?? false
                 if still, let last = self.heard[key], Date().timeIntervalSince(last) >= after - 1 {
+                    self.setFeedbackPhase(phase, for: key, expectedToken: feedbackToken)
                     self.doing[key] = words
                 }
             }
@@ -1580,9 +1588,11 @@ final class TeamModel: ObservableObject {
             append(Entry(id: UUID().uuidString, at: Now.ms, message: .assistant("本次请求不接受「\(level.title)」思考设置，已按模型默认继续；你的原设定仍保留。"), note: true), to: key)
             Diag.note("思考设置被拒：\(level.rawValue)；\(said)")
         case .toolWriting(let name, let characters):
+            if let feedbackToken, runs[key]?.token != feedbackToken { return }
             let now = ContinuousClock.now
             if let last = lastWritingStatus[key], now - last < .milliseconds(250) { return }
             let step = characters / 500 * 500
+            setFeedbackPhase(.toolWriting(characters: step), for: key, expectedToken: feedbackToken)
             let amount = step == 0 ? "一些" : step < 1000 ? "\(step) 字" : String(format: "%.1f 千字", Double(step) / 1000)
             let what = ["write_file": "写文件", "edit_file": "改文件", "shell": "命令", "run_js": "脚本"][name] ?? name
             let words = "落笔：备好「\(what)」要用的内容，已写 \(amount)"

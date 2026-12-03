@@ -1,8 +1,9 @@
 import SwiftUI
 
 struct ChatWorkFeedback: Equatable {
-    enum Phase: String {
-        case preparing, waiting, search, read, tool, writing, approval, reconnecting, interjected
+    enum Phase: Equatable {
+        case preparing, waiting, waitingLong, waitingRetry, search, read, tool, writing, approval, reconnecting, interjected
+        case toolWriting(characters: Int)
 
         static func tool(_ name: String) -> Self {
             switch name {
@@ -12,7 +13,23 @@ struct ChatWorkFeedback: Equatable {
             }
         }
 
-        var label: String { L.t("chatWork.\(rawValue)") }
+        var label: String {
+            switch self {
+            case .preparing: L.t("chatWork.preparing")
+            case .waiting: L.t("chatWork.waiting")
+            case .waitingLong: L.t("chatWork.waitingLong")
+            case .waitingRetry: L.t("chatWork.waitingRetry")
+            case .search: L.t("chatWork.search")
+            case .read: L.t("chatWork.read")
+            case .tool: L.t("chatWork.tool")
+            case .writing: L.t("chatWork.writing")
+            case .approval: L.t("chatWork.approval")
+            case .reconnecting: L.t("chatWork.reconnecting")
+            case .interjected: L.t("chatWork.interjected")
+            case .toolWriting(let characters):
+                characters > 0 ? L.format("chatWork.toolWritingAmount", characters) : L.t("chatWork.toolWriting")
+            }
+        }
     }
 
     let owner: String
@@ -63,7 +80,7 @@ struct ChatWorkFeedbackView: View {
             let order: [Int]
             switch phase {
             case .search, .read, .tool: order = [0, 1, 3, 2]
-            case .writing: order = [0, 1, 2, 3]
+            case .writing, .toolWriting: order = [0, 1, 2, 3]
             case .approval: order = [1]
             default: order = [1, 0, 2, 3]
             }

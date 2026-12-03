@@ -89,13 +89,20 @@ extension ChatPage {
     }
 
     static func thinkingSliderModel(in chat: ChatModel, team: TeamModel, fallback bot: BotInfo) -> ThinkingSliderModel {
-        let offered = offeredThinkingSelections(in: chat, team: team, fallback: bot)
+        let snapshot = ModelsDev.currentSnapshot()
+        let offered = team.offeredThinkingSelections(in: chat.key, roomId: chat.roomId, fallback: bot, snapshot: snapshot)
         let options = team.options(chat.key)
         let saved = options.effectiveThinkingSelection
+        if let reason = team.preflightUnfulfilledExplicitOffReason(for: chat.key, snapshot: snapshot) {
+            return ThinkingSliderModel(
+                offeredSelections: offered.filter { !$0.isExplicitOff }, savedSelection: saved,
+                fulfillment: .unfulfilledExplicitOff(reason: reason)
+            )
+        }
         let speaker = speakerForModel(in: chat, team: team, fallback: bot)
         if chat.roomId == nil || options.model != nil,
            let current = team.current(chat.key, bot: speaker) {
-            let resolution = team.resolvedThinking(for: chat.key, endpoint: current.endpoint, model: current.model)
+            let resolution = team.resolvedThinking(for: chat.key, endpoint: current.endpoint, model: current.model, snapshot: snapshot)
             return ThinkingSliderModel(offeredSelections: offered, savedSelection: saved, fulfillment: resolution.fulfillment)
         }
         return ThinkingSliderModel(offeredSelections: offered, savedSelection: saved)
@@ -152,15 +159,14 @@ struct ChatThinkingChoicesSection: View {
     let notice: ChatComposerNotice
 
     var body: some View {
-        let saved = team.options(chat.key).effectiveThinkingSelection
-        let offered = ChatPage.offeredThinkingSelections(in: chat, team: team, fallback: bot)
         let display = ChatPage.thinkingSliderModel(in: chat, team: team, fallback: bot)
-        let unfulfilled = display.isUnfulfilled
+        let offered: [ThinkingSelection] = [.inheritDefault] + display.stops
         Section(L.t("chat.thinking")) {
-            if unfulfilled {
+            if display.isUnfulfilled {
                 Button {} label: {
-                    Label("已保留：\(saved.title)（当前模型暂不支持）", systemImage: "exclamationmark.circle")
-                    Text("切换回支持的模型会自动恢复，或下方另选一档。")
+                    Label(display.headerTitle, systemImage: "exclamationmark.circle")
+                    Text(L.format(display.blockedOff ? "thinking.blockedOffDetail" : "thinking.savedUnavailable",
+                                  display.savedSelection.title))
                 }
                 .disabled(true)
             }
@@ -197,12 +203,11 @@ struct ChatModelMenuView: View {
         let speaker = ChatPage.speakerForModel(in: chat, team: team, fallback: bot)
         let rawName = team.current(chat.key, bot: speaker)?.model ?? L.t("settings.models")
         let labelName = compact ? ChatPage.shortModelName(rawName) : rawName
-        let offered = ChatPage.offeredThinkingSelections(in: chat, team: team, fallback: bot)
         let saved = options.effectiveThinkingSelection
         let display = ChatPage.thinkingSliderModel(in: chat, team: team, fallback: bot)
         let isRealizable = !display.isUnfulfilled
         let maxPillWidth = ChatPage.modelPillMaxWidth(viewportWidth: viewportWidth, team: team)
-        if isRoom && offered.count <= 1 && saved.isDefault {
+        if isRoom && !display.hasAdjustableStops && saved.isDefault {
             HStack(spacing: Ink.Space.xs) {
                 Text(labelName)
                     .font(Ink.mono(Ink.Size.micro, weight: .medium))
