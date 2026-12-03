@@ -61,6 +61,50 @@ final class ProseVisualTests: XCTestCase {
         XCTAssertFalse(InlineVisualDetector.isOptedIn("<!-- <meta name='clio-card' content='1'> -->"))
     }
 
+    func testCompletedWidgetSurvivesWithheldMarkdownOnTheNextLine() {
+        let html = "<div>![图与 **标记</div>"
+        let widget = #"clio-widget: {"html":"<div>![图与 **标记</div>"}"#
+        let legacy = "```clio-card\n\(html)\n```"
+        let completed: Prose.Block = .code(language: "clio-card", text: html, closed: true)
+        for visual in [widget, legacy] {
+            for next in ["", "#", "-", "```sw", "| 表头", "clio-chart: {"] {
+                let raw = visual + "\n" + next
+                XCTAssertEqual(Prose.parseStreaming(raw, repaired: ProseStreamRepairCore.repair(raw).repaired).first, completed, next)
+                XCTAssertEqual(Prose.parseStreaming(raw, repaired: Prose.mend(raw)).first, completed, next)
+            }
+        }
+    }
+
+    func testBrokenCanvasCannotCloseWithTheNextCodeBlocksFence() {
+        for opener in ["```clio-card", "~~~clio-html", "```html\n<meta name='clio-card' content='1'>"] {
+            let raw = opener + "\n<section>表图</section>\n\n## 后文\n\n保留这段。\n\n```swift\nlet n = 42\n```\n\n末尾。"
+            let blocks = Prose.parse(raw)
+            XCTAssertEqual(blocks.count, 5, opener)
+            guard case .code("clio-widget", _, true) = blocks.first else { return XCTFail("Expected recoverable source") }
+            XCTAssertEqual(Array(blocks.dropFirst()), [
+                .heading(level: 2, text: "后文"),
+                .paragraph("保留这段。"),
+                .code(language: "swift", text: "let n = 42", closed: true),
+                .paragraph("末尾。"),
+            ])
+            XCTAssertEqual(Prose.parseStreaming(raw, repaired: ProseStreamRepairCore.repair(raw).repaired), blocks)
+            XCTAssertEqual(Prose.parseStreaming(raw, repaired: Prose.mend(raw)), blocks)
+        }
+    }
+
+    func testLegacyCanvasPreservesShorterLiteralFencesAndLaterBareCode() {
+        let html = "<textarea>\n```swift\nlet n = 42\n```\n</textarea>"
+        XCTAssertEqual(Prose.parse("````clio-card\n\(html)\n````\n\n保留后文"), [
+            .code(language: "clio-card", text: html, closed: true),
+            .paragraph("保留后文"),
+        ])
+        let raw = "```clio-card\n<section>图表</section>\n\n## 后文\n\n```\n普通代码\n```"
+        XCTAssertEqual(Array(Prose.parse(raw).dropFirst()), [
+            .heading(level: 2, text: "后文"),
+            .code(language: "", text: "普通代码", closed: true),
+        ])
+    }
+
     func testInlineVisualDetectorHandlesLayer2SVGHTMLMermaidAndPreservesCodeSnippets() {
         let svg = "<svg viewBox=\"0 0 100 100\"><circle cx=\"50\" cy=\"50\" r=\"40\"/></svg>"
         if case .canvas(.svg, _) = InlineVisualDetector.classify(language: "svg", text: svg, closed: true) {

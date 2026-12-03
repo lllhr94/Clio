@@ -113,7 +113,9 @@ final class PreparedPreview: Sendable {
 
     /// Builds an offline CSP-sandboxed preview from an in-memory inline `SVG`, `HTML`, or `Mermaid` block,
     /// automatically injecting Clio's `CardStyleKit` paper-ink theme tokens so generated graphics feel native.
-    static func makeInline(_ inline: InlineVisualSource, theme: CardStyleKit.Theme) -> PreparedPreview? {
+    static func makeInline(
+        _ inline: InlineVisualSource, theme: CardStyleKit.Theme, fitsChat: Bool = false
+    ) -> PreparedPreview? {
         guard !inline.source.isEmpty, inline.source.utf8.count <= 2 * 1024 * 1024 else { return nil }
         let policy = """
         <meta charset="utf-8">
@@ -159,7 +161,8 @@ final class PreparedPreview: Sendable {
             } else {
                 injected = policy + styleKit + inner
             }
-            let htmlSizing = "<style>html,body{height:auto;min-height:0}</style>"
+            let overflow = fitsChat ? ";overflow:hidden" : ""
+            let htmlSizing = "<style>html,body{height:auto;min-height:0\(overflow)}</style>"
             if let closeBody = injected.range(of: "</body>", options: [.caseInsensitive, .backwards]) {
                 child = String(injected[..<closeBody.lowerBound]) + htmlSizing + heightReporter + String(injected[closeBody.lowerBound...])
             } else {
@@ -237,13 +240,17 @@ final class PreparedPreview: Sendable {
             """
         }
 
+        // Varying the iframe's viewport with its measured content creates a feedback loop
+        // for CSS using vh, percentage heights or height media queries. Only its host follows content.
+        let frameHeight = fitsChat ? "\(inlineHeightLimit)px" : "100%"
+        let overflow = fitsChat ? ";overflow:hidden" : ""
         let quoted = child.replacingOccurrences(of: "&", with: "&amp;").replacingOccurrences(of: "\"", with: "&quot;")
         let html = """
         <!doctype html><html><head><meta charset="utf-8">
         <meta name="viewport" content="width=device-width, initial-scale=1">
         <meta http-equiv="x-dns-prefetch-control" content="off">
         <meta http-equiv="Content-Security-Policy" content="\(restricted); frame-src 'self' about:">
-        <style>html,body{margin:0;width:100%;height:100%;background:transparent}iframe{display:block;border:0;width:100%;height:100%}</style>
+        <style>html,body{margin:0;width:100%;height:100%;background:transparent\(overflow)}iframe{display:block;border:0;width:100%;height:\(frameHeight)}</style>
         <script>
         window.__clioMeasuredHeight = 0;
         window.__clioChildReady = false;
@@ -275,6 +282,8 @@ final class PreparedPreview: Sendable {
         guard (try? Data(html.utf8).write(to: file, options: [.atomic, .completeFileProtection])) != nil else { return nil }
         return preview
     }
+
+    static let inlineHeightLimit = 1200
 
     private static let cachedMermaidLock = NSLock()
     private static var cachedMermaidSource: String?
@@ -941,6 +950,7 @@ struct InlineInteractiveVisual: View {
     let scheme: ColorScheme
     let theme: CardStyleKit.Theme
     let visible: Bool
+    var reservedHeight: CGFloat? = nil
 
     @Environment(\.openURL) private var openURL
     @State private var page: OfflineWebPreview?
@@ -952,11 +962,13 @@ struct InlineInteractiveVisual: View {
     @State private var pendingHeight: CGFloat?
     @State private var heightUpdate: Task<Void, Never>?
 
+    private var layoutHeight: CGFloat { height ?? reservedHeight ?? Ink.Bar.height }
+
     var body: some View {
         ZStack(alignment: .leading) {
             if let page, !failed {
                 PreviewWebView(view: page.view)
-                    .frame(height: height ?? Ink.Bar.height)
+                    .frame(height: layoutHeight)
                     .clipped()
                     .opacity(documentMeasured ? 1 : 0)
                     .allowsHitTesting(documentMeasured)
@@ -967,7 +979,7 @@ struct InlineInteractiveVisual: View {
                       systemImage: "chart.xyaxis.line")
                     .font(Ink.footnote)
                     .foregroundStyle(Ink.inkSoft)
-                    .frame(minHeight: height ?? Ink.Bar.height, alignment: .leading)
+                    .frame(minHeight: layoutHeight, alignment: .leading)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -978,7 +990,7 @@ struct InlineInteractiveVisual: View {
             }
             if page != nil { reset() }
             let prepared = await Task.detached(priority: .userInitiated) {
-                PreparedPreview.makeInline(source, theme: theme)
+                PreparedPreview.makeInline(source, theme: theme, fitsChat: true)
             }.value
             let rules = await PreviewRules.get()
             guard !Task.isCancelled else { return }
@@ -1008,7 +1020,8 @@ struct InlineInteractiveVisual: View {
     }
 
     private func acceptHeight(_ value: CGFloat) {
-        pendingHeight = min(1200, ceil(value))
+        guard value.isFinite, value > 20 else { return }
+        pendingHeight = min(CGFloat(PreparedPreview.inlineHeightLimit), ceil(value))
         guard heightUpdate == nil else { return }
         heightUpdate = Task { @MainActor in
             try? await Task.sleep(for: .milliseconds(60))

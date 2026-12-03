@@ -52,7 +52,7 @@ final class ChatAssistantCell: UICollectionViewCell, ChatRevealDisplayClient {
 
     private var richTextViews: [ChatRichTextView] = []
     private var codeBlockViews: [ChatCodeBlockView] = []
-    private var interactiveVisualsVisible = false
+    private weak var visualViewport: UICollectionView?
     private var visualBlockViews: [ChatVisualBlockView] = []
     private var tableBlockViews: [ChatTableBlockView] = []
     private var formulaBlockViews: [ChatFormulaBlockView] = []
@@ -273,7 +273,7 @@ final class ChatAssistantCell: UICollectionViewCell, ChatRevealDisplayClient {
         actions = nil
         callbacks = Callbacks()
         isCellRevealVisible = true
-        interactiveVisualsVisible = false
+        visualViewport = nil
 
         thinkingTextView?.setRevealVisible(false)
         thinkingTextView?.resetForReuse()
@@ -989,10 +989,18 @@ final class ChatAssistantCell: UICollectionViewCell, ChatRevealDisplayClient {
         }
     }
 
-    func setInteractiveVisualsVisible(_ visible: Bool) {
-        interactiveVisualsVisible = visible
-        for block in visualBlockViews where !block.isHidden {
-            block.setInteractiveVisible(visible)
+    func setInteractiveVisualViewport(_ view: UICollectionView?) {
+        visualViewport = view
+        refreshInteractiveVisualVisibility()
+    }
+
+    func refreshInteractiveVisualVisibility() {
+        guard !visualBlockViews.isEmpty else { return }
+        let viewport = visualViewport.map { view in
+            view.convert(view.bounds.inset(by: view.adjustedContentInset), to: contentView)
+        } ?? .null
+        for block in visualBlockViews where block.hasInteractiveHTML {
+            block.setInteractiveVisible(!block.isHidden && !viewport.intersection(block.frame).isEmpty)
         }
     }
 
@@ -1161,7 +1169,6 @@ final class ChatAssistantCell: UICollectionViewCell, ChatRevealDisplayClient {
             case .visual(let payload, let sliceIndex):
                 let vb = ensureVisualBlockView(at: vbIndex)
                 vb.isHidden = false
-                if interactiveVisualsVisible { vb.setInteractiveVisible(true) }
                 vb.hostViewController = hostViewController
                 let heightKey = "visual|\(lineID)|\(sliceIndex)|\(widthKey)|\(style.styleKey)|\(payload.hashValue)"
                 vb.configure(
@@ -1479,6 +1486,7 @@ final class ChatAssistantCell: UICollectionViewCell, ChatRevealDisplayClient {
             advanceGap()
             layoutSlices(x: contentX, y: &y, width: contentWidth, entry: entry, style: style)
         }
+        refreshInteractiveVisualVisibility()
 
         if entry.hasSources {
             advanceGap()

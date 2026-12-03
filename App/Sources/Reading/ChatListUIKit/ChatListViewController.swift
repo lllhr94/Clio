@@ -4345,7 +4345,7 @@ final class ChatListViewController: UIViewController, UICollectionViewDelegate, 
     func collectionView(_ collectionView: UICollectionView, willDisplay cell: UICollectionViewCell, forItemAt indexPath: IndexPath) {
         if let assistant = cell as? ChatAssistantCell {
             assistant.setRevealVisible(true)
-            assistant.setInteractiveVisualsVisible(true)
+            assistant.setInteractiveVisualViewport(collectionView)
         } else if let toolTailCell = cell as? ChatLiveToolTailCell {
             let chatKey = currentState?.chatKey ?? actions.chat.key
             let tail = actions.team.toolTail(for: chatKey)
@@ -4359,7 +4359,7 @@ final class ChatListViewController: UIViewController, UICollectionViewDelegate, 
     func collectionView(_ collectionView: UICollectionView, didEndDisplaying cell: UICollectionViewCell, forItemAt indexPath: IndexPath) {
         if let assistant = cell as? ChatAssistantCell {
             assistant.setRevealVisible(false)
-            assistant.setInteractiveVisualsVisible(false)
+            assistant.setInteractiveVisualViewport(nil)
             for uuid in assistant.activeSelectionOwnerIDs() {
                 handleSelectionChanged(uuid, false)
             }
@@ -4426,10 +4426,12 @@ final class ChatListViewController: UIViewController, UICollectionViewDelegate, 
             if let rowID = itemID.rowID {
                 ids.append(rowID)
             }
-            if let cell = collectionView.cellForItem(at: path) as? ChatAssistantCell,
-               let owner = cell.latestFooterOwnerID {
-                latestOwner = owner
-                latestRect = cell.footerActionsRectInWindow()
+            if let cell = collectionView.cellForItem(at: path) as? ChatAssistantCell {
+                cell.refreshInteractiveVisualVisibility()
+                if let owner = cell.latestFooterOwnerID {
+                    latestOwner = owner
+                    latestRect = cell.footerActionsRectInWindow()
+                }
             } else if let trackedHeroID,
                       matchedHeroTarget == nil,
                       let user = collectionView.cellForItem(at: path) as? ChatUserCell,

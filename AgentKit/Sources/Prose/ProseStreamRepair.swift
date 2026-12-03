@@ -147,6 +147,14 @@ public enum ProseStreamRepairCore {
             if lineStart {
                 var j = i
                 while j < n && chars[j] == " " && (j - i) < 4 { j += 1 }
+                if !inBlockFence, !inDisplayMath, j - i <= 3,
+                   chars[j..<n].starts(with: InlineVisualDetector.widgetDirective)
+                    || chars[j..<n].starts(with: InlineVisualDetector.chartDirective) {
+                    // The suffix is JSON, even when its strings contain Markdown syntax.
+                    while i < n && chars[i] != "\n" { i += 1 }
+                    if i < n { i += 1 }
+                    continue
+                }
                 if (j - i) <= 3 && j < n && (chars[j] == "`" || chars[j] == "~") {
                     let fc = chars[j]
                     var k = j

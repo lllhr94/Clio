@@ -53,6 +53,18 @@ public enum Prose {
         return parse(&lines, streaming: streaming)
     }
 
+    /// Tail repair may withhold the next Markdown line along with its leading newline.
+    /// Keep that newline when it was present in the input, so an already sealed visual stays sealed.
+    public static func parseStreaming(_ source: String, repaired: String) -> [Block] {
+        guard !repaired.isEmpty else { return [] }
+        let remainder = source.utf8.dropFirst(repaired.utf8.count)
+        if (remainder.first == 10 || remainder.starts(with: [13, 10])),
+           source.utf8.starts(with: repaired.utf8) {
+            return parse(repaired + "\n", streaming: true)
+        }
+        return parse(repaired, streaming: true)
+    }
+
     // MARK: Lines
 
     private static func parse(_ lines: inout ArraySlice<String>, depth: Int = 0, streaming: Bool = false) -> [Block] {
@@ -137,10 +149,8 @@ public enum Prose {
             if let opener = fence(trimmed),
                InlineVisualDetector.isCanvasFence(opener.language) || opener.language.lowercased() == "html" {
                 let bodyLines = lines.dropFirst()
-                let closer = bodyLines.firstIndex {
-                    isClosingFence($0.trimmingCharacters(in: .whitespaces), marker: opener.char, count: opener.count)
-                }
-                let prefix = bodyLines[..<(closer ?? bodyLines.endIndex)]
+                let (boundary, closer) = legacyCanvasBoundary(in: bodyLines, marker: opener.char, count: opener.count)
+                let prefix = bodyLines[..<boundary]
                 let markedHTML = opener.language.lowercased() == "html"
                     && InlineVisualDetector.isOptedIn(prefix.joined(separator: "\n"))
                 if InlineVisualDetector.isCanvasFence(opener.language) || markedHTML {
@@ -156,18 +166,12 @@ public enum Prose {
                         lines = lines[lines.index(after: closer)...]
                         continue
                     }
-                    let boundary = prefix.indices.first { index in
-                        let line = prefix[index].trimmingCharacters(in: .whitespaces)
-                        guard index > prefix.startIndex else { return false }
-                        let previous = prefix[prefix.index(before: index)].trimmingCharacters(in: .whitespaces)
-                        return fence(line) != nil || line.hasPrefix(InlineVisualDetector.widgetDirective)
-                            || (previous.isEmpty && (heading(line) != nil || line.hasPrefix("- ") || line.hasPrefix("> ")))
-                    } ?? prefix.endIndex
                     flush()
-                    let pending = streaming && boundary == prefix.endIndex
+                    let pending = streaming && boundary == bodyLines.endIndex
                     blocks.append(.code(language: pending ? "clio-card" : "clio-widget",
-                                        text: prefix[..<boundary].joined(separator: "\n"), closed: !pending))
+                                        text: prefix.joined(separator: "\n"), closed: !pending))
                     lines = lines[boundary...]
+                    orphanedVisualFence = pending ? nil : (opener.char, opener.count)
                     continue
                 }
             }
@@ -248,7 +252,7 @@ public enum Prose {
                     lines = lines.dropFirst()
                 }
                 var nested = inner[...]
-                blocks.append(.quote(parse(&nested, depth: depth + 1)))
+                blocks.append(.quote(parse(&nested, depth: depth + 1, streaming: streaming && lines.isEmpty)))
                 continue
             }
 
@@ -308,6 +312,38 @@ public enum Prose {
         let rest = line.dropFirst(count).trimmingCharacters(in: .whitespaces)
         if first == "`", rest.contains("`") { return nil }
         return (first, count, String(rest.prefix { !$0.isWhitespace }))
+    }
+
+    /// A named opener starts a separate block. Its later closing fence cannot complete an
+    /// abandoned canvas. Retain shorter literal fences inside a longer outer fence.
+    private static func legacyCanvasBoundary(
+        in lines: ArraySlice<String>, marker: Character, count: Int
+    ) -> (end: Int, closer: Int?) {
+        var markdownStart: Int?
+        var previousBlank = false
+        for index in lines.indices {
+            let line = lines[index]
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            if isClosingFence(trimmed, marker: marker, count: count) {
+                if let markdownStart, !isLoneLegacyCloser(in: lines[index...], marker: marker, count: count) {
+                    return (markdownStart, nil)
+                }
+                return (index, index)
+            }
+            let nextFence = fence(trimmed)
+            let startsCode = nextFence.map { !$0.language.isEmpty && ($0.char == marker ? $0.count >= count : count == 3) }
+                ?? false
+            if startsCode || trimmed.hasPrefix(InlineVisualDetector.widgetDirective)
+                || trimmed.hasPrefix(InlineVisualDetector.chartDirective) {
+                return (markdownStart ?? index, nil)
+            }
+            if markdownStart == nil, previousBlank,
+               heading(trimmed) != nil || item(line) != nil || trimmed.hasPrefix("> ") {
+                markdownStart = index
+            }
+            previousBlank = trimmed.isEmpty
+        }
+        return (markdownStart ?? lines.endIndex, nil)
     }
 
     private static func nativeVisualFence(

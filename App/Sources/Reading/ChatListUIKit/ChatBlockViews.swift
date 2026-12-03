@@ -1285,7 +1285,8 @@ final class ChatVisualBlockView: UIView {
             onExpandCanvas: { [weak self] src in
                 self?.presentFullScreen(InteractiveInlinePreviewPage(source: src, title: src.kind.displayBadge))
             },
-            visibility: visibility
+            visibility: visibility,
+            reservedHTMLHeight: expectedHeight
         )
 
         let host: UIHostingController<InlineVisualCardView>

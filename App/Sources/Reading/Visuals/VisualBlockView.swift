@@ -6,8 +6,8 @@ import UIKit
 /// Shared inline visual card view used by BOTH `ChatListUIKit` (via `ChatVisualBlockView`) and `ProseView`.
 /// - Layer 1 (`.native`): 120Hz native SwiftUI + Swift Charts primitives (KPI, line/area/bar/horizontalBar/stackedBar/donut/scatter,
 ///   heatmap matrix, dot-rating ranking, hierarchy tree, timeline, compare cards, progress bars).
-/// - Layer 2 (`.canvas`): Open-ended offline-sandboxed `SVG`/`HTML`/`Mermaid` rendered via Clio's single serial offscreen snapshotter,
-///   tapping opens `InteractiveInlinePreviewPage` for live full-screen interaction and automatic landscape rotation.
+/// - Layer 2 (`.canvas`): Sandboxed HTML opens inline when visible; SVG and Mermaid use an offscreen snapshot.
+///   All three can open in `InteractiveInlinePreviewPage`.
 struct InlineVisualCardView: View {
     let payload: InlineVisualPayload
     var containerWidth: CGFloat = 350
@@ -15,6 +15,7 @@ struct InlineVisualCardView: View {
     var onExpandNative: ((VisualCardSpec, NativeFigureSelection, Bool) -> Void)? = nil
     var onExpandCanvas: ((InlineVisualSource) -> Void)? = nil
     var visibility: InlineVisualVisibility? = nil
+    var reservedHTMLHeight: CGFloat? = nil
 
     @State private var expandedNativeSpec: VisualCardSpec?
     @State private var nativeSelection = NativeFigureSelection()
@@ -23,7 +24,10 @@ struct InlineVisualCardView: View {
     @State private var showingSource = false
     @State private var canvasImage: UIImage?
     @State private var canvasLoading = false
+    @State private var widgetInViewport = false
     @Environment(\.colorScheme) private var colorScheme
+
+    private static let widgetMenuHeight: CGFloat = 44
 
     var body: some View {
         Group {
@@ -203,8 +207,20 @@ struct InlineVisualCardView: View {
                     .textSelection(.enabled)
                     .foregroundStyle(Ink.ink)
             } else {
-                InlineInteractiveVisual(source: inline, scheme: scheme, theme: theme, visible: visibility?.visible ?? true)
-                    .id(inline.contentHash)
+                let widget = InlineInteractiveVisual(
+                    source: inline, scheme: scheme, theme: theme, visible: visibility?.visible ?? widgetInViewport,
+                    reservedHeight: reservedHTMLHeight.map { max(Ink.Bar.height, $0 - Self.widgetMenuHeight - Ink.Space.xs) }
+                )
+                if visibility != nil {
+                    widget.id(inline.contentHash)
+                } else {
+                    widget.id(inline.contentHash)
+                        .onGeometryChange(for: Bool.self) { proxy in
+                            guard let bounds = proxy.bounds(of: .scrollView) else { return true }
+                            let frame = proxy.frame(in: .scrollView)
+                            return !CGRect(origin: .zero, size: bounds.size).intersection(frame).isEmpty
+                        } action: { widgetInViewport = $0 }
+                }
             }
             Menu {
                 Button(L.t("visualFigure.expand")) { openCanvasFullScreen(inline) }
@@ -213,7 +229,7 @@ struct InlineVisualCardView: View {
             } label: {
                 Image(systemName: "ellipsis")
                     .font(.system(size: Ink.Size.small))
-                    .frame(minWidth: 44, minHeight: 44)
+                    .frame(minWidth: Self.widgetMenuHeight, minHeight: Self.widgetMenuHeight)
             }
             .accessibilityLabel(L.t("visualFigure.options"))
         }
