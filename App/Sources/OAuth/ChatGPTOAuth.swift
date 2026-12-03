@@ -11,7 +11,7 @@ import SwiftUI
 
 /// Pure, testable OpenAI "Sign in with ChatGPT" (Token Sharing for Open Source) protocol rules:
 /// dynamic open-source client registration, strict loopback callback validation, PKCE S256,
-/// two-step identity -> direct plan-usage consent, RS256 JWKS ID-token verification, and revocation host validation.
+/// single authorization for identity and direct plan usage, RS256 JWKS ID-token verification, and revocation host validation.
 enum ChatGPTOAuthContract {
     nonisolated static let providerKind = "chatgpt_siwc"
     nonisolated static let issuer = "https://auth.openai.com"
@@ -22,7 +22,6 @@ enum ChatGPTOAuthContract {
     nonisolated static let resource = "https://api.openai.com/v1"
     nonisolated static let initialClientID = "dynamic_agent_client"
     nonisolated static let callbackPath = "/auth/callback"
-    nonisolated static let identityScope = "openid profile email"
     nonisolated static let directPlanScope = "chatgpt.tokens.use.direct"
     nonisolated static let planConsentScope = "openid profile email offline_access resource.invoke chatgpt.tokens.use.direct"
 
@@ -136,10 +135,10 @@ enum ChatGPTOAuthContract {
         registeredClientID: String?,
         hostID: String,
         attempt: Attempt,
-        requestPlan: Bool,
         idTokenHint: String? = nil
     ) -> URL? {
-        let clientID = (registeredClientID?.isEmpty == false) ? registeredClientID! : initialClientID
+        let registered: String? = registeredClientID.flatMap { $0.isEmpty || $0 == initialClientID ? nil : $0 }
+        let clientID = registered ?? initialClientID
         var fields: [String: String] = [
             "client_id": clientID,
             "ext_agent_host_id": hostID,
@@ -150,16 +149,15 @@ enum ChatGPTOAuthContract {
             "nonce": attempt.nonce,
             "code_challenge": attempt.challenge,
             "code_challenge_method": "S256",
-            "scope": requestPlan ? planConsentScope : identityScope,
+            "scope": planConsentScope,
         ]
-        if registeredClientID == nil || registeredClientID?.isEmpty == true {
+        if registered == nil {
             fields["agent_name_hint"] = "Clio"
-        }
-        if requestPlan {
+        } else {
             fields["prompt"] = "consent"
-        }
-        if let hint = idTokenHint?.trimmingCharacters(in: .whitespacesAndNewlines), !hint.isEmpty {
-            fields["id_token_hint"] = hint
+            if let hint = idTokenHint?.trimmingCharacters(in: .whitespacesAndNewlines), !hint.isEmpty {
+                fields["id_token_hint"] = hint
+            }
         }
         return URL(string: "\(authorizeURL)?\(formEncode(fields))")
     }
@@ -389,13 +387,6 @@ enum ChatGPTOAuthRegistrationStore {
 // MARK: - ChatGPT SIWC Network & Auth Flow
 
 enum ChatGPTOAuth {
-    struct IdentitySession: Sendable, Equatable {
-        let clientID: String
-        let subject: String
-        let displayLabel: String
-        let idToken: String
-    }
-
     struct CatalogResult: Sendable {
         let ids: [String]
         let windows: [String: Int]
@@ -496,27 +487,28 @@ enum ChatGPTOAuth {
         _ = try await browser.open()
     }
 
-    /// Step 1: Official ChatGPT identity sign-in (`openid profile email`), verifying RS256 ID token against JWKS.
+    /// Register or reauthorize in a single official consent flow. Do not enable inference without the grant.
     @MainActor
-    static func authorizeIdentity() async throws -> IdentitySession {
+    static func authorizePlan(previous: ProviderOAuthSession?) async throws -> ProviderOAuthSession {
         let ticket = try OAuthPresentation.acquire()
         defer { OAuthPresentation.release(ticket) }
 
         let attempt = try ChatGPTOAuthContract.Attempt.generate()
         let hostID = ChatGPTOAuthRegistrationStore.loadOrCreateHostID()
-        let savedClientID = ChatGPTOAuthRegistrationStore.loadClientID()
+        let cachedRegistration = ChatGPTOAuthRegistrationStore.loadClientID()
+        let currentRegistration = cachedRegistration == nil ? nil : (previous?.config.clientID ?? cachedRegistration)
+        let matchingPrevious: ProviderOAuthSession? = previous.flatMap { $0.config.clientID == currentRegistration ? $0 : nil }
 
         let browser = try ChatGPTLoopbackBrowser(
             attempt: attempt,
-            registeredClientID: savedClientID,
+            registeredClientID: currentRegistration,
             makeLaunchURL: { callbackURL in
                 ChatGPTOAuthContract.authorizationURL(
                     redirectURI: callbackURL.absoluteString,
-                    registeredClientID: savedClientID,
+                    registeredClientID: currentRegistration,
                     hostID: hostID,
                     attempt: attempt,
-                    requestPlan: false,
-                    idTokenHint: nil
+                    idTokenHint: matchingPrevious?.idToken
                 )
             }
         )
@@ -544,63 +536,7 @@ enum ChatGPTOAuth {
             expectedClientID: callback.payload.clientID,
             expectedNonce: attempt.nonce
         )
-        ChatGPTOAuthRegistrationStore.saveClientID(callback.payload.clientID)
-        return IdentitySession(
-            clientID: callback.payload.clientID,
-            subject: verified.subject,
-            displayLabel: verified.displayLabel ?? "ChatGPT",
-            idToken: idToken
-        )
-    }
-
-    /// Step 2: Explicit ChatGPT plan-usage authorization (`chatgpt.tokens.use.direct`), enforcing subject match.
-    @MainActor
-    static func authorizePlan(after identity: IdentitySession) async throws -> ProviderOAuthSession {
-        let ticket = try OAuthPresentation.acquire()
-        defer { OAuthPresentation.release(ticket) }
-
-        let attempt = try ChatGPTOAuthContract.Attempt.generate()
-        let hostID = ChatGPTOAuthRegistrationStore.loadOrCreateHostID()
-
-        let browser = try ChatGPTLoopbackBrowser(
-            attempt: attempt,
-            registeredClientID: identity.clientID,
-            makeLaunchURL: { callbackURL in
-                ChatGPTOAuthContract.authorizationURL(
-                    redirectURI: callbackURL.absoluteString,
-                    registeredClientID: identity.clientID,
-                    hostID: hostID,
-                    attempt: attempt,
-                    requestPlan: true,
-                    idTokenHint: identity.idToken
-                )
-            }
-        )
-        let callback = try await browser.open()
-        try Task.checkCancellation()
-        guard Date() < attempt.expiresAt else {
-            throw ChatGPTOAuthContract.Failure.timedOut
-        }
-
-        let grant = try await exchangeToken([
-            "grant_type": "authorization_code",
-            "code": callback.payload.code,
-            "client_id": callback.payload.clientID,
-            "resource": ChatGPTOAuthContract.resource,
-            "redirect_uri": callback.callbackURL.absoluteString,
-            "code_verifier": attempt.verifier,
-        ])
-        guard let idToken = grant.id_token, !idToken.isEmpty else {
-            throw ChatGPTOAuthContract.Failure.invalidToken(L.t("services.chatgptIdentityVerifyFailed"))
-        }
-        let jwks = try await fetchJWKS()
-        let verified = try ChatGPTOAuthContract.verifyIDToken(
-            idToken,
-            jwksData: jwks,
-            expectedClientID: callback.payload.clientID,
-            expectedNonce: attempt.nonce
-        )
-        guard verified.subject == identity.subject else {
+        if let expectedSubject = matchingPrevious?.subject, verified.subject != expectedSubject {
             throw ChatGPTOAuthContract.Failure.accountMismatch
         }
         guard ChatGPTOAuthContract.scopePermitsDirectPlan(grant.scope) else {
@@ -624,7 +560,7 @@ enum ChatGPTOAuth {
             accessToken: grant.access_token,
             refreshToken: grant.refresh_token,
             expiresAt: Date().addingTimeInterval(Double(grant.expires_in)),
-            accountLabel: verified.displayLabel ?? identity.displayLabel,
+            accountLabel: verified.displayLabel ?? matchingPrevious?.accountLabel ?? "ChatGPT",
             signedInAt: Date(),
             needsReauth: false,
             lastError: nil,
@@ -878,7 +814,6 @@ struct ChatGPTOAuthSheet: View {
     let onDone: () -> Void
 
     @Environment(\.dismiss) private var dismiss
-    @State private var identity: ChatGPTOAuth.IdentitySession?
     @State private var busy = false
     @State private var statusNote: String?
     @State private var errorNote: String?
@@ -892,9 +827,8 @@ struct ChatGPTOAuthSheet: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: Ink.Space.l) {
                     heroCard
-                    stepsCard
                     if let statusNote, errorNote == nil {
-                        statusBanner(statusNote, ok: probeSuccess || identity != nil)
+                        statusBanner(statusNote, ok: probeSuccess)
                     }
                     if let errorNote {
                         errorBanner(errorNote)
@@ -944,112 +878,23 @@ struct ChatGPTOAuthSheet: View {
         .paperCard()
     }
 
-    private var stepsCard: some View {
-        VStack(alignment: .leading, spacing: Ink.Space.s) {
-            SectionTitle(L.t("services.chatgptStepsTitle"))
-            VStack(alignment: .leading, spacing: Ink.Space.m) {
-                stepRow(
-                    number: "1",
-                    title: L.t("services.chatgptStep1Title"),
-                    detail: identity.map { L.format("services.chatgptSignedInAs", $0.displayLabel) } ?? L.t("services.chatgptStep1Note"),
-                    completed: identity != nil,
-                    active: identity == nil
-                )
-                Kit.rule(inset: 0)
-                stepRow(
-                    number: "2",
-                    title: L.t("services.chatgptStep2Title"),
-                    detail: L.t("services.chatgptStep2Note"),
-                    completed: false,
-                    active: identity != nil
-                )
-            }
-            .padding(Ink.Space.l)
-            .paperCard()
-        }
-    }
-
-    private func stepRow(number: String, title: String, detail: String, completed: Bool, active: Bool) -> some View {
-        HStack(alignment: .top, spacing: Ink.Space.m) {
-            ZStack {
-                Circle()
-                    .fill(completed ? Ink.ok.opacity(0.16) : (active ? Ink.accentWash : Ink.surfaceSubtle))
-                    .frame(width: 26 * UIScale.factor, height: 26 * UIScale.factor)
-                if completed {
-                    Image(systemName: "checkmark")
-                        .font(.system(size: Ink.Size.micro, weight: .bold))
-                        .foregroundStyle(Ink.ok)
-                } else {
-                    Text(number)
-                        .font(.system(size: Ink.Size.micro, weight: .semibold).monospacedDigit())
-                        .foregroundStyle(active ? Ink.accent : Ink.inkFaint)
-                }
-            }
-            VStack(alignment: .leading, spacing: Ink.Space.xs / 2) {
-                Text(title)
-                    .font(.system(size: Ink.Size.sub, weight: .semibold))
-                    .foregroundStyle(Ink.ink)
-                Text(detail)
-                    .font(Ink.footnote)
-                    .foregroundStyle(completed ? Ink.ok : Ink.inkSoft)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            Spacer(minLength: 0)
-        }
-    }
-
     private var primaryActionSection: some View {
-        VStack(spacing: Ink.Space.s) {
-            if identity == nil {
-                Button {
-                    Haptics.light()
-                    runIdentityStep()
-                } label: {
-                    HStack(spacing: Ink.Space.s) {
-                        if busy { ProgressView().tint(Ink.onAccent) }
-                        Text(busy ? L.t("services.oauthAuthorizing") : L.t("services.chatgptSignInButton"))
-                            .font(.system(size: Ink.Size.body, weight: .semibold))
-                    }
-                    .foregroundStyle(Ink.onAccent)
-                    .frame(maxWidth: .infinity)
-                    .frame(height: 50 * UIScale.factor)
-                    .background(busy ? Ink.inkFaint : Ink.accent, in: Capsule())
-                }
-                .buttonStyle(PressStyle(haptic: false))
-                .disabled(busy)
-            } else {
-                Button {
-                    Haptics.light()
-                    runPlanConsentStep()
-                } label: {
-                    HStack(spacing: Ink.Space.s) {
-                        if busy { ProgressView().tint(Ink.onAccent) }
-                        Text(busy ? L.t("services.chatgptConnecting") : L.t("services.chatgptAuthorizePlanButton"))
-                            .font(.system(size: Ink.Size.body, weight: .semibold))
-                    }
-                    .foregroundStyle(Ink.onAccent)
-                    .frame(maxWidth: .infinity)
-                    .frame(height: 50 * UIScale.factor)
-                    .background(busy ? Ink.inkFaint : Ink.accent, in: Capsule())
-                }
-                .buttonStyle(PressStyle(haptic: false))
-                .disabled(busy)
-
-                Button {
-                    Haptics.light()
-                    identity = nil
-                    statusNote = nil
-                    errorNote = nil
-                } label: {
-                    Text(L.t("services.chatgptSwitchAccount"))
-                        .font(.system(size: Ink.Size.small, weight: .medium))
-                        .foregroundStyle(Ink.inkSoft)
-                        .frame(minHeight: 44)
-                }
-                .buttonStyle(.plain)
-                .disabled(busy)
+        Button {
+            Haptics.light()
+            runPlanConsent()
+        } label: {
+            HStack(spacing: Ink.Space.s) {
+                if busy { ProgressView().tint(Ink.onAccent) }
+                Text(busy ? L.t("services.chatgptConnecting") : L.t("services.chatgptAuthorizePlanButton"))
+                    .font(.system(size: Ink.Size.body, weight: .semibold))
             }
+            .foregroundStyle(Ink.onAccent)
+            .frame(maxWidth: .infinity)
+            .frame(height: 50 * UIScale.factor)
+            .background(busy ? Ink.inkFaint : Ink.accent, in: Capsule())
         }
+        .buttonStyle(PressStyle(haptic: false))
+        .disabled(busy)
     }
 
     private var diagnosticsCard: some View {
@@ -1077,7 +922,6 @@ struct ChatGPTOAuthSheet: View {
                     Button {
                         Haptics.light()
                         ChatGPTOAuthRegistrationStore.clearClientID()
-                        identity = nil
                         errorNote = nil
                         probeSuccess = true
                         statusNote = L.t("services.chatgptRegistrationReset")
@@ -1164,35 +1008,17 @@ struct ChatGPTOAuthSheet: View {
         }
     }
 
-    private func runIdentityStep() {
+    private func runPlanConsent() {
         guard !busy else { return }
         busy = true
         errorNote = nil
         probeSuccess = false
         statusNote = nil
+        let previous = existingEndpoint.flatMap { ProviderOAuthStore.loadSession(for: $0.id) }
         Task {
             defer { busy = false }
             do {
-                let signedIn = try await ChatGPTOAuth.authorizeIdentity()
-                identity = signedIn
-                statusNote = L.format("services.chatgptIdentityReady", signedIn.displayLabel)
-                Haptics.tick(0.6)
-            } catch {
-                Haptics.lock()
-                errorNote = error.localizedDescription
-            }
-        }
-    }
-
-    private func runPlanConsentStep() {
-        guard !busy, let currentIdentity = identity else { return }
-        busy = true
-        errorNote = nil
-        probeSuccess = false
-        Task {
-            defer { busy = false }
-            do {
-                let session = try await ChatGPTOAuth.authorizePlan(after: currentIdentity)
+                let session = try await ChatGPTOAuth.authorizePlan(previous: previous)
                 let catalog = try? await ChatGPTOAuth.fetchCatalog(accessToken: session.accessToken)
                 let service = Service.byID["chatgpt"]
 

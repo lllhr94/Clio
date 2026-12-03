@@ -45,7 +45,7 @@ final class ChatGPTOAuthTests: XCTestCase {
         }
     }
 
-    func testAuthorizationURLDistinguishesIdentityAndPlanConsent() throws {
+    func testFirstRegistrationRequestsPlanConsentInTheSameAuthorization() throws {
         let attempt = ChatGPTOAuthContract.Attempt(
             state: "st",
             nonce: "nn",
@@ -57,7 +57,7 @@ final class ChatGPTOAuthTests: XCTestCase {
             registeredClientID: nil,
             hostID: "urn:uuid:host-1",
             attempt: attempt,
-            requestPlan: false
+            idTokenHint: "must.not.leak"
         ))
         let step1Items = Dictionary(
             uniqueKeysWithValues: (URLComponents(url: step1, resolvingAgainstBaseURL: false)?.queryItems ?? [])
@@ -66,15 +66,22 @@ final class ChatGPTOAuthTests: XCTestCase {
         XCTAssertEqual(step1Items["client_id"], "dynamic_agent_client")
         XCTAssertEqual(step1Items["agent_name_hint"], "Clio")
         XCTAssertEqual(step1Items["ext_agent_host_id"], "urn:uuid:host-1")
-        XCTAssertEqual(step1Items["scope"], ChatGPTOAuthContract.identityScope)
+        XCTAssertEqual(Set((step1Items["scope"] ?? "").split(separator: " ").map(String.init)), [
+            "openid", "profile", "email", "offline_access", "resource.invoke", "chatgpt.tokens.use.direct",
+        ])
+        XCTAssertEqual(step1Items["resource"], "https://api.openai.com/v1")
+        XCTAssertEqual(step1Items["redirect_uri"], "http://127.0.0.1:43210/auth/callback")
+        XCTAssertEqual(step1Items["code_challenge_method"], "S256")
+        XCTAssertEqual(step1Items["state"], attempt.state)
+        XCTAssertEqual(step1Items["nonce"], attempt.nonce)
         XCTAssertNil(step1Items["prompt"])
+        XCTAssertNil(step1Items["id_token_hint"])
 
         let step2 = try XCTUnwrap(ChatGPTOAuthContract.authorizationURL(
             redirectURI: "http://127.0.0.1:43210/auth/callback",
             registeredClientID: "oaiapp_issued",
             hostID: "urn:uuid:host-1",
             attempt: attempt,
-            requestPlan: true,
             idTokenHint: "id.jwt.hint"
         ))
         let step2Items = Dictionary(
