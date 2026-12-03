@@ -130,8 +130,12 @@ struct QuickAnswerIntent: AppIntent {
         guard !asked.isEmpty else { throw TeamError(message: "没听到问题。") }
         let settings = Disk.load(TeamSettings.self, "settings.json") ?? TeamSettings()
         guard let ref = settings.defaultModel, let slash = ref.firstIndex(of: "/"),
-              let endpoint = settings.endpoints.first(where: { $0.id == ref[..<slash] }) else {
+              let endpoint = settings.endpoints.first(where: { $0.id == ref[..<slash] }),
+              endpoint.isActiveProtocol else {
             throw TeamError(message: "Clio 里还没有可用的模型，先打开 Clio 接一家模型服务。")
+        }
+        guard !ServiceExtras.isPaused(endpoint.id) else {
+            throw TeamError(message: "\(endpoint.name) 当前已暂停，请先在 Clio 里重新启用后再试。")
         }
         let model = String(ref[ref.index(after: slash)...])
         let key: String?
@@ -143,8 +147,11 @@ struct QuickAnswerIntent: AppIntent {
         guard let key, !key.isEmpty else {
             throw TeamError(message: "拿不到 \(endpoint.name) 的密钥，解锁手机后再试一次。")
         }
-        let agent = Agent(provider: endpoint.provider(key: key), model: model,
+        var agent = Agent(provider: endpoint.provider(key: key), model: model,
                           system: "你在快捷指令里回答用户的一个问题。中文，先说结论，几句话说完，不用 Markdown 格式；不知道最新情况就直说。现在是 \(Date().formatted(date: .complete, time: .shortened))。")
+        agent.customHeaders = endpoint.customNonSecretHeaders
+        agent.extraBody = ServiceExtras.extraBody(endpoint.id)
+        agent.contractKey = endpoint.contractKey(for: model)
         let answer = try await agent.ask(asked)
         return .result(value: answer, dialog: IntentDialog(stringLiteral: answer))
     }

@@ -1266,7 +1266,7 @@ final class ChatVisualBlockView: UIView {
     ) {
         self.onHeightChanged = onHeightChanged
         let widthRounded = containerWidth.rounded()
-        let sig = "\(style.styleKey)|\(Int(widthRounded))"
+        let sig = "\(style.styleKey)|\(Int(widthRounded))|\(widgetScope?.reply ?? "")|\(widgetPosition)"
         if currentPayload == payload && currentStyleKey == sig {
             return
         }

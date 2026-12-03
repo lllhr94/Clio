@@ -1,5 +1,21 @@
 # 现状与交接
 
+## 全仓深度体检与四批全面修复（12-03，`batch-0.38`）
+
+- 对单聊 / 群聊 / 闲聊 / 划词子会话 / 互动图表 / 模型服务 / 思考条 / 工作台与双称谓全仓逐行排查，并在本轮一次性完成四批修复与单测补齐：
+  1. **主对话、群聊与墨点球状态机**：
+     - `ChatLiveThinkingCell` 与 `ThinkingBox` 改为严格按 `ChatWorkOrbHost == .liveThinking` 独占开启思考球，杜绝思考中遇重连/待批或步骤后二轮思考出现双球；`.toolWriting` 自动清掉旧思考窗并接管单层状态；`ChatTraceDetailSheetView` 显式关闭弹窗第二颗球；`ownerPresentInChat` 避免 60 行窗口切片吞掉长多步对话的活跃球。
+     - 墨点球补齐深色底尘 `Ink.orbDust` / `Ink.orbDustMono`、提亮 `.stopped` 外圈方环、补齐收束态首次上屏弹跳动效（`replayReveal()`）与运行期 `RuntimeBudgetGovernor` 订阅；并修复并行只读工具（`runningTools` / `activeTools`）互相覆盖、工具结束未更新 `doing[key]` 导致终端尾巴滞留、`<pulse>` 粘连跨步、重试/重发漏清 live 状态与还原快照不可取消问题。
+     - 群聊补齐 `.steps` 行与流式正文发言人头像/名字、`turn` 成员间排空插话与间隙 `.preparing` 保活、20s/60s 超时保留发言人前缀、把「完成」通知收口到整轮结束并跳过全员静默让话误亮绿勾；「放手」徽标迁至响应式 `GrantState.shared.isFreeRunning`，修齐引用/编辑发送标签与沉浸底栏子任务停机提示；SwiftUI 兜底列表同步接入 `ChatWorkOrbHost`、`PastedTextCard`、多选与删除。
+  2. **闲聊模式（`CasualChatView`）全链路收口**：
+     - 新增常驻 `CasualTrackRegistry` 按旅伴托管 `CasualTrackController`，切回正式对话或切旅伴不再丢失进行中的流式输出，也不会取消冷启动恢复批次；串行化 `dispatchBatch` 队列杜绝连发多批并发覆盖；补齐输入栏「停下」按钮与取消重发提示；图片移交直接带入正式对话真图片附件并排空 2.5s 缓冲句；流式滚底改为低频无动画定位并新增右下回到底部浮钮；补齐气泡长按复制/选字、尊重「显示思考过程」开关、表情贴纸上下文与待核对重试按钮 44pt 热区。
+  3. **划词子会话（`SubConversationSheet`）重整**：
+     - 真正接通「转为独立对话」（校验主对话空闲后归档旧页并新建独立页带入摘录与追问记录）；接入 `team.outboundProvider`、`resolvedThinking`、`Pref.maxOutput`、群聊发言人与完整模型参数；升级为实时流式出字 + 实时思考/单层墨点球（不清空用户等待中续写的新草稿）、展示真实报错并支持一键重试、`returnToParent` 保护不插坏进行中的工具轮次、升级 `SelectableProse` 渲染与 Clio 统一纸墨输入栏。
+  4. **互动图表、深浅反色主题、服务调用链与小页统一**：
+     - `ChatVisualBlockView` 缓存签名纳入 `widgetScope?.reply` 与 `widgetPosition`，防止流式移交或同图复用串用控件状态；`VisualBlockView`（SVG/Mermaid）与 `InteractivePreview` 统一改走 `CardStyleKit.Theme.visualScheme` + `visualTheme`（并夹紧 P3 色值）解决系统与 App 外观相反时串色，补齐小按钮 44pt 热区与词典化。
+     - `TeamModel+Compress` 改用对话自选模型并补齐 `customHeaders / extraBody / contractKey / preferLowLatency` 思考策略；`Team.helper/helperAsync`、`SubtaskManager`、`Shortcuts` 补齐请求头、思考体与暂停态保护；`CarePage` 一键测速跳过已暂停/旧协议服务；嵌入式 `ThinkingEffortSlider` 修复同档重复震动与 `blockedOff` 文案；修正 `LeavesSheet` 硬编码「日记」与旧设置路径、修正 `Daily` 按钮词典化与行距。
+- **本地验证**：`clio-local.ps1 test-build`（`lint.py` 0 错误、`test_chat_flow.py`、`xcodegen`、`Clio` + `ClioWidget` + `ClioShare` + `ClioAppTests`）全绿（63.46s），新增单层紧急态/工具参数态/切片保活/群聊步骤发言人与并发工具 3 组单测。
+
 ## ChatGPT 官方订阅登录（SIWC）正式融入模型服务（12-03，`batch-0.38`）
 
 - **审计 PR #137 并正式生产化接入**：基于 PR #137 的 OpenAI Sign in with ChatGPT（Token Sharing for Open Source）两步授权规范，修复原原型存在的 6 项生产问题后正式融入 Clio 模型服务体系（移除了未集成的 `#if DEBUG` 独立原型页与 `Spikes/`）：

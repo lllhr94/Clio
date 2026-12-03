@@ -1046,7 +1046,11 @@ struct CarePage: View {
     private func probe() {
         probing = true
         Task {
-            for endpoint in team.settings.endpoints {
+            for endpoint in team.settings.endpoints where endpoint.isActiveProtocol {
+                if endpoint.isPaused {
+                    probes[endpoint.id] = L.t("services.paused")
+                    continue
+                }
                 probes[endpoint.id] = "测速中…"
                 guard let model = endpoint.models.first, let key = await team.readAPIKey(for: endpoint), !key.isEmpty else {
                     probes[endpoint.id] = "没有模型或密钥"

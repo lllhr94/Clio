@@ -291,7 +291,10 @@ struct DiarySheet: View {
                     ForEach(pages) { page in
                         VStack(alignment: .leading, spacing: Ink.Space.m) {
                             Text(TideSheet.when(page.day, boundaryHour: 4)).font(Ink.serif(Ink.Size.sub, bold: true)).foregroundStyle(Ink.inkSoft)
-                            Text(page.text).font(Ink.reading).foregroundStyle(Ink.ink).lineSpacing(6)
+                            Text(page.text)
+                                .font(Ink.reading)
+                                .foregroundStyle(Ink.ink)
+                                .lineSpacing(SafeLineBox.resolve(userSize: CGFloat(Pref.size), contentMultiplier: CGFloat(Pref.lineHeight), face: Pref.face).swiftUILineSpacing)
                             if let reply = page.reply {
                                 Text("你回：\(reply)").font(Ink.footnote).foregroundStyle(Ink.inkSoft)
                             } else {
@@ -323,7 +326,7 @@ struct DiarySheet: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
-                    if !pages.isEmpty { Button("写今天的") { write() }.disabled(writing) }
+                    if !pages.isEmpty { Button(L.t("diary.writeToday")) { write() }.disabled(writing) }
                 }
                 ToolbarItem(placement: .topBarTrailing) { Button(L.t("actions.done")) { dismiss() } }
             }

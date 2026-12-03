@@ -117,8 +117,8 @@ struct LeavesSheet: View {
                                 HStack(spacing: Ink.Space.m) {
                                     Image(systemName: "book.closed").font(.system(size: Ink.Size.title)).foregroundStyle(Ink.accent)
                                     VStack(alignment: .leading, spacing: Ink.Space.xs / 2) {
-                                        Text("\(companion.name)的日记").font(Ink.serif(Ink.Size.body, bold: true)).foregroundStyle(Ink.ink)
-                                        Text(Pref.diaryOn ? "晚上写一页当天的事，你可以回一句" : Words.t("还没打开：调弦 › 旅伴的日常")).font(Ink.footnote).foregroundStyle(Ink.inkSoft)
+                                        Text("\(companion.name)的" + L.t("nav.diary")).font(Ink.serif(Ink.Size.body, bold: true)).foregroundStyle(Ink.ink)
+                                        Text(Pref.diaryOn ? "晚上写一页当天的事，你可以回一句" : "还没打开：\(L.t("nav.settings")) › \(L.t("settingsHome.memoryAndRoutine")) › \(L.t("settings.companionRoutine"))").font(Ink.footnote).foregroundStyle(Ink.inkSoft)
                                     }
                                     Spacer(minLength: 0)
                                     Kit.chevron

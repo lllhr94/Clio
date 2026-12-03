@@ -224,7 +224,7 @@ struct ThinkingEffortSlider: View {
                         in: Circle()
                     )
             }
-            .buttonStyle(PressStyle(haptic: false, grow: 6))
+            .buttonStyle(PressStyle(haptic: false, grow: 8))
             .disabled(!model.canResetToDefault)
             .accessibilityLabel(L.t("thinking.resetDefault"))
         }
@@ -394,7 +394,8 @@ struct ThinkingEffortSlider: View {
                     return .center
                 }()
                 Button {
-                    Haptics.tick(0.55)
+                    guard !model.isCurrent(stop) else { return }
+                    Haptics.thinkingDetent()
                     pendingSelection = (stop == model.savedSelection) ? nil : stop
                     onSelect(stop)
                 } label: {
@@ -403,6 +404,8 @@ struct ThinkingEffortSlider: View {
                         .foregroundStyle(isCurrent ? Ink.accent : Ink.inkFaint)
                         .lineLimit(1)
                         .frame(maxWidth: .infinity, alignment: alignment)
+                        .padding(.vertical, 6)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
             }
@@ -412,7 +415,7 @@ struct ThinkingEffortSlider: View {
 
     private var unfulfilledNotice: some View {
         HStack(alignment: .center, spacing: Ink.Space.s) {
-            Text("当前模型暂不支持「\(model.savedSelection.title)」，已保留原设定。")
+            Text(L.format(model.blockedOff ? "thinking.blockedOffDetail" : "thinking.savedUnavailable", model.savedSelection.title))
                 .font(.system(size: Ink.Size.micro))
                 .foregroundStyle(Ink.warn)
                 .fixedSize(horizontal: false, vertical: true)
@@ -1029,6 +1032,8 @@ struct CodexThinkingSliderOverlay: View {
                         .foregroundStyle(isCurrent ? Ink.ink : Ink.inkSoft)
                         .lineLimit(1)
                         .frame(maxWidth: .infinity, alignment: alignment)
+                        .padding(.vertical, 6)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
             }

@@ -206,7 +206,11 @@ extension TeamModel {
             if let room = rooms.first(where: { Self.key(room: $0.id) == key }) { return bots.first { $0.id == room.members?.first } }
             return nil
         }()
-        guard let bot = speakerBot, let found = resolve(bot.model ?? settings.defaultModel) ?? resolve(settings.defaultModel),
+        guard let bot = speakerBot else {
+            throw TeamError(message: "没有能用的模型来写前情提要。")
+        }
+        let preferredRef = options(key).model ?? bot.model ?? settings.defaultModel
+        guard let found = resolve(preferredRef) ?? resolve(settings.defaultModel),
               let apiKey = await readAPIKey(for: found.endpoint.id), !apiKey.isEmpty else {
             throw TeamError(message: "没有能用的模型来写前情提要。")
         }
@@ -255,7 +259,14 @@ extension TeamModel {
             try self.requireMemoryOutboundConsent(found.endpoint)
             return upstream.stream(request)
         }
-        let agent = Agent(provider: provider, model: found.model, system: "你擅长把长对话整理成准确、简洁的提要。")
+        var agent = Agent(provider: provider, model: found.model, system: "你擅长把长对话整理成准确、简洁的提要。")
+        agent.customHeaders = found.endpoint.customNonSecretHeaders
+        agent.extraBody = ServiceExtras.extraBody(found.endpoint.id)
+        agent.contractKey = found.endpoint.contractKey(for: found.model)
+        let resolved = resolvedThinking(for: key, endpoint: found.endpoint, model: found.model, intent: .preferLowLatency)
+        let canDisable = resolved.contract.isKnownContract && resolved.contract.canExplicitlyDisable
+        agent.thinking = canDisable ? .off : .auto
+        agent.thinkingBodyFields = resolved.bodyFields
         let digest = try await agent.ask(prompt)
         guard !digest.isEmpty else { throw TeamError(message: "模型没给出提要。") }
 

@@ -444,10 +444,21 @@ final class SubtaskManager: ObservableObject {
         if Pref.presencePenalty != 0 { agent.presencePenalty = Pref.presencePenalty }
         agent.extraBody = ServiceExtras.extraBody(found.endpoint.id)
         if Pref.maxOutput > 0 { agent.outputLimit = Pref.maxOutput }
+        let subtaskContract = team.thinkingContract(for: found.endpoint, model: found.model)
+        let subtaskStyle: ThinkingStyle? = found.endpoint.kind.supportsThinkingStyleSelection ? found.endpoint.thinkingStyle : nil
+        let subtaskResolution = ThinkingRuleResolver.resolve(
+            selection: .inheritDefault,
+            contract: subtaskContract,
+            style: subtaskStyle,
+            intent: .userChat
+        )
         agent.thinking = .auto
         agent.contractKey = found.endpoint.contractKey(for: found.model)
         agent.speakerOrThreadID = executionKey
         agent.customHeaders = found.endpoint.customNonSecretHeaders
+        if found.endpoint.kind.isOpenAIFamily {
+            agent.thinkingBodyFields = subtaskResolution.bodyFields
+        }
 
         final class OutputCollector: @unchecked Sendable {
             private let lock = NSLock()

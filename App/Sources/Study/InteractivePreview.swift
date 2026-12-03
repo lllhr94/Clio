@@ -346,12 +346,19 @@ extension CardStyleKit.Theme {
         func hex(_ color: Color) -> String? {
             var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
             guard UIColor(color).resolvedColor(with: traits).getRed(&r, green: &g, blue: &b, alpha: &a) else { return nil }
-            return String(format: "#%02x%02x%02x", Int(r * 255), Int(g * 255), Int(b * 255))
+            let rgb = [r, g, b].map { Int((min(1, max(0, $0)) * 255).rounded()) }
+            return String(format: "#%02x%02x%02x", rgb[0], rgb[1], rgb[2])
         }
         theme.paperOverride = hex(Ink.paper)
         theme.raisedOverride = hex(Ink.paperRaised)
         theme.inkOverride = hex(Ink.ink)
         return theme
+    }
+
+    @MainActor
+    static func resolvedVisualTheme(fallbackDark: Bool) -> Self {
+        let scheme = visualScheme(fallback: fallbackDark ? .dark : .light)
+        return visualTheme(scheme: scheme)
     }
 
     @MainActor
@@ -636,7 +643,7 @@ final class InteractiveThumbnails {
 
     func image(for document: InteractiveDocument, theme: CardStyleKit.Theme? = nil) async -> UIImage? {
         if let mount = document.mount, !MountedFolders.isCurrent(mount) { return nil }
-        let theme = theme ?? .current(dark: UITraitCollection.current.userInterfaceStyle == .dark)
+        let theme = theme ?? .resolvedVisualTheme(fallbackDark: UITraitCollection.current.userInterfaceStyle == .dark)
         let startRevision = MountedFolders.revision
         let revision = await Task.detached(priority: .utility) { document.fileInfo?.revision }.value
         guard !Task.isCancelled, let revision else { return nil }
@@ -705,7 +712,7 @@ final class InteractiveThumbnails {
         width: CGFloat,
         theme: CardStyleKit.Theme? = nil
     ) async -> (image: UIImage, height: CGFloat)? {
-        let resolvedTheme = theme ?? .current(dark: UITraitCollection.current.userInterfaceStyle == .dark)
+        let resolvedTheme = theme ?? .resolvedVisualTheme(fallbackDark: UITraitCollection.current.userInterfaceStyle == .dark)
         let safeWidth = max(240, min(520, width.rounded()))
         let key = "inline|\(CardStyleKit.kitVersion)|\(resolvedTheme.signature)|\(Int(safeWidth))|\(inline.contentHash)" as NSString
         if let hit = cache.object(forKey: key) {
@@ -843,7 +850,8 @@ struct InteractivePreviewThumbnail: View {
     }
 
     var body: some View {
-        let theme = CardStyleKit.Theme.current(dark: scheme == .dark)
+        let resolved = CardStyleKit.Theme.visualScheme(fallback: scheme)
+        let theme = CardStyleKit.Theme.visualTheme(scheme: resolved)
         Ink.paperRaised
             .aspectRatio(5.0 / 3.0, contentMode: .fit)
             .overlay {
@@ -877,7 +885,8 @@ struct InteractivePreviewContent: View {
     @State private var failed = false
 
     var body: some View {
-        let theme = CardStyleKit.Theme.current(dark: scheme == .dark)
+        let resolved = CardStyleKit.Theme.visualScheme(fallback: scheme)
+        let theme = CardStyleKit.Theme.visualTheme(scheme: resolved)
         ZStack {
             if let web {
                 PreviewWebView(view: web.view).opacity(ready ? 1 : 0)
@@ -1134,7 +1143,7 @@ struct InteractiveInlinePreviewPage: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItemGroup(placement: .topBarTrailing) {
-                    Button(showingSource ? "图示" : "源码") {
+                    Button(L.t(showingSource ? "visualFigure.chart" : "visualFigure.source")) {
                         Haptics.light()
                         showingSource.toggle()
                     }

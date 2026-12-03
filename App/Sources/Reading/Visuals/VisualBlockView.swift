@@ -153,8 +153,8 @@ struct InlineVisualCardView: View {
                                 .frame(width: 28, height: 28)
                                 .background(Ink.mine.opacity(0.65), in: Circle())
                         }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("全屏查看图表")
+                        .buttonStyle(PressStyle(haptic: false, grow: 8))
+                        .accessibilityLabel(L.t("visualFigure.expand"))
                     }
                 }
             }
@@ -199,10 +199,10 @@ struct InlineVisualCardView: View {
             if !spec.isChart { Color.clear.inkBlock() }
         }
         .contextMenu {
-            Button("全屏查看", systemImage: "arrow.up.left.and.arrow.down.right") {
+            Button(L.t("visualFigure.expand"), systemImage: "arrow.up.left.and.arrow.down.right") {
                 openNativeFullScreen(spec)
             }
-            Button(showingSource ? "切回图表" : "查看源码", systemImage: "chevron.left.forwardslash.chevron.right") {
+            Button(L.t(showingSource ? "visualFigure.chart" : "visualFigure.source"), systemImage: "chevron.left.forwardslash.chevron.right") {
                 showingSource.toggle()
             }
             Button(spec.isChart ? L.t("visualFigure.copyCSV") : L.t("visualFigure.copySource"), systemImage: "doc.on.doc") {
@@ -257,7 +257,8 @@ struct InlineVisualCardView: View {
 
     private func canvasCardContainer(kind: InlineCanvasKind, source: String) -> some View {
         let inlineSrc = InlineVisualSource(kind: kind, source: source)
-        let theme = CardStyleKit.Theme.current(dark: colorScheme == .dark)
+        let resolvedScheme = CardStyleKit.Theme.visualScheme(fallback: colorScheme)
+        let theme = CardStyleKit.Theme.visualTheme(scheme: resolvedScheme)
         let renderWidth = max(240, containerWidth - Ink.Space.l * 2)
 
         return VStack(alignment: .leading, spacing: Ink.Space.s) {
@@ -310,23 +311,27 @@ struct InlineVisualCardView: View {
                     .font(.system(size: Ink.Size.micro, weight: .medium))
                     .foregroundStyle(Ink.inkSoft)
                 Spacer(minLength: 0)
-                Button(showingSource ? "看图" : "源码") {
+                Button(L.t(showingSource ? "visualFigure.chart" : "visualFigure.source")) {
                     Haptics.light()
                     showingSource.toggle()
                 }
                 .font(.system(size: Ink.Size.micro, weight: .medium))
                 .foregroundStyle(Ink.inkSoft)
-                .buttonStyle(.plain)
+                .padding(.vertical, 6)
+                .padding(.horizontal, 4)
+                .buttonStyle(PressStyle(haptic: false, grow: 10))
 
                 Button {
                     Haptics.light()
                     openCanvasFullScreen(inlineSrc)
                 } label: {
-                    Label("全屏交互", systemImage: "arrow.up.left.and.arrow.down.right")
+                    Label(L.t("visualFigure.expand"), systemImage: "arrow.up.left.and.arrow.down.right")
                         .font(.system(size: Ink.Size.micro, weight: .semibold))
                         .foregroundStyle(Ink.accent)
+                        .padding(.vertical, 6)
+                        .padding(.horizontal, 4)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(PressStyle(haptic: false, grow: 10))
             }
         }
         .padding(Ink.Space.m)
