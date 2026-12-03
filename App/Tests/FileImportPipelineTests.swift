@@ -580,7 +580,7 @@ final class FileImportPipelineTests: XCTestCase {
         coordinator.documentPickerWasCancelled(picker2)
         XCTAssertEqual(cancelledCount, 1)
         XCTAssertEqual(clearedIDs, [req1.id, req2.id])
-        // 3) Silent external dismissal (no delegate callback) must clear coordinator + binding and allow a new request.
+        // 3) UIKit may dismiss first and send the documents only after SwiftUI refreshes.
         let req3 = ChatFileImportRequest(
             id: UUID(),
             opID: "live03",
@@ -595,7 +595,7 @@ final class FileImportPipelineTests: XCTestCase {
 
         coordinator.presentIfNeeded(req3, from: thirdHost)
         try await Task.sleep(for: .milliseconds(100))
-        _ = try XCTUnwrap(
+        let picker3 = try XCTUnwrap(
             (thirdHost.presentedViewController as? UIDocumentPickerViewController) ?? coordinator.presentedPicker,
             "Expected third picker presentation"
         )
@@ -603,18 +603,37 @@ final class FileImportPipelineTests: XCTestCase {
         for _ in 0..<20 where thirdHost.presentedViewController != nil {
             try await Task.sleep(for: .milliseconds(50))
         }
-        // Re-evaluating with the same silently-dismissed request must clear it instead of re-presenting it.
+        // Refresh from an attached host after the old presentation has gone.
         let staleHost = ChatDocumentPickerAnchorController()
         window.rootViewController = staleHost
         staleHost.loadViewIfNeeded()
         window.layoutIfNeeded()
         try await Task.sleep(for: .milliseconds(50))
+        XCTAssertNil(picker3.presentingViewController)
         coordinator.presentIfNeeded(req3, from: staleHost)
-        XCTAssertTrue(clearedIDs.contains(req3.id))
-        XCTAssertNil(coordinator.activeRequest)
+        XCTAssertFalse(clearedIDs.contains(req3.id))
+        XCTAssertEqual(coordinator.activeRequest, req3)
         XCTAssertNil(staleHost.presentedViewController)
+        let lateFile = tempRoot.appendingPathComponent("picked-after-dismissal.txt")
+        let contents = Data("late picker payload".utf8)
+        try contents.write(to: lateFile)
+        coordinator.documentPicker(picker3, didPickDocumentsAt: [lateFile])
+        XCTAssertEqual(clearedIDs.filter { $0 == req3.id }.count, 1)
+        XCTAssertTrue(outcome.failed.isEmpty)
+        XCTAssertNil(coordinator.activeRequest)
+        let picked = try XCTUnwrap(pickedLeases.first)
+        XCTAssertEqual(picked.url, lateFile)
+        let outcome = InboxImport.importBatch(
+            leases: pickedLeases, into: tempRoot.appendingPathComponent("late-import"),
+            boundaryRoot: tempRoot, relativeBase: tempRoot,
+            extractPDFSidecar: false, applyLocalDataProtection: false, opID: req3.opID, source: .formal
+        )
+        let importedPath = try XCTUnwrap(outcome.paths.first)
+        XCTAssertEqual(try Data(contentsOf: tempRoot.appendingPathComponent(importedPath)), contents)
+        coordinator.documentPicker(picker3, didPickDocumentsAt: [lateFile])
+        XCTAssertEqual(clearedIDs.filter { $0 == req3.id }.count, 1)
 
-        // A brand-new request after silent dismissal must present cleanly.
+        // A brand-new request after a late result must present cleanly.
         let req4 = ChatFileImportRequest(
             id: UUID(),
             opID: "live04",
