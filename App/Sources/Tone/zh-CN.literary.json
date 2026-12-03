@@ -186,6 +186,7 @@
     "filesAddedCount": "已添加 %d 个文件",
     "filesAddedPartial": "已添加 %d 个文件，%d 个失败：%@",
     "fileImportFailed": "没能导入文件：%@",
+    "filePickerEmptyResult": "文件选择器没有交回文件，请重新选择后确认。",
     "filePickerUnavailable": "暂时打不开文件选择器，请稍后再试。",
     "casualFilesHandoff": "已带 %d 个文件转入正式对话",
     "earlier": "更早的絮语",

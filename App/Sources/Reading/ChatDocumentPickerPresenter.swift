@@ -50,6 +50,7 @@ final class ChatDocumentPickerCoordinator: NSObject, UIDocumentPickerDelegate {
     enum PickerError: LocalizedError {
         case noWindowPresenter
         case presenterBusy
+        case noFilesReturned
 
         var errorDescription: String? {
             switch self {
@@ -57,6 +58,8 @@ final class ChatDocumentPickerCoordinator: NSObject, UIDocumentPickerDelegate {
                 return "当前页面尚未就绪，请稍后再试。"
             case .presenterBusy:
                 return "当前有其他弹窗正在显示，请关闭后再试。"
+            case .noFilesReturned:
+                return L.t("chat.filePickerEmptyResult")
             }
         }
     }
@@ -75,23 +78,16 @@ final class ChatDocumentPickerCoordinator: NSObject, UIDocumentPickerDelegate {
 
     private(set) var activeRequest: ChatFileImportRequest?
     private(set) var handledRequestID: UUID?
-    private(set) weak var presentedPicker: UIDocumentPickerViewController?
+    // UIKit can detach the picker before delivering its document delegate result.
+    private(set) var presentedPicker: UIDocumentPickerViewController?
     private weak var pendingAnchor: UIViewController?
     private var phase: Phase = .idle
-    private var silentlyDismissedRequestID: UUID?
     private var didDeliverOutcome = false
 
     func presentIfNeeded(_ request: ChatFileImportRequest, from anchor: UIViewController) {
-        clearStalePresentationIfNeeded()
-        if silentlyDismissedRequestID == request.id {
-            onClearRequest?(request.id)
-            return
-        }
-        if phase == .presented, presentedPicker?.presentingViewController != nil, activeRequest?.id == request.id {
-            return
-        }
         guard handledRequestID != request.id else { return }
-        silentlyDismissedRequestID = nil
+        // Only a new explicit request may supersede a dismissed picker that never reported a result.
+        if activeRequest != nil { cancelActiveRequest() }
         handledRequestID = request.id
         activeRequest = request
         pendingAnchor = anchor
@@ -101,7 +97,6 @@ final class ChatDocumentPickerCoordinator: NSObject, UIDocumentPickerDelegate {
     }
 
     func retryPendingIfAttached() {
-        clearStalePresentationIfNeeded()
         guard phase == .waitingTransition,
               let request = activeRequest, !didDeliverOutcome, presentedPicker == nil,
               let anchor = pendingAnchor, anchor.view.window != nil else { return }
@@ -109,48 +104,19 @@ final class ChatDocumentPickerCoordinator: NSObject, UIDocumentPickerDelegate {
     }
 
     func resetIfRequestCleared() {
-        clearStalePresentationIfNeeded()
-        silentlyDismissedRequestID = nil
-        if phase == .idle, presentedPicker == nil {
-            activeRequest = nil
-            handledRequestID = nil
-            pendingAnchor = nil
-            didDeliverOutcome = false
-        }
+        cancelActiveRequest()
     }
 
-    func cancelActiveForHostDismantle() {
-        if let picker = presentedPicker, picker.presentingViewController != nil {
-            picker.dismiss(animated: false)
-        }
+    func cancelActiveRequest() {
+        let picker = presentedPicker
         presentedPicker = nil
         activeRequest = nil
         handledRequestID = nil
         pendingAnchor = nil
-        silentlyDismissedRequestID = nil
         phase = .idle
         didDeliverOutcome = true
-    }
-
-    /// Detects when an already-presented picker vanished or was deallocated without delivering a delegate callback,
-    /// clearing both coordinator state and the caller's SwiftUI request binding atomically without re-presenting it.
-    private func clearStalePresentationIfNeeded() {
-        guard phase == .presented else { return }
-        let isStillLive: Bool = {
-            guard let picker = presentedPicker else { return false }
-            return picker.presentingViewController != nil || picker.isBeingPresented
-        }()
-        guard !isStillLive else { return }
-        let staleID = activeRequest?.id
-        presentedPicker = nil
-        activeRequest = nil
-        handledRequestID = nil
-        pendingAnchor = nil
-        phase = .idle
-        didDeliverOutcome = false
-        if let staleID {
-            silentlyDismissedRequestID = staleID
-            onClearRequest?(staleID)
+        if picker?.presentingViewController != nil {
+            picker?.dismiss(animated: false)
         }
     }
 
@@ -163,7 +129,6 @@ final class ChatDocumentPickerCoordinator: NSObject, UIDocumentPickerDelegate {
     }
 
     private func attemptPresent(_ request: ChatFileImportRequest, from anchor: UIViewController, retryCount: Int) {
-        clearStalePresentationIfNeeded()
         guard activeRequest?.id == request.id, !didDeliverOutcome, presentedPicker == nil else { return }
         let diagSource = diagSource(for: request.origin)
 
@@ -236,10 +201,6 @@ final class ChatDocumentPickerCoordinator: NSObject, UIDocumentPickerDelegate {
             guard let self, let picker, self.presentedPicker === picker, self.activeRequest?.id == request.id else {
                 return
             }
-            if picker.presentingViewController == nil {
-                self.clearStalePresentationIfNeeded()
-                return
-            }
             FileImportDiag.logPresenter(opID: request.opID, source: diagSource, state: "presented", detail: "asCopy=1")
         }
     }
@@ -267,7 +228,6 @@ final class ChatDocumentPickerCoordinator: NSObject, UIDocumentPickerDelegate {
         didDeliverOutcome = true
         activeRequest = nil
         presentedPicker = nil
-        handledRequestID = nil
         pendingAnchor = nil
         phase = .idle
         onClearRequest?(request.id)
@@ -278,13 +238,16 @@ final class ChatDocumentPickerCoordinator: NSObject, UIDocumentPickerDelegate {
 
     func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
         guard controller === presentedPicker, let request = activeRequest, !didDeliverOutcome else { return }
+        guard !urls.isEmpty else {
+            finishWithError(request, error: PickerError.noFilesReturned)
+            return
+        }
         didDeliverOutcome = true
         // Acquire security-scoped resource leases synchronously inside the UIKit delegate callback
         // and explicitly mark picker-delivered `asCopy: true` URLs for deterministic temporary cleanup.
         let leases = urls.map { InboxImport.ScopedLease($0, ownsTemporaryCopy: true) }
         activeRequest = nil
         presentedPicker = nil
-        handledRequestID = nil
         pendingAnchor = nil
         phase = .idle
         onClearRequest?(request.id)
@@ -296,7 +259,6 @@ final class ChatDocumentPickerCoordinator: NSObject, UIDocumentPickerDelegate {
         didDeliverOutcome = true
         activeRequest = nil
         presentedPicker = nil
-        handledRequestID = nil
         pendingAnchor = nil
         phase = .idle
         onClearRequest?(request.id)
@@ -337,7 +299,7 @@ struct ChatDocumentPickerPresenter: UIViewControllerRepresentable {
 
     static func dismantleUIViewController(_ uiViewController: ChatDocumentPickerAnchorController, coordinator: ChatDocumentPickerCoordinator) {
         uiViewController.onAttachedToWindow = nil
-        coordinator.cancelActiveForHostDismantle()
+        coordinator.cancelActiveRequest()
     }
 
     private func wire(_ coordinator: ChatDocumentPickerCoordinator) {
