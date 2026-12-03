@@ -23,6 +23,10 @@ on:
         description: "Publish the IPA: on main it replaces latest/Clio-unsigned.ipa; on another branch it goes to a probe-<branch> release"
         type: boolean
         default: false
+      probe_run_id:
+        description: "Successful Build run ID to reuse for a probe. With publish=false, verify the IPA only."
+        type: string
+        default: ''
       shots:
         description: "Also build for the simulator and take screenshots of the main screens (light and dark)"
         type: boolean
@@ -38,6 +42,7 @@ permissions:
 jobs:
   engine:
     name: Lint & Engine (AgentKit)
+    if: ${{ inputs.probe_run_id == '' }}
     runs-on: ${{ inputs.runner || 'macos-latest' }}
     timeout-minutes: 30
     defaults:
@@ -102,7 +107,7 @@ jobs:
 
   app-tests:
     name: ClioAppTests (simulator)
-    if: ${{ !inputs.swiftpm_only }}
+    if: ${{ inputs.probe_run_id == '' && !inputs.swiftpm_only }}
     runs-on: ${{ inputs.runner || 'macos-latest' }}
     timeout-minutes: 75
     defaults:
@@ -450,7 +455,7 @@ jobs:
 
   build-ipa:
     name: Build Release IPA
-    if: ${{ !inputs.fast && !inputs.swiftpm_only }}
+    if: ${{ inputs.probe_run_id == '' && !inputs.fast && !inputs.swiftpm_only }}
     runs-on: ${{ inputs.runner || 'macos-latest' }}
     timeout-minutes: 60
     outputs:
@@ -591,7 +596,7 @@ jobs:
   publish:
     name: Publish Release IPA
     needs: [engine, app-tests, build-ipa]
-    if: ${{ !inputs.fast && !inputs.swiftpm_only && inputs.publish }}
+    if: ${{ inputs.probe_run_id == '' && !inputs.fast && !inputs.swiftpm_only && inputs.publish }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -642,3 +647,117 @@ jobs:
           gh release upload "v$VERSION" "dist/Clio-$VERSION.ipa" --repo "$REPO" --clobber
           if [ -f "docs/releases/$VERSION.md" ]; then gh release edit "v$VERSION" --repo "$REPO" --notes-file "docs/releases/$VERSION.md"; fi
           gh release edit latest --repo "$REPO" --notes "最新构建：Clio ${VERSION}（${{ github.sha }}）。下载 Clio-unsigned.ipa，用签名工具签名后安装。每个版本也单独留在 v$VERSION 里。"
+
+  probe-from-run:
+    name: Prepare probe from existing IPA
+    if: ${{ inputs.probe_run_id != '' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        shell: bash
+    permissions:
+      actions: read
+      contents: write
+    concurrency:
+      group: probe-run-${{ inputs.probe_run_id }}
+      cancel-in-progress: false
+    steps:
+      - name: Check the source build
+        id: source
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_RUN: ${{ inputs.probe_run_id }}
+        run: |
+          [[ "$SOURCE_RUN" =~ ^[1-9][0-9]*$ ]] || { echo "::error::Enter a numeric Build run ID."; exit 1; }
+          endpoint="repos/$GITHUB_REPOSITORY/actions/runs/$SOURCE_RUN"
+          run=$(gh api "$endpoint")
+          jq -e --arg repo "$GITHUB_REPOSITORY" '
+            .path == ".github/workflows/build.yml" and .event == "workflow_dispatch"
+            and .status == "completed" and .conclusion == "success"
+            and .head_repository.full_name == $repo and (.head_branch | type == "string" and length > 0 and . != "main")
+          ' <<< "$run" >/dev/null || { echo "::error::Use a successful Build run from a non-main branch in this repository."; exit 1; }
+          gh api "$endpoint/jobs?filter=all&per_page=100" --paginate --jq '.jobs[]' | jq -es '
+            group_by(.name) | map(max_by(.id))
+            | map(select(.status == "completed" and .conclusion == "success") | .name)
+            | contains(["Lint & Engine (AgentKit)", "ClioAppTests (simulator)", "Build Release IPA"])
+          ' >/dev/null || { echo "::error::The original engine tests, simulator tests and IPA build must pass."; exit 1; }
+          jq -r '"branch=\(.head_branch)\nsha=\(.head_sha)\nbuild=\(.run_number)"' <<< "$run" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: Clio-unsigned-ipa
+          path: dist
+          run-id: ${{ inputs.probe_run_id }}
+          github-token: ${{ github.token }}
+
+      - name: Verify the original IPA
+        id: ipa
+        env:
+          SOURCE_BUILD: ${{ steps.source.outputs.build }}
+          SOURCE_RUN: ${{ inputs.probe_run_id }}
+        run: |
+          python3 - <<'PY'
+          import hashlib
+          import os
+          import plistlib
+          import zipfile
+          from pathlib import Path
+
+          path = Path("dist/Clio-unsigned.ipa")
+          with zipfile.ZipFile(path) as ipa:
+              if broken := ipa.testzip():
+                  raise SystemExit(f"Damaged entry in IPA: {broken}")
+              app = plistlib.loads(ipa.read("Payload/Clio.app/Info.plist"))
+          build = app["CFBundleVersion"]
+          version = app["CFBundleShortVersionString"]
+          if build != os.environ["SOURCE_BUILD"]:
+              raise SystemExit("The IPA build number does not match the source run.")
+          with path.open("rb") as file:
+              digest = hashlib.file_digest(file, "sha256").hexdigest()
+          with open(os.environ["GITHUB_OUTPUT"], "a") as output:
+              output.write(f"version={version}\ndigest=sha256:{digest}\n")
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as summary:
+              url = f"{os.environ['GITHUB_SERVER_URL']}/{os.environ['GITHUB_REPOSITORY']}/actions/runs/{os.environ['SOURCE_RUN']}"
+              summary.write(f"Clio {version} ({build}) · {path.stat().st_size:,} bytes\n\n[Source build]({url})\n")
+          PY
+
+      - name: Publish the verified IPA as a probe
+        if: ${{ inputs.publish }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_RUN: ${{ inputs.probe_run_id }}
+          SOURCE_SHA: ${{ steps.source.outputs.sha }}
+          SOURCE_BRANCH: ${{ steps.source.outputs.branch }}
+          SOURCE_BUILD: ${{ steps.source.outputs.build }}
+          IPA_VERSION: ${{ steps.ipa.outputs.version }}
+          IPA_DIGEST: ${{ steps.ipa.outputs.digest }}
+        run: |
+          tag="probe-run-$SOURCE_RUN"
+          repo="repos/$GITHUB_REPOSITORY"
+          if target=$(gh api "$repo/git/ref/tags/$tag" --jq '.object.sha' 2>&1); then
+            [[ "$target" == "$SOURCE_SHA" ]] || { echo "::error::The probe tag points to a different commit."; exit 1; }
+          elif [[ "$target" != *"(HTTP 404)"* ]]; then
+            echo "::error::Could not check the probe tag."
+            exit 1
+          fi
+
+          if release=$(gh api "$repo/releases/tags/$tag" 2>&1); then
+            jq -e --arg digest "$IPA_DIGEST" '
+              .prerelease and (.draft | not)
+              and any(.assets[]; .name == "Clio-probe.ipa" and .state == "uploaded" and .digest == $digest)
+            ' <<< "$release" >/dev/null || { echo "::error::The existing probe does not match the verified IPA."; exit 1; }
+          elif [[ "$release" == *"(HTTP 404)"* ]]; then
+            cp dist/Clio-unsigned.ipa dist/Clio-probe.ipa
+            source_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$SOURCE_RUN"
+            notes=$(printf 'Clio %s（%s）试签包。将 IPA 导入签名工具后安装。\n\n分支 `%s` · 提交 `%s`\n\n[原构建](%s)\n' \
+              "$IPA_VERSION" "$SOURCE_BUILD" "$SOURCE_BRANCH" "$SOURCE_SHA" "$source_url")
+            gh release create "$tag" dist/Clio-probe.ipa --repo "$GITHUB_REPOSITORY" \
+              --target "$SOURCE_SHA" --prerelease --latest=false \
+              --title "Clio $IPA_VERSION（$SOURCE_BUILD）试签包" --notes "$notes"
+          else
+            echo "::error::Could not check the probe release."
+            exit 1
+          fi
+          printf '\n[下载试签 IPA](%s/%s/releases/download/%s/Clio-probe.ipa)\n' \
+            "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$tag" >> "$GITHUB_STEP_SUMMARY"

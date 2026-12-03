@@ -103,6 +103,7 @@
 
 ## 0.38 开发进展（12-01，`batch-0.38` 试签版就绪，待主人说「发」后再合入 `main`）
 
+- **试签包复用**。Build 工作流可用原运行 ID 校验已有 IPA。明确开启发布后给同一份包开独立试签直链，保留原构建号和提交。
 - **当前分支与版本**：`batch-0.38`（`CFBundleShortVersionString = "0.38"`，未触碰 `main` / `latest`），已完成全部 **Batch 1 – Batch 4** 实现、真机 40+ 页与 33 连接器收口，以及 **11-30 / 12-01 真机专项修复（P0 文件导入 `asCopy: true` 复制导入修复 + Codex 风格思考深度仪表盘与毛玻璃横向胶囊滑杆 + 自由复制零跳动修复）**（经本地 `check` + `test-build` 与多轮 Codex 独立源码复核通过）。
 - **12-01 真机反馈跟进修复（文件选择器点「打开」无反应 + 思考深度回归 Codex 横向胶囊滑杆）**：
   - **文件选择器切换 `asCopy: true` 并去除代理冲突**：`ChatDocumentPickerCoordinator` 将 `UIDocumentPickerViewController` 改为 `forOpeningContentTypes: [.data, .content, .package], asCopy: true`（排除原始 `.folder` 以避免多选文件夹冲突，同时让系统 DocumentManager 直接完成本地 / iCloud Drive / 第三方云盘的下载与拷贝），保留 `shouldShowFileExtensions = true`，并移除覆盖 UIKit 内部 `presentationController?.delegate` 的代码；增加显式 `Phase` 状态机在无回调静默消失时同步清理协调器与 SwiftUI 请求绑定；`InboxImport.ScopedLease` 通过 `ownsTemporaryCopy` 显式标记系统 `-Inbox` 临时副本所有权并在成功/失败/取消收尾统一清理；`StudyFolder`「导入文件」一并统一至 `ChatDocumentPickerPresenter`（`origin: .study`），挂载外部文件夹仍走 `.folder`。
