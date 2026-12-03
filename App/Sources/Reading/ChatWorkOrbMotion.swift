@@ -202,14 +202,20 @@ struct ChatWorkOrbMotion {
             let angle = turn * progress + time * (outer ? 0.34 : -0.44)
             let breath = sin(time * 1.8)
             let radius = outer ? 0.89 + 0.057 * breath : 0.58 - 0.071 * breath
+            let sheen = Self.wave(angle * 2 - time * (outer ? 1.15 : -1.35))
             let position = rotation.apply(radius * cos(angle), radius * sin(angle), 0.038 * sin(3 * angle + seed.phase))
-            return Particle(position: position, opacity: outer ? 0.62 : 0.38, radius: grain, light: outer ? 0.29 : 0.42)
+            return Particle(position: position,
+                            opacity: (outer ? 0.78 : 0.62) + 0.16 * sheen,
+                            radius: grain * (1.06 + 0.16 * sheen),
+                            light: (outer ? 0.44 : 0.56) + 0.30 * sheen)
         case .thinking:
             let direction = Int(seed.row).isMultiple(of: 2) ? -1.0 : 1.0
             let angle = seed.longitude + direction * (time * 0.53 + 0.15 * sin(time * 1.17))
+            let shimmer = Self.wave(angle + seed.phase * 0.26)
             return rotation.sphere(seed.latitude, angle, 0.94,
-                                   opacity: 0.60 + 0.19 * Self.wave(seed.row * 0.80 - time * 1.65),
-                                   grain: grain * 0.94, light: 0.26 + 0.39 * Self.wave(angle + seed.phase * 0.26))
+                                   opacity: 0.72 + 0.22 * Self.wave(seed.row * 0.80 - time * 1.65),
+                                   grain: grain * (1.06 + 0.16 * shimmer),
+                                   light: 0.36 + 0.54 * shimmer)
         case .searching:
             var point = rotation.sphere(seed.y, fraction * golden, 0.94, opacity: 0.34, grain: grain, light: 0)
             let longitude = atan2(point.position.x, point.position.z)

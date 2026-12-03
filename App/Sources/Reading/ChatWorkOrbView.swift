@@ -205,20 +205,22 @@ final class ChatWorkOrbSurface: UIView {
         context.setStrokeColor(foreground)
 
         let points = motion.particles.map(ChatWorkOrbMotion.Projection.init)
+        let darkLift = (dust.x + dust.y + dust.z) > 1.5 ? 1.22 : 1.0
         drawScan(in: context)
         drawLinks(points, in: context, size: Double(size), foreground: foreground)
         for index in points.indices.sorted(by: { points[$0].depth < points[$1].depth }) {
             let point = points[index]
-            // At chat size, foreground nodes stay legible and the rear half reads as dust.
+            // At chat size, foreground nodes stay legible and even subtle rings hold a crisp optical floor.
             let prominence = Self.smooth((point.light * 0.76 + point.depth * 0.24 - 0.34) / 0.64)
-            let dustWeight = index.isMultiple(of: 3) ? 0.91 : 0.61
-            let weight = dustWeight + (1.28 - dustWeight) * prominence
+            let dustWeight = index.isMultiple(of: 3) ? 0.94 : 0.74
+            let weight = dustWeight + (1.30 - dustWeight) * prominence
             let radius = point.radius * (1 + 0.22 * point.light)
-            let opticalRadius = max(radius * (0.91 + 0.12 * prominence), 0.55 * prominence / Double(size))
-            let halo = Self.smooth((point.light - 0.58) / 0.39) * point.opacity
-            dot(point.point, radius: opticalRadius * 1.53, alpha: halo * 0.045, color: foreground, in: context)
-            let hue = Self.smooth((point.light - 0.26) / 0.63)
-            let alpha = point.opacity * (0.66 + 0.46 * point.light) * weight
+            let minRadius = (0.36 + 0.30 * prominence) / Double(size)
+            let opticalRadius = max(radius * (0.94 + 0.14 * prominence), minRadius)
+            let halo = Self.smooth((point.light - 0.54) / 0.42) * point.opacity
+            dot(point.point, radius: opticalRadius * 1.6, alpha: halo * (darkLift > 1 ? 0.08 : 0.05), color: foreground, in: context)
+            let hue = Self.smooth((point.light - 0.24) / 0.64)
+            let alpha = point.opacity * (0.72 + 0.44 * point.light) * weight * darkLift
             dot(point.point, radius: opticalRadius, alpha: alpha, color: colors[Int((hue * 16).rounded())], in: context)
         }
     }
