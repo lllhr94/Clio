@@ -14,7 +14,8 @@
   4. **互动图表、深浅反色主题、服务调用链与小页统一**：
      - `ChatVisualBlockView` 缓存签名纳入 `widgetScope?.reply` 与 `widgetPosition`，防止流式移交或同图复用串用控件状态；`VisualBlockView`（SVG/Mermaid）与 `InteractivePreview` 统一改走 `CardStyleKit.Theme.visualScheme` + `visualTheme`（并夹紧 P3 色值）解决系统与 App 外观相反时串色，补齐小按钮 44pt 热区与词典化。
      - `TeamModel+Compress` 改用对话自选模型并补齐 `customHeaders / extraBody / contractKey / preferLowLatency` 思考策略；`Team.helper/helperAsync`、`SubtaskManager`、`Shortcuts` 补齐请求头、思考体与暂停态保护；`CarePage` 一键测速跳过已暂停/旧协议服务；嵌入式 `ThinkingEffortSlider` 修复同档重复震动与 `blockedOff` 文案；修正 `LeavesSheet` 硬编码「日记」与旧设置路径、修正 `Daily` 按钮词典化与行距。
-- **本地验证**：`clio-local.ps1 test-build`（`lint.py` 0 错误、`test_chat_flow.py`、`xcodegen`、`Clio` + `ClioWidget` + `ClioShare` + `ClioAppTests`）全绿（63.46s），新增单层紧急态/工具参数态/切片保活/群聊步骤发言人与并发工具 3 组单测。
+- **本地与真机验证**：`clio-local.ps1 test-build`（`lint.py` 0 错误、`test_chat_flow.py`、`xcodegen`、`Clio` + `ClioWidget` + `ClioShare` + `ClioAppTests`）全绿，新增单层紧急态/工具参数态/切片保活/群聊步骤发言人与并发工具 3 组单测；iPhone 17 Pro（iOS 27.3）12 组真机实拍验收，顺手抓出并修复暗色下等待态/思考态墨点球 20pt 小尺寸偏暗问题（实测 95 分位亮度从 `63` 升至 `162.6`，与正文标签齐平）。
+- **已合入 ChatGPT OAuth 后续修复**：从 `test/clio-siwc-single-consent` 合入首次注册单次套餐授权（`251c2a1`）与 RSA 公钥 DER 去前导零编码修复（`a674ea1`），跳过隔离测试分支专用 CI 改法（`84962e4`），并复跑本地 `test-build` 全绿。
 
 ## ChatGPT 官方订阅登录（SIWC）正式融入模型服务（12-03，`batch-0.38`）
 
