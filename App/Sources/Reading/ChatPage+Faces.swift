@@ -29,6 +29,19 @@ extension ChatPage {
         return sourcesMemo.openers
     }
 
+    /// Use the same speaker boundary as the settled transcript, where notes do not start a new group.
+    nonisolated static func liveReplySpeaker(
+        defaultBot: BotInfo, activeSpeaker: BotInfo?, faces: Bool, isRoom: Bool, after previous: ChatLine?
+    ) -> BotInfo? {
+        guard faces || isRoom else { return nil }
+        guard let speaker = isRoom ? activeSpeaker : defaultBot else { return nil }
+        if let previous, previous.kind == .bot || previous.kind == .steps,
+           (previous.speaker ?? defaultBot.id) == speaker.id {
+            return nil
+        }
+        return speaker
+    }
+
     /// A line with its face: the companion's above its reply, yours beside your bubble, and the time when a while has passed.
     @ViewBuilder
     func turnRow(_ line: ChatLine, opens: Bool, lit: Bool) -> some View {
