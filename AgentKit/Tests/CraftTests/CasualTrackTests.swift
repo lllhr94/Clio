@@ -64,6 +64,41 @@ final class CasualTrackTests: XCTestCase {
         XCTAssertFalse(dispatched.isSet)
     }
 
+    func testTimedBurstDispatchRunsWithoutCancellation() async throws {
+        let root = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = CasualTrackStore(canonicalTeamDirectory: root)
+        let queue = CasualSendQueue(botID: "bot1", store: store, mergeWindowSeconds: 0.02)
+        let dispatched = expectation(description: "Timer sends a live request")
+        try queue.enqueue("你好") { batch in
+            XCTAssertFalse(Task.isCancelled)
+            XCTAssertEqual(store.loadOutboxBatch(batchID: batch.batchID)?.state, .inFlight)
+            XCTAssertEqual(batch.combinedText, "你好")
+            dispatched.fulfill()
+        }
+        await fulfillment(of: [dispatched], timeout: 3)
+    }
+
+    func testTimedStepTwoFailureKeepsRetryableBatch() async throws {
+        let root = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = CasualTrackStore(canonicalTeamDirectory: root)
+        let queue = CasualSendQueue(botID: "bot1", store: store, mergeWindowSeconds: 0.02)
+        struct WriteFailed: Error {}
+        store.simulateOutboxWriteFailure = { $0.state == .inFlight ? WriteFailed() : nil }
+        let failed = expectation(description: "Step two failure comes back to the caller")
+        try queue.enqueue("你好", onCommitFailure: { batch in
+            defer { failed.fulfill() }
+            guard let batch else { XCTFail("Missing retained batch"); return }
+            XCTAssertEqual(batch.state, .queuedBeforeSend)
+            XCTAssertEqual(try? store.markOutboxNeedsReconcile(batchID: batch.batchID).state, .needsReconcile)
+            XCTAssertEqual(store.loadOutboxBatch(batchID: batch.batchID)?.combinedText, "你好")
+        }) { _ in
+            XCTFail("Request ran despite a failed outbox commit")
+        }
+        await fulfillment(of: [failed], timeout: 3)
+    }
+
     func testTwoStepPreWriteCrashWindowsDeterministicRecovery() async throws {
         let root = try makeTempDir()
         defer { try? FileManager.default.removeItem(at: root) }

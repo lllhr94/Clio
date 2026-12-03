@@ -698,12 +698,17 @@ struct CodexThinkingSliderOverlay: View {
     }
 
     @State private var dragIndex: Int?
-    @State private var dragProgress: CGFloat?
     @State private var dragAxis: DragAxis = .undecided
     @State private var pendingSelection: ThinkingSelection?
     @State private var rubberBand: CGFloat = 0
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorScheme) private var colorScheme
+
+    private var detentAnimation: Animation? {
+        (reduceMotion || ClioTransition.shouldSimplifyMotion)
+            ? nil
+            : .spring(response: 0.23, dampingFraction: 0.85)
+    }
 
     private var displayedIndex: Int? {
         if let dragIndex { return dragIndex }
@@ -790,7 +795,6 @@ struct CodexThinkingSliderOverlay: View {
         .onDisappear { onPreview(nil) }
         .onChange(of: model.stops) { _, _ in
             dragIndex = nil
-            dragProgress = nil
             onPreview(nil)
             if let pending = pendingSelection, !pending.isDefault, !model.stops.contains(pending) {
                 pendingSelection = nil
@@ -822,7 +826,6 @@ struct CodexThinkingSliderOverlay: View {
                     Button {
                         Haptics.tick(0.45)
                         dragIndex = nil
-                        dragProgress = nil
                         pendingSelection = model.savedSelection.isDefault ? nil : .inheritDefault
                         onSelect(.inheritDefault)
                     } label: {
@@ -874,7 +877,6 @@ struct CodexThinkingSliderOverlay: View {
                 let span = max(0, maxCenter - minCenter)
                 let count = model.stops.count
                 let activeNorm: CGFloat? = {
-                    if let dragProgress { return dragProgress }
                     if let idx = displayedIndex {
                         return ThinkingSliderModel.normalizedPosition(forIndex: idx, count: count)
                     }
@@ -927,6 +929,7 @@ struct CodexThinkingSliderOverlay: View {
                             .position(x: center, y: innerHeight * 0.5)
                     }
                 }
+                .animation(detentAnimation, value: displayedIndex)
                 .contentShape(Capsule(style: .continuous))
                 .gesture(
                     DragGesture(minimumDistance: 0)
@@ -938,8 +941,8 @@ struct CodexThinkingSliderOverlay: View {
                                 if dy > 14 && dy > dx * 1.35 {
                                     dragAxis = .verticalDismiss
                                     dragIndex = nil
-                                    dragProgress = nil
                                     rubberBand = 0
+                                    onPreview(nil)
                                     return
                                 }
                                 if dx > 6 && dx >= abs(dy) {
@@ -953,13 +956,11 @@ struct CodexThinkingSliderOverlay: View {
                             let rawX = value.location.x
                             let norm: CGFloat = span > 0 ? min(1, max(0, (rawX - minCenter) / span)) : 1
                             let snapped = ThinkingSliderModel.stopIndex(forNormalizedX: norm, count: count)
-                            let prev = dragIndex ?? model.activeIndex
-                            if prev != snapped {
-                                Haptics.tick(0.55)
+                            if displayedIndex != snapped {
+                                Haptics.thinkingDetent()
                                 onPreview(model.stops[snapped])
                             }
                             dragIndex = snapped
-                            dragProgress = nil
                             rubberBand = (reduceMotion || ClioTransition.shouldSimplifyMotion)
                                 ? 0
                                 : ThinkingSliderModel.rubberBandOffset(rawX: rawX, minX: minCenter, maxX: maxCenter)
@@ -971,7 +972,6 @@ struct CodexThinkingSliderOverlay: View {
                             let dy = value.translation.height
                             if dragAxis == .verticalDismiss || (dy > 32 && dy > dx * 1.35) {
                                 dragIndex = nil
-                                dragProgress = nil
                                 rubberBand = 0
                                 if dy > 32 {
                                     Haptics.light()
@@ -983,13 +983,12 @@ struct CodexThinkingSliderOverlay: View {
                             let norm: CGFloat = span > 0 ? min(1, max(0, (rawX - minCenter) / span)) : 1
                             let snapped = ThinkingSliderModel.stopIndex(forNormalizedX: norm, count: count)
                             let chosen = model.stops[snapped]
-                            let settleAnimation: Animation? = (reduceMotion || ClioTransition.shouldSimplifyMotion)
-                                ? nil
-                                : .spring(response: 0.26, dampingFraction: 0.82)
+                            if displayedIndex != snapped {
+                                Haptics.thinkingDetent()
+                            }
                             pendingSelection = (chosen == model.savedSelection) ? nil : chosen
-                            withAnimation(settleAnimation) {
+                            withAnimation(detentAnimation) {
                                 dragIndex = nil
-                                dragProgress = nil
                                 rubberBand = 0
                             }
                             if !model.isCurrent(chosen) { onSelect(chosen) }
@@ -1021,7 +1020,7 @@ struct CodexThinkingSliderOverlay: View {
                 }()
                 Button {
                     guard !model.isCurrent(stop) else { return }
-                    Haptics.tick(0.55)
+                    Haptics.thinkingDetent()
                     pendingSelection = (stop == model.savedSelection) ? nil : stop
                     onSelect(stop)
                 } label: {
@@ -1138,17 +1137,17 @@ struct CodexThinkingSliderOverlay: View {
             if let current = model.activeIndex {
                 let next = min(model.stops.count - 1, current + 1)
                 if next != current {
-                    Haptics.tick(0.55)
+                    Haptics.thinkingDetent()
                     onSelect(model.stops[next])
                 }
             } else {
-                Haptics.tick(0.55)
+                Haptics.thinkingDetent()
                 onSelect(model.stops[0])
             }
         case .decrement:
             if let current = model.activeIndex {
                 if current > 0 {
-                    Haptics.tick(0.55)
+                    Haptics.thinkingDetent()
                     onSelect(model.stops[current - 1])
                 } else {
                     Haptics.tick(0.45)

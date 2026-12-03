@@ -8,6 +8,7 @@ enum Haptics {
     private static let mediumGen = UIImpactFeedbackGenerator(style: .medium)
     private static let heavyGen = UIImpactFeedbackGenerator(style: .heavy)
     private static let rigidGen = UIImpactFeedbackGenerator(style: .rigid)
+    private static let softGen = UIImpactFeedbackGenerator(style: .soft)
     private static let selectionGen = UISelectionFeedbackGenerator()
     private static let notificationGen = UINotificationFeedbackGenerator()
     private static let stateLock = NSLock()
@@ -24,6 +25,7 @@ enum Haptics {
         mediumGen.prepare()
         heavyGen.prepare()
         rigidGen.prepare()
+        softGen.prepare()
         selectionGen.prepare()
         notificationGen.prepare()
         startEngine(force: true)
@@ -134,6 +136,15 @@ enum Haptics {
 
     /// One notch of travel with >= 35ms continuous drag throttle; `strength` in 0...1.
     static func tick(_ strength: CGFloat = 0.7) {
+        tick(strength, using: rigidGen)
+    }
+
+    /// A shorter-feeling, softer edge for the thinking picker.
+    static func thinkingDetent() {
+        tick(0.8, using: softGen)
+    }
+
+    private static func tick(_ strength: CGFloat, using generator: UIImpactFeedbackGenerator) {
         guard let scale = activeScale else { return }
         let now = CACurrentMediaTime()
         let allowed = stateLock.withLock { () -> Bool in
@@ -143,8 +154,8 @@ enum Haptics {
         }
         guard allowed else { return }
         let resolved = min(1.0, max(0.25, strength * scale))
-        rigidGen.prepare()
-        rigidGen.impactOccurred(intensity: resolved)
+        generator.prepare()
+        generator.impactOccurred(intensity: resolved)
     }
 
     /// Baseline detent snap on StopRuler default or sidebar drag threshold.

@@ -107,9 +107,6 @@ struct CasualChatView<TopBar: View>: View {
         ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: Ink.Space.m) {
-                    if !controller.reconcileBatches.isEmpty {
-                        reconcileBanner
-                    }
                     if controller.entries.isEmpty && controller.pendingBurstSegments.isEmpty {
                         Text(L.format("casual.emptyHint", bot.name))
                             .font(Ink.secondary)
@@ -124,7 +121,6 @@ struct CasualChatView<TopBar: View>: View {
                         }
                         if !controller.pendingBurstSegments.isEmpty {
                             pendingBurstPreview
-                                .id("casual-pending-burst")
                         }
                     }
                     if let pendingHandoffSummary {
@@ -140,11 +136,38 @@ struct CasualChatView<TopBar: View>: View {
                             onDismiss: { self.pendingHandoffSummary = nil }
                         )
                     }
+                    if controller.pendingReplies > 0 {
+                        Text(L.t("casual.waitingReply"))
+                            .font(Ink.footnote)
+                            .foregroundStyle(Ink.inkSoft)
+                    }
+                    if let notice = controller.sendNotice {
+                        HStack(spacing: Ink.Space.s) {
+                            Text(notice)
+                                .font(Ink.footnote)
+                                .foregroundStyle(Ink.warn)
+                            if controller.burstCommitFailed {
+                                Button(L.t("actions.retry")) {
+                                    Task {
+                                        await controller.retryBufferedBurst(team: team, bot: bot) { suggested in
+                                            pendingHandoffSummary = suggested
+                                        }
+                                    }
+                                }
+                                .font(Ink.footnote)
+                            }
+                        }
+                    }
+                    if !controller.reconcileBatches.isEmpty {
+                        reconcileBanner
+                    }
+                    Color.clear.frame(height: 1).id("casual-bottom")
                 }
                 .padding(.horizontal, Ink.Space.page)
                 .padding(.vertical, Ink.Space.l)
             }
             .scrollIndicators(.hidden)
+            .defaultScrollAnchor(.bottom, for: .initialOffset)
             .scrollDismissesKeyboard(.interactively)
             .scrollEdgeEffectStyle(.soft, for: .top)
             .scrollEdgeEffectHidden(Theme.shared.reduceVisualEffects, for: .top)
@@ -179,18 +202,21 @@ struct CasualChatView<TopBar: View>: View {
                 composerBar
             }
             .onChange(of: controller.entries.last?.id) { _, lastID in
-                guard let lastID else { return }
+                guard lastID != nil else { return }
                 let shouldFollow = isNearBottom || pendingUserAutoScroll
                 pendingUserAutoScroll = false
                 if shouldFollow {
-                    withAnimation(.smooth) { proxy.scrollTo(lastID, anchor: .bottom) }
+                    withAnimation(.smooth) { proxy.scrollTo("casual-bottom", anchor: .bottom) }
                 }
             }
             .onChange(of: controller.pendingBurstSegments.count) { oldCount, newCount in
                 if newCount > oldCount && (isNearBottom || pendingUserAutoScroll) {
                     pendingUserAutoScroll = false
-                    withAnimation(.smooth) { proxy.scrollTo("casual-pending-burst", anchor: .bottom) }
+                    withAnimation(.smooth) { proxy.scrollTo("casual-bottom", anchor: .bottom) }
                 }
+            }
+            .onChange(of: controller.sendNotice) { _, notice in
+                if notice != nil, isNearBottom { proxy.scrollTo("casual-bottom", anchor: .bottom) }
             }
         }
         .background(Ink.paper.ignoresSafeArea())
@@ -270,7 +296,7 @@ struct CasualChatView<TopBar: View>: View {
                         Ink.bubble.opacity(0.65),
                         in: .rect(cornerRadius: Ink.Radius.small, style: .continuous)
                     )
-                Text(L.t("casual.mergingHint"))
+                Text(L.t(controller.burstCommitFailed ? "casual.burstHeld" : "casual.mergingHint"))
                     .font(.system(size: Ink.Size.micro))
                     .foregroundStyle(Ink.inkFaint)
             }
@@ -399,19 +425,25 @@ struct CasualChatView<TopBar: View>: View {
             Button {
                 let text = draftInput.trimmingCharacters(in: .whitespacesAndNewlines)
                 guard !text.isEmpty else { return }
-                draftInput = ""
                 pendingUserAutoScroll = true
-                isNearBottom = true
-                Haptics.light()
-                controller.enqueueBurstMessage(text, team: team, bot: bot) { suggested in
+                let accepted = controller.enqueueBurstMessage(text, team: team, bot: bot) { suggested in
                     pendingHandoffSummary = suggested
+                }
+                if accepted {
+                    draftInput = ""
+                    Haptics.light()
+                } else {
+                    pendingUserAutoScroll = false
                 }
             } label: {
                 Image(systemName: "arrow.up.circle.fill")
                     .font(.system(size: Ink.Size.title))
                     .foregroundStyle(draftInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? Ink.inkFaint : Ink.accent)
+                    .frame(minWidth: 44, minHeight: 44)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .accessibilityLabel(L.t("actions.send"))
             .disabled(draftInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
         }
         .frame(maxWidth: .infinity)
@@ -564,6 +596,9 @@ final class CasualTrackController: ObservableObject {
     private let coldStartCoordinator: CasualColdStartCoordinator?
     @Published private(set) var entries: [CasualEntry] = []
     @Published private(set) var pendingBurstSegments: [String] = []
+    @Published private(set) var pendingReplies = 0
+    @Published private(set) var sendNotice: String?
+    @Published private(set) var burstCommitFailed = false
     @Published private(set) var reconcileBatches: [CasualOutboxBatch] = []
     @Published private(set) var stickersUsedInCurrentTurn = 0
     private var recoveredInitialBatches: [CasualOutboxBatch] = []
@@ -660,18 +695,58 @@ final class CasualTrackController: ObservableObject {
         return true
     }
 
+    @discardableResult
     func enqueueBurstMessage(
         _ text: String,
         team: TeamModel,
         bot: BotInfo,
         onSuggestHandoff: @escaping @MainActor (String) -> Void
-    ) {
+    ) -> Bool {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
-        pendingBurstSegments.append(trimmed)
-        try? queue.enqueue(trimmed) { [weak self, weak team] batch in
-            guard let self, let team else { return }
-            await self.dispatchBatch(batch, team: team, bot: bot, onSuggestHandoff: onSuggestHandoff)
+        guard !trimmed.isEmpty else { return false }
+        do {
+            try queue.enqueue(trimmed, onCommitFailure: { [weak self] batch in
+                await self?.handleCommitFailure(batch)
+            }) { [weak self, weak team] batch in
+                guard let self, let team else { return }
+                await self.dispatchBatch(batch, team: team, bot: bot, onSuggestHandoff: onSuggestHandoff)
+            }
+            sendNotice = nil
+            burstCommitFailed = false
+            pendingBurstSegments = queue.bufferedSegments
+            return true
+        } catch {
+            sendNotice = L.t("casual.draftWriteFailed")
+            return false
+        }
+    }
+
+    private func handleCommitFailure(_ batch: CasualOutboxBatch?) {
+        pendingBurstSegments = queue.bufferedSegments
+        if let batch {
+            sendFailed(batch, key: "casual.sendWriteFailed")
+        } else {
+            burstCommitFailed = true
+            sendNotice = L.t("casual.sendWriteFailed")
+        }
+    }
+
+    func retryBufferedBurst(team: TeamModel, bot: BotInfo, onSuggestHandoff: @escaping @MainActor (String) -> Void) async {
+        guard burstCommitFailed else { return }
+        burstCommitFailed = false
+        sendNotice = nil
+        await queue.flushNow(onCommitFailure: { [weak self] batch in
+            await self?.handleCommitFailure(batch)
+        }) { [weak self] batch in
+            await self?.dispatchBatch(batch, team: team, bot: bot, onSuggestHandoff: onSuggestHandoff)
+        }
+    }
+
+    private func sendFailed(_ batch: CasualOutboxBatch, key: String) {
+        sendNotice = L.t(key)
+        if let saved = try? store.markOutboxNeedsReconcile(batchID: batch.batchID),
+           !reconcileBatches.contains(where: { $0.batchID == saved.batchID }) {
+            reconcileBatches.append(saved)
         }
     }
 
@@ -685,9 +760,11 @@ final class CasualTrackController: ObservableObject {
         let batches = recoveredInitialBatches
         recoveredInitialBatches = []
         for queued in batches {
-            if let inFlight = try? store.commitStep2MarkInFlight(batchID: queued.batchID) {
-                await dispatchBatch(inFlight, team: team, bot: bot, onSuggestHandoff: onSuggestHandoff)
+            guard let inFlight = try? store.commitStep2MarkInFlight(batchID: queued.batchID) else {
+                handleCommitFailure(queued)
+                continue
             }
+            await dispatchBatch(inFlight, team: team, bot: bot, onSuggestHandoff: onSuggestHandoff)
         }
     }
 
@@ -707,6 +784,7 @@ final class CasualTrackController: ObservableObject {
             replacement = try store.replaceReconciledBatch(oldBatchID: batch.batchID, with: fresh)
         } catch {
             Diag.note("没能安全替换重发的闲谈批次（\(error.localizedDescription)），已保留原待核对记录。")
+            sendNotice = L.t("casual.sendWriteFailed")
             return false
         }
         reconcileBatches.removeAll { $0.batchID == batch.batchID }
@@ -715,6 +793,8 @@ final class CasualTrackController: ObservableObject {
                 guard let self, let team else { return }
                 if let inFlight = try? self.store.commitStep2MarkInFlight(batchID: replacement.batchID) {
                     await self.dispatchBatch(inFlight, team: team, bot: bot, onSuggestHandoff: { _ in })
+                } else {
+                    self.handleCommitFailure(replacement)
                 }
             }
         }
@@ -722,12 +802,16 @@ final class CasualTrackController: ObservableObject {
     }
 
     func discardReconciledBatch(_ batch: CasualOutboxBatch) {
-        _ = try? store.markOutboxCompleted(batchID: batch.batchID)
+        guard (try? store.markOutboxCompleted(batchID: batch.batchID)) != nil else {
+            sendNotice = L.t("casual.sendWriteFailed")
+            return
+        }
         reconcileBatches.removeAll { $0.batchID == batch.batchID }
+        if reconcileBatches.isEmpty { sendNotice = nil }
     }
 
-    private func recordUserBatchEntryIfNeeded(_ batch: CasualOutboxBatch) {
-        pendingBurstSegments = []
+    private func recordUserBatchEntryIfNeeded(_ batch: CasualOutboxBatch) throws {
+        pendingBurstSegments = queue.bufferedSegments
         let userEntryID = "u-\(batch.batchID)"
         guard !entries.contains(where: { $0.id == userEntryID }) else { return }
         let userEntry = CasualEntry(
@@ -737,7 +821,7 @@ final class CasualTrackController: ObservableObject {
             text: batch.combinedText,
             batchID: batch.batchID
         )
-        _ = try? store.appendEntry(userEntry)
+        _ = try store.appendEntry(userEntry)
         entries = store.entries(for: botID)
     }
 
@@ -747,21 +831,29 @@ final class CasualTrackController: ObservableObject {
         bot: BotInfo,
         onSuggestHandoff: @escaping @MainActor (String) -> Void
     ) async {
-        recordUserBatchEntryIfNeeded(batch)
+        pendingReplies += 1
+        defer { pendingReplies -= 1 }
+        sendNotice = nil
+        do { try recordUserBatchEntryIfNeeded(batch) }
+        catch { sendFailed(batch, key: "casual.sendWriteFailed"); return }
 
         // Casual Track uses the companion's flagship/default model, filtered skills (no quiet-musing/user-guide),
         // and strictly ZERO automatic memory or experience writes.
-        guard !Disk.frozen else { return }
+        guard !Disk.frozen else { sendFailed(batch, key: "casual.sendWriteFailed"); return }
         guard let found = team.resolveActive(bot.model ?? team.settings.defaultModel)
                 ?? team.resolveActive(team.settings.defaultModel),
-              let recipient = found.endpoint.recipientIdentity,
-              let apiKey = await team.readAPIKey(for: found.endpoint), !apiKey.isEmpty,
+              let recipient = found.endpoint.recipientIdentity else {
+            sendFailed(batch, key: "casual.noModel")
+            return
+        }
+        guard let apiKey = await team.readAPIKey(for: found.endpoint), !apiKey.isEmpty,
               !Disk.frozen,
               team.settings.endpoints.contains(where: { $0.isActiveProtocol && !$0.isPaused && $0.recipientIdentity == recipient }) else {
+            sendFailed(batch, key: "casual.serviceUnavailable")
             return
         }
 
-        let recentHistory = store.entries(for: botID).suffix(20).compactMap { item -> Message? in
+        let recentHistory = entries.prefix(while: { $0.id != "u-\(batch.batchID)" }).suffix(19).compactMap { item -> Message? in
             let body = item.text.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !body.isEmpty else { return nil }
             return item.role == .user ? .user(body) : .assistant(body)
@@ -793,7 +885,7 @@ final class CasualTrackController: ObservableObject {
 
         let prompt = batch.combinedText
         let buffer = ReplyBuffer()
-        let history = Array(recentHistory.dropLast()) + [.user(prompt)]
+        let history = recentHistory + [.user(prompt)]
         do {
             try await agent.run(history: history) { event in
                 switch event {
@@ -806,11 +898,16 @@ final class CasualTrackController: ObservableObject {
                 }
             }
         } catch {
-            // Leave outbox uncompleted on transient failure so user can reconcile cleanly.
+            sendFailed(batch, key: "casual.requestFailed")
             return
         }
         let reply = buffer.text
+        guard !reply.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            sendFailed(batch, key: "casual.emptyReply")
+            return
+        }
         guard persistReplyAndComplete(batchID: batch.batchID, reply: reply) else {
+            sendFailed(batch, key: "casual.sendWriteFailed")
             return
         }
 
