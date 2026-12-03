@@ -1,0 +1,107 @@
+import Foundation
+
+protocol ObservableObject {}
+@propertyWrapper struct Published<Value> { var wrappedValue: Value }
+struct OAuthAttempt {
+    init() throws {}
+    let state = "state", nonce = "nonce", verifier = "verifier", challenge = "challenge"
+    let expires = Date.distantFuture
+}
+final class OAuthLoopback {
+    init() throws {}
+    static var deliver: ((String) -> Void)?
+    static let uri = "http://127.0.0.1:12345/auth/callback"
+    func start(ready: (String) -> Void, receive: @escaping (String) -> Void, failed: () -> Void) {
+        Self.deliver = receive
+        ready(Self.uri)
+    }
+    func stop() { Self.deliver = nil }
+}
+enum OAuthKeyStore {
+    static var data: Data?
+    static func read(_ key: String) throws -> Data? { data }
+    static func save(_ key: String, _ value: Data) throws { data = value }
+    static func host() throws -> String { "urn:uuid:fixture" }
+}
+func verifiedSubject(_ jwt: String, keys: Data, client: String, nonce: String) throws -> String { "test-sub" }
+enum OAuthAPI {
+    static var exchanges = 0, sends = 0
+    static var interrupted = false
+    struct Grant {
+        let id_token: String? = "fixture", access_token = "fixture", refresh_token: String? = "fixture"
+        let expires_in = 3600
+        let scope: String?
+    }
+    static func request(_ url: String, access: String? = nil) -> String { url }
+    static func fetch(_ url: String) async throws -> Data {
+        Data(#"{"models":[{"visibility":"list","slug":"test","display_name":"Test"}]}"#.utf8)
+    }
+    static func token(_ fields: [String:String]) async throws -> Grant {
+        precondition(fields["redirect_uri"] == OAuthLoopback.uri && fields["client_id"] == "issued" && fields["code_verifier"] == "verifier")
+        exchanges += 1
+        return Grant(scope: exchanges == 1 ? OAuthContract.identity : OAuthContract.direct)
+    }
+    @MainActor static func stream(_ c: OAuthCredentials, model: String, text: String, delta: (String) -> Void) async throws {
+        sends += 1
+        delta("一")
+        if interrupted { throw OAuthFailure("流中断，回复未完成") }
+        delta("二")
+    }
+    static func revoke(_ c: OAuthCredentials) async throws {}
+}
+@main struct FlowTests {
+    @MainActor static func main() async {
+        let app = OAuthSpike()
+        func settle() async {
+            for _ in 0..<1000 {
+                if !app.busy { return }
+                try? await Task.sleep(nanoseconds: 1_000_000)
+            }
+            fatalError("operation timed out")
+        }
+        app.authorize(probe: true)
+        OAuthLoopback.deliver?("/auth/callback?state=state&code=probe&client_id=probe")
+        precondition(app.status == "本机 Safari 回调成功" && OAuthAPI.exchanges == 0)
+        app.authorize()
+        let stale = OAuthLoopback.deliver!
+        app.cancel()
+        stale("/auth/callback?state=state&code=code&client_id=issued")
+        precondition(app.page == nil && OAuthAPI.exchanges == 0)
+        app.authorize()
+        OAuthLoopback.deliver?("/auth/callback?state=wrong&code=code&client_id=issued")
+        precondition(!app.busy && OAuthAPI.exchanges == 0)
+        app.authorize()
+        let initial = URLComponents(url: app.page!.url, resolvingAgainstBaseURL: false)!.queryItems!
+        precondition(initial.contains(URLQueryItem(name: "scope", value: OAuthContract.identity)))
+        OAuthLoopback.deliver?("/auth/callback?state=state&code=code&client_id=issued")
+        await settle()
+        precondition(app.account.credentials != nil && !app.account.requestedPlan)
+        app.models()
+        await settle()
+        precondition(app.catalog.isEmpty)
+        app.authorize(plan: true)
+        OAuthLoopback.deliver?("/auth/callback?state=state&error=access_denied")
+        precondition(app.account.credentials != nil && !app.account.requestedPlan)
+        app.authorize(plan: true)
+        let consent = URLComponents(url: app.page!.url, resolvingAgainstBaseURL: false)!.queryItems!
+        precondition(consent.contains(URLQueryItem(name: "client_id", value: "issued")))
+        precondition(consent.contains(URLQueryItem(name: "prompt", value: "consent")))
+        OAuthLoopback.deliver?("/auth/callback?state=state&code=consented")
+        await settle()
+        app.models()
+        await settle()
+        precondition(app.model == "test")
+        app.send()
+        await settle()
+        precondition(app.output == "一二" && app.status == "回复完成")
+        OAuthAPI.interrupted = true
+        app.send()
+        await settle()
+        precondition(app.output == "一" && app.status == "流中断，回复未完成" && OAuthAPI.sends == 2)
+        precondition(OAuthSpike().account.credentials != nil)
+        app.disconnect()
+        await settle()
+        precondition(OAuthSpike().account.credentials == nil && app.account.client == "issued")
+        print("PASS development page actions: probe, browser cancel, stale/wrong callbacks, identity, declined/granted plan, catalog, stream, interruption, restart and disconnect (mock adapters)")
+    }
+}

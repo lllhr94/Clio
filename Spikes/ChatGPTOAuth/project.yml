@@ -1,0 +1,36 @@
+name: ClioOAuth
+options:
+  deploymentTarget:
+    iOS: "26.0"
+targets:
+  ClioOAuth:
+    type: application
+    platform: iOS
+    sources: [Sources]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: io.github.lllhr94.Clio.oauthspike
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_CFBundleDisplayName: Clio OAuth
+        INFOPLIST_KEY_UILaunchScreen_Generation: YES
+        INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
+        SWIFT_VERSION: "5.0"
+        SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) CLIO_OAUTH_STANDALONE"
+  ClioOAuthUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources: [UITests]
+    dependencies:
+      - target: ClioOAuth
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+        PRODUCT_BUNDLE_IDENTIFIER: io.github.lllhr94.Clio.oauthspike.uitests
+        TEST_TARGET_NAME: ClioOAuth
+schemes:
+  ClioOAuth:
+    build:
+      targets:
+        ClioOAuth: all
+    test:
+      targets: [ClioOAuthUITests]

@@ -117,7 +117,15 @@ struct ClioApp: App {
 
     var body: some Scene {
         WindowGroup {
+#if DEBUG
+            if ProcessInfo.processInfo.arguments.contains("-clioChatGPTOAuth") {
+                ClioOAuthPage().appLock()
+            } else {
+                ClioRoot().appLock()
+            }
+#else
             ClioRoot().appLock()
+#endif
         }
     }
 }
