@@ -1076,6 +1076,7 @@ struct ChatLiveTailView: View {
     let chat: ChatModel
     @ObservedObject var team: TeamModel
     let isRoom: Bool
+    let faces: Bool
     let bot: BotInfo
     let bridge: ChatRowBridge
     let rows: [ChatLine]
@@ -1108,7 +1109,10 @@ struct ChatLiveTailView: View {
         let tier = RuntimeBudgetGovernor.shared.snapshot.tier
         let staticOrb = Ink.Motion.prefersReduced(reduceMotion) || tier == .critical
         let liveSpeakerID = team.streamed[chat.key]?.speaker ?? team.runs[chat.key]?.companion
-        let liveSpeaker = isRoom ? liveSpeakerID.flatMap { id in team.bots.first { $0.id == id } } : nil
+        let liveSpeaker = ChatPage.liveReplySpeaker(
+            defaultBot: bot, activeSpeaker: liveSpeakerID.flatMap { id in team.bots.first { $0.id == id } },
+            faces: faces, isRoom: isRoom, after: rows.last(where: { $0.kind != .note })
+        )
         Group {
             if orbHost == .liveFolding {
                 HStack(spacing: Ink.Space.s) {
@@ -1130,7 +1134,7 @@ struct ChatLiveTailView: View {
             }
             ChatLivePulseSlot(stream: chat.stream, chat: chat, team: team, isRoom: isRoom, bot: bot)
             ChatLiveThinkingSlot(stream: chat.stream, chat: chat, owner: feedback?.owner, showsOrb: thinkingShowsOrb)
-            ChatLiveProseSlot(stream: chat.stream, chat: chat, speaker: liveSpeaker)
+            ChatLiveProseSlot(stream: chat.stream, chat: chat, speaker: liveSpeaker, faces: faces)
             ChatLiveToolTailSlot(team: team, chatKey: chat.key)
             ChatFailureCardSlot(chat: chat, team: team, bridge: bridge)
             if case .standalone(let standalone) = orbHost {
@@ -1180,14 +1184,15 @@ private struct ChatLiveThinkingSlot: View {
 private struct ChatLiveProseSlot: View {
     let stream: ChatLiveStreamState
     let chat: ChatModel
-    var speaker: BotInfo? = nil
+    let speaker: BotInfo?
+    let faces: Bool
 
     var body: some View {
         if chat.hasStreaming {
             VStack(alignment: .leading, spacing: Ink.Space.s) {
                 if let speaker {
                     HStack(spacing: Ink.Space.s) {
-                        CompanionAvatar(size: 22 * UIScale.factor, bot: speaker)
+                        CompanionAvatar(size: faces ? ChatPage.face : 22, wash: Ink.wash(for: speaker), bot: speaker)
                         Text(speaker.name)
                             .font(.system(size: Ink.Size.small, weight: .semibold))
                             .foregroundStyle(Ink.inkSoft)

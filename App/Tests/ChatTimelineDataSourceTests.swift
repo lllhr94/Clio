@@ -43,6 +43,35 @@ final class ChatTimelineDataSourceTests: XCTestCase {
         XCTAssertLessThan(ChatLiveThinkingCell.fixedHeight(compact: true), ChatLiveThinkingCell.fixedHeight(compact: false))
     }
 
+    func testLiveReplyUsesTheSameSpeakerBoundaryAsSettledRows() {
+        let bot = BotInfo(id: "main", name: "小克")
+        let other = BotInfo(id: "other", name: "旅伴")
+        let question = ChatLine(id: "q", kind: .user, text: "你好")
+        let steps = ChatLine(id: "s", kind: .steps, text: "")
+        XCTAssertEqual(ChatPage.liveReplySpeaker(defaultBot: bot, activeSpeaker: nil, faces: true,
+                                                 isRoom: false, after: question), bot)
+        XCTAssertNil(ChatPage.liveReplySpeaker(defaultBot: bot, activeSpeaker: nil, faces: false,
+                                             isRoom: false, after: question))
+        XCTAssertNil(ChatPage.liveReplySpeaker(defaultBot: bot, activeSpeaker: nil, faces: true,
+                                             isRoom: false, after: steps))
+        XCTAssertEqual(ChatPage.liveReplySpeaker(defaultBot: bot, activeSpeaker: other, faces: false,
+                                                 isRoom: true, after: steps), other)
+        XCTAssertNil(ChatPage.liveReplySpeaker(defaultBot: bot, activeSpeaker: nil, faces: true,
+                                             isRoom: true, after: question))
+    }
+
+    func testLiveReplyReservesSpeakerSpaceOnTheFirstChunk() {
+        let cache = ChatLayoutCache()
+        let style = ChatListStyle.current(traits: UITraitCollection.current)
+        let text = "刚开始回答"
+        let withoutSpeaker = cache.measureLiveStreamingProse(text: text, generation: 1, collectionWidth: 390, style: style)
+        let withSpeaker = cache.measureLiveStreamingProse(
+            text: text, generation: 1, collectionWidth: 390, style: style, speakerHeight: style.metrics.faceSize
+        )
+        XCTAssertEqual(withSpeaker.speakerHeight, style.metrics.faceSize)
+        XCTAssertGreaterThan(withSpeaker.cellHeight, withoutSpeaker.cellHeight)
+    }
+
     func testToolTailSummaryKeepsLatestOutputWithoutMutatingHistory() {
         let lines = [ToolTail.Line(text: "first"), ToolTail.Line(text: "last")]
         XCTAssertEqual(ChatLiveToolTailCell.displayedLines(lines, compact: true).map(\.text), ["last"])

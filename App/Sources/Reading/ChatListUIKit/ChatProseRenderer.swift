@@ -1920,16 +1920,16 @@ final class ChatLayoutCache: @unchecked Sendable {
         let generation: Int
         let widthKey: Int
         let styleKey: String
-        let showSpeaker: Bool
+        let speakerHeight: CGFloat
         let byteCount: Int
         let contentHash: UInt64
         let text: String
 
-        init(generation: Int, widthKey: Int, styleKey: String, showSpeaker: Bool = false, text: String) {
+        init(generation: Int, widthKey: Int, styleKey: String, speakerHeight: CGFloat = 0, text: String) {
             self.generation = generation
             self.widthKey = widthKey
             self.styleKey = styleKey
-            self.showSpeaker = showSpeaker
+            self.speakerHeight = speakerHeight
             self.byteCount = text.utf8.count
             self.contentHash = fnv1a64(text)
             self.text = text
@@ -1938,7 +1938,7 @@ final class ChatLayoutCache: @unchecked Sendable {
         static func == (lhs: LiveStreamingKey, rhs: LiveStreamingKey) -> Bool {
             lhs.generation == rhs.generation
                 && lhs.widthKey == rhs.widthKey
-                && lhs.showSpeaker == rhs.showSpeaker
+                && lhs.speakerHeight == rhs.speakerHeight
                 && lhs.byteCount == rhs.byteCount
                 && lhs.contentHash == rhs.contentHash
                 && lhs.styleKey == rhs.styleKey
@@ -2450,7 +2450,7 @@ final class ChatLayoutCache: @unchecked Sendable {
         generation: Int,
         collectionWidth: CGFloat,
         style: ChatListStyle,
-        showSpeaker: Bool = false
+        speakerHeight: CGFloat = 0
     ) -> AssistantLayoutEntry {
         let metrics = style.metrics
         let contentWidth = metrics.effectiveContentWidth(for: collectionWidth)
@@ -2459,7 +2459,7 @@ final class ChatLayoutCache: @unchecked Sendable {
             generation: generation,
             widthKey: widthKey,
             styleKey: style.styleKey,
-            showSpeaker: showSpeaker,
+            speakerHeight: speakerHeight,
             text: text
         )
         let ownerID = "streaming-\(generation)"
@@ -2502,7 +2502,7 @@ final class ChatLayoutCache: @unchecked Sendable {
             }
             proseStackH += item.height
         }
-        let speakerH: CGFloat = showSpeaker ? metrics.compactSpeakerSize : 0
+        let speakerH = speakerHeight
         let speakerExtra: CGFloat = speakerH > 0 ? (speakerH + metrics.sectionSpacing) : 0
         let entry = AssistantLayoutEntry(
             timeGapHeight: 0,

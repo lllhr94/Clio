@@ -1099,9 +1099,9 @@ final class ChatListViewController: UIViewController, UICollectionViewDelegate, 
 
         case .liveProse(let gen):
             let text = currentState?.streamText ?? ""
-            let showSpeaker = liveProseShowsSpeaker(in: currentState)
+            let speakerHeight = liveProseSpeakerHeight(in: currentState)
             let h = layoutCache.measureLiveStreamingProse(
-                text: text, generation: gen, collectionWidth: width, style: currentStyle, showSpeaker: showSpeaker
+                text: text, generation: gen, collectionWidth: width, style: currentStyle, speakerHeight: speakerHeight
             ).cellHeight
             lastMeasuredItemHeights[itemID] = h
             return .absolute(h)
@@ -1179,14 +1179,10 @@ final class ChatListViewController: UIViewController, UICollectionViewDelegate, 
         return false
     }
 
-    private func liveProseShowsSpeaker(in state: ChatListState?) -> Bool {
-        guard let state, state.isRoom, let speaker = state.streamSpeaker else { return false }
-        if let last = state.rows.last,
-           (last.line.kind == .bot || last.line.kind == .steps),
-           last.line.speaker == speaker.id {
-            return false
-        }
-        return true
+    private func liveProseSpeakerHeight(in state: ChatListState?) -> CGFloat {
+        guard let state, state.liveProseSpeaker != nil else { return 0 }
+        let metrics = currentStyle.metrics
+        return state.faces ? metrics.faceSize : metrics.compactSpeakerSize
     }
 
     private func stepsOrbPresentation(for lineID: String, in state: ChatListState?) -> (feedback: ChatWorkFeedback?, showsActiveOrb: Bool, suppressLiveSpinner: Bool) {
@@ -1278,15 +1274,15 @@ final class ChatListViewController: UIViewController, UICollectionViewDelegate, 
                 for: indexPath
             ) as? ChatAssistantCell else { return UICollectionViewCell() }
             let text = currentState?.streamText ?? ""
-            let showSpeaker = liveProseShowsSpeaker(in: currentState)
+            let speakerHeight = liveProseSpeakerHeight(in: currentState)
             let entry = layoutCache.measureLiveStreamingProse(
-                text: text, generation: gen, collectionWidth: width, style: currentStyle, showSpeaker: showSpeaker
+                text: text, generation: gen, collectionWidth: width, style: currentStyle, speakerHeight: speakerHeight
             )
             cell.configureLiveStreaming(
                 generation: gen,
                 entry: entry,
                 style: currentStyle,
-                speaker: showSpeaker ? currentState?.streamSpeaker : nil,
+                speaker: currentState?.liveProseSpeaker,
                 hostViewController: self,
                 actions: actions,
                 callbacks: makeAssistantCallbacks(lineID: "streaming-\(gen)")
@@ -1705,15 +1701,15 @@ final class ChatListViewController: UIViewController, UICollectionViewDelegate, 
                 let liveOwner = "streaming-\(gen)"
                 if ownerIDs.contains(liveOwner),
                    let cell = collectionView.cellForItem(at: indexPath) as? ChatAssistantCell {
-                    let showSpeaker = liveProseShowsSpeaker(in: currentState)
+                    let speakerHeight = liveProseSpeakerHeight(in: currentState)
                     let entry = layoutCache.measureLiveStreamingProse(
                         text: currentState?.streamText ?? "",
                         generation: gen,
                         collectionWidth: width,
                         style: currentStyle,
-                        showSpeaker: showSpeaker
+                        speakerHeight: speakerHeight
                     )
-                    cell.updateLiveStreamingInPlace(entry: entry, style: currentStyle, speaker: showSpeaker ? currentState?.streamSpeaker : nil)
+                    cell.updateLiveStreamingInPlace(entry: entry, style: currentStyle, speaker: currentState?.liveProseSpeaker)
                 }
             default:
                 break
@@ -1966,6 +1962,7 @@ final class ChatListViewController: UIViewController, UICollectionViewDelegate, 
         nextRowMap: [String: ChatListRowItem]
     ) {
         let oldRowMap = rowByID
+        let liveSpeakerChanged = prev.liveProseSpeaker != next.liveProseSpeaker || prev.faces != next.faces
         let rowsChanged = prev.rows != next.rows
         if rowsChanged {
             timeline.updateRows(nextRowMap)
@@ -2005,14 +2002,14 @@ final class ChatListViewController: UIViewController, UICollectionViewDelegate, 
                 }
 
             case .liveProse(let gen):
-                if prev.streamText != next.streamText || prev.streamSpeaker != next.streamSpeaker {
+                if prev.streamText != next.streamText || liveSpeakerChanged {
                     checkedItemIDs.insert(itemID)
-                    let showSpeaker = liveProseShowsSpeaker(in: next)
+                    let speakerHeight = liveProseSpeakerHeight(in: next)
                     let entry = layoutCache.measureLiveStreamingProse(
-                        text: next.streamText, generation: gen, collectionWidth: width, style: currentStyle, showSpeaker: showSpeaker
+                        text: next.streamText, generation: gen, collectionWidth: width, style: currentStyle, speakerHeight: speakerHeight
                     )
                     if let cell = collectionView.cellForItem(at: indexPath) as? ChatAssistantCell {
-                        cell.updateLiveStreamingInPlace(entry: entry, style: currentStyle, speaker: showSpeaker ? next.streamSpeaker : nil)
+                        cell.updateLiveStreamingInPlace(entry: entry, style: currentStyle, speaker: next.liveProseSpeaker)
                     }
                     let prevH = lastMeasuredItemHeights[itemID]
                     if prevH == nil || abs((prevH ?? 0) - entry.cellHeight) > 0.5 {
@@ -2116,7 +2113,7 @@ final class ChatListViewController: UIViewController, UICollectionViewDelegate, 
         }
 
         // Also check offscreen height changes for fresh handoff / streaming / row text edits.
-        if !layoutMayHaveChanged && (prev.streamText != next.streamText || prev.streamSpeaker != next.streamSpeaker) {
+        if next.hasStreaming, !layoutMayHaveChanged, prev.streamText != next.streamText || liveSpeakerChanged {
             let liveID = ChatListItemID.liveProse(next.streamGeneration)
             if !checkedItemIDs.contains(liveID) {
                 let entry = layoutCache.measureLiveStreamingProse(
@@ -2124,7 +2121,7 @@ final class ChatListViewController: UIViewController, UICollectionViewDelegate, 
                     generation: next.streamGeneration,
                     collectionWidth: width,
                     style: currentStyle,
-                    showSpeaker: liveProseShowsSpeaker(in: next)
+                    speakerHeight: liveProseSpeakerHeight(in: next)
                 )
                 let prevH = lastMeasuredItemHeights[liveID]
                 if prevH == nil || abs((prevH ?? 0) - entry.cellHeight) > 0.5 {
@@ -2381,6 +2378,8 @@ final class ChatListViewController: UIViewController, UICollectionViewDelegate, 
 
             // Update existing visible cells whose payload changed even though their ID stayed in the snapshot.
             let width = max(240, collectionView.bounds.width)
+            let liveProseChanged = prev.streamText != next.streamText
+                || prev.liveProseSpeaker != next.liveProseSpeaker || prev.faces != next.faces
             if let sheetLineID = activeTraceSheetLineID,
                let updated = nextRowMap[sheetLineID],
                activeTraceSheetModel?.line != updated.line {
@@ -2395,6 +2394,13 @@ final class ChatListViewController: UIViewController, UICollectionViewDelegate, 
                 } else if case .liveFolding = itemID, orbHostChanged,
                           let cell = collectionView.cellForItem(at: indexPath) as? ChatLiveFoldingCell {
                     cell.configure(seed: next.chatKey, reduced: next.reduceMotion)
+                } else if case .liveProse(let gen) = itemID, liveProseChanged,
+                          let cell = collectionView.cellForItem(at: indexPath) as? ChatAssistantCell {
+                    let entry = layoutCache.measureLiveStreamingProse(
+                        text: next.streamText, generation: gen, collectionWidth: width, style: currentStyle,
+                        speakerHeight: liveProseSpeakerHeight(in: next)
+                    )
+                    cell.updateLiveStreamingInPlace(entry: entry, style: currentStyle, speaker: next.liveProseSpeaker)
                 } else if case .line(let lineID) = itemID,
                    let newRow = nextRowMap[lineID],
                    oldRowMap[lineID] != nil,
@@ -2660,11 +2666,11 @@ final class ChatListViewController: UIViewController, UICollectionViewDelegate, 
                 }
             case .liveProse(let gen):
                 if let cell = collectionView.cellForItem(at: indexPath) as? ChatAssistantCell {
-                    let showSpeaker = liveProseShowsSpeaker(in: currentState)
+                    let speakerHeight = liveProseSpeakerHeight(in: currentState)
                     let entry = layoutCache.measureLiveStreamingProse(
-                        text: currentState?.streamText ?? "", generation: gen, collectionWidth: width, style: currentStyle, showSpeaker: showSpeaker
+                        text: currentState?.streamText ?? "", generation: gen, collectionWidth: width, style: currentStyle, speakerHeight: speakerHeight
                     )
-                    cell.updateLiveStreamingInPlace(entry: entry, style: currentStyle, speaker: showSpeaker ? currentState?.streamSpeaker : nil)
+                    cell.updateLiveStreamingInPlace(entry: entry, style: currentStyle, speaker: currentState?.liveProseSpeaker)
                 }
             case .livePulse:
                 if let cell = collectionView.cellForItem(at: indexPath) as? ChatLivePulseCell {
