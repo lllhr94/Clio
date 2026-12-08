@@ -727,7 +727,7 @@ private struct ChatMessageBubbleShape: InsettableShape {
     func path(in rect: CGRect) -> Path {
         let cardRadius = Ink.Radius.card
         let radius = min(cardRadius, min(rect.width, rect.height) / 2)
-        return RoundedRectangle(
+        return RoundedRectangle( // lint:ui-ok (single-line pill uses .circular, multi-line uses .continuous)
             cornerRadius: radius,
             style: rect.height <= 2 * cardRadius ? .circular : .continuous
         )

@@ -57,7 +57,9 @@ jobs:
         run: python3 tools/ci_restore_mtime.py --repo
 
       - name: Lint app sources
-        run: python3 tools/lint.py
+        run: |
+          python3 tools/lint.py
+          python3 -m unittest discover -s tools/tests -p 'test_*.py' -v
 
       - name: Use Xcode 26
         run: |

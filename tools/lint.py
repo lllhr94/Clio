@@ -56,8 +56,21 @@ def key_lines(text):
         yield path, text.count("\n", 0, match.start(2)) + 1
 
 
+FORMAT_SPECIFIER = re.compile(r'%(?:[0-9]+\$)?(?:lld|ld|llu|lu|d|u|@|\.[0-9]+f|f)')
+
+
+def _leaf_strings(node, prefix=()):
+    for key, value in node.items():
+        path = (*prefix, key)
+        if isinstance(value, dict):
+            yield from _leaf_strings(value, path)
+        elif isinstance(value, str):
+            yield path, value
+
+
 def dictionaries():
     entries = {}
+    values = {}
     for style in ("daily", "literary"):
         path = TONE / f"zh-CN.{style}.json"
         try:
@@ -73,12 +86,23 @@ def dictionaries():
             yield path, 1, "Expected a JSON object"
             continue
         entries[style] = (path, set(leaf_keys(content)), dict(key_lines(text)))
+        values[style] = dict(_leaf_strings(content))
     if len(entries) != 2:
         return
     for style, other in (("daily", "literary"), ("literary", "daily")):
         path, content, lines = entries[style]
         for key in sorted(content - entries[other][1]):
             yield path, lines.get(key, 1), f"{'.'.join(key)!r} is missing from the {other} dictionary"
+    daily_path, _, daily_lines = entries["daily"]
+    for key in sorted(set(values["daily"]) & set(values["literary"])):
+        daily_specs = sorted(FORMAT_SPECIFIER.findall(values["daily"][key]))
+        literary_specs = sorted(FORMAT_SPECIFIER.findall(values["literary"][key]))
+        if daily_specs != literary_specs:
+            yield (
+                daily_path,
+                daily_lines.get(key, 1),
+                f"format specifiers for {'.'.join(key)!r} differ between daily ({daily_specs}) and literary ({literary_specs})",
+            )
 
 
 def swift_sources():
@@ -146,6 +170,22 @@ ZERO_SCALE_EFFECT = re.compile(r'\.\s*scaleEffect\s*\(\s*(?:0(?:\.0+)?\s*[,\)]|(
 SMALL_TRANSITION_SCALE = re.compile(r'\.\s*scale\s*\(\s*scale\s*:\s*([0-9]+(?:\.[0-9]+)?)\b')
 RAW_PASTEBOARD_WRITE = re.compile(r'\bUIPasteboard\s*\.\s*general\s*\.\s*string\s*=')
 LONG_UI_EASING = re.compile(r'\.\s*ease(?:Out|InOut)\s*\(\s*duration\s*:\s*([0-9]+(?:\.[0-9]+)?)\s*\)')
+STEPPER_OR_SLIDER_CALL = re.compile(r'\b(Stepper|Slider)\s*\(')
+ROUNDED_RECT_CALL = re.compile(r'\bRoundedRectangle\s*\(')
+CONTINUOUS_STYLE = re.compile(r'\bstyle\s*:\s*\.\s*continuous\b')
+HARD_SCROLL_EDGE = re.compile(r'\.\s*scrollEdgeEffectStyle\s*\(\s*\.\s*hard\b')
+UISCREEN_MAIN = re.compile(r'\bUIScreen\s*\.\s*main\b')
+SEAL_COLOR_USE = re.compile(r'\bInk\s*\.\s*(?:seal|sealFill)\b')
+SEAL_COLOR_ALLOWLIST = {
+    Path("App/Sources/Design/Ink.swift"),
+    Path("App/Sources/Design/Kit.swift"),
+    Path("App/Sources/ApproveView.swift"),
+    Path("App/Sources/Pet/PetStage.swift"),
+}
+SECRET_PATTERNS = re.compile(
+    r'(?:sk-[A-Za-z0-9]{20,}|ghp_[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16}|-----BEGIN [A-Z ]*PRIVATE KEY-----)'
+)
+RESERVED_FONT_NAMES = re.compile(r'LXGW|霞鹜', re.IGNORECASE)
 
 
 def _scan_swift_string(text, pos, n, out, hashes):
@@ -377,6 +417,63 @@ def ui_craft_checks():
                         path,
                         lineno,
                         f"UI easing duration {duration:g}s exceeds 0.30s budget; trim to <=0.25s or use Ink.Motion (or // lint:ui-ok)",
+                    ))
+
+        # 5. Ban Stepper( and Slider(; numeric settings must use StopRow from Design/StopPicker.swift.
+        for match in STEPPER_OR_SLIDER_CALL.finditer(stripped):
+            lineno = stripped.count("\n", 0, match.start()) + 1
+            if not has_ui_exemption(raw_lines, lineno):
+                ui_errors.append((
+                    path,
+                    lineno,
+                    f"avoid {match.group(1)}(; use StopRow from Design/StopPicker.swift for numeric settings (or // lint:ui-ok)",
+                ))
+
+        # 6. Require style: .continuous on every RoundedRectangle(cornerRadius: ...).
+        for match in ROUNDED_RECT_CALL.finditer(stripped):
+            lparen = match.end() - 1
+            end = balanced_span(stripped, lparen, "(", ")")
+            if end is None:
+                continue
+            args = stripped[lparen + 1:end - 1]
+            if "cornerRadius" in args and not CONTINUOUS_STYLE.search(args):
+                lineno = stripped.count("\n", 0, match.start()) + 1
+                if not has_ui_exemption(raw_lines, lineno):
+                    ui_errors.append((
+                        path,
+                        lineno,
+                        "RoundedRectangle(cornerRadius:) must specify style: .continuous (or // lint:ui-ok)",
+                    ))
+
+        # 7. Ban .scrollEdgeEffectStyle(.hard) on floating bars.
+        for match in HARD_SCROLL_EDGE.finditer(stripped):
+            lineno = stripped.count("\n", 0, match.start()) + 1
+            if not has_ui_exemption(raw_lines, lineno):
+                ui_errors.append((
+                    path,
+                    lineno,
+                    "avoid .scrollEdgeEffectStyle(.hard); pad floating bars with paper fade mist (or // lint:ui-ok)",
+                ))
+
+        # 8. Ban UIScreen.main; size dynamically from window/container geometry.
+        for match in UISCREEN_MAIN.finditer(stripped):
+            lineno = stripped.count("\n", 0, match.start()) + 1
+            if not has_ui_exemption(raw_lines, lineno):
+                ui_errors.append((
+                    path,
+                    lineno,
+                    "avoid UIScreen.main; use dynamic container/window geometry (or // lint:ui-ok)",
+                ))
+
+        # 9. Restrict Ink.seal / Ink.sealFill to ClioSeal and approved seal surfaces.
+        if path not in SEAL_COLOR_ALLOWLIST:
+            for match in SEAL_COLOR_USE.finditer(stripped):
+                lineno = stripped.count("\n", 0, match.start()) + 1
+                if not has_ui_exemption(raw_lines, lineno):
+                    ui_errors.append((
+                        path,
+                        lineno,
+                        "Ink.seal / Ink.sealFill are reserved for ClioSeal (or // lint:ui-ok)",
                     ))
 
     return ui_errors, ui_warnings
@@ -664,17 +761,139 @@ def used_dictionary_keys():
                 yield path, lineno, f"Missing localization key {key!r} in Tone dictionaries"
 
 
+def repo_integrity_checks():
+    """Enforce repository-wide invariants: no committed secrets, pet pack contract, font OFL licenses, version sync, CLAUDE.md pointer."""
+    errors = []
+
+    # 1. Secret pattern guard across tracked source and resource directories (excluding Tests and lint.py itself).
+    secret_roots = [
+        ROOT / "App/Sources",
+        ROOT / "AgentKit/Sources",
+        ROOT / "tools",
+        ROOT / "App/Pets",
+        ROOT / "App/Resources",
+    ]
+    text_exts = {".swift", ".py", ".json", ".yml", ".yaml", ".sh", ".plist", ".js", ".html", ".css", ".txt"}
+    for base in secret_roots:
+        if not base.exists():
+            continue
+        for full_path in sorted(base.rglob("*")):
+            if not full_path.is_file() or full_path.suffix.lower() not in text_exts:
+                continue
+            rel = full_path.relative_to(ROOT)
+            if rel == Path("tools/lint.py") or rel.is_relative_to("tools/tests"):
+                continue
+            try:
+                content = full_path.read_text(encoding="utf-8")
+            except (OSError, UnicodeDecodeError):
+                continue
+            for match in SECRET_PATTERNS.finditer(content):
+                lineno = content.count("\n", 0, match.start()) + 1
+                errors.append((rel, lineno, "possible committed secret/token detected; remove immediately and store secrets in Vault"))
+
+    # 2. Built-in pet pack contract: valid JSON, schema == 1, author == "lllhr94", referenced PNG files exist.
+    pets_root = ROOT / "App/Pets"
+    if pets_root.is_dir():
+        for pack_path in sorted(pets_root.glob("*/pack.json")):
+            rel = pack_path.relative_to(ROOT)
+            try:
+                data = json.loads(pack_path.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError) as error:
+                errors.append((rel, 1, f"invalid pet pack JSON: {error}"))
+                continue
+            if not isinstance(data, dict):
+                errors.append((rel, 1, "pet pack JSON must be an object"))
+                continue
+            if data.get("schema") != 1:
+                errors.append((rel, 1, f"pet pack schema must be 1, got {data.get('schema')!r}"))
+            if data.get("author") != "lllhr94":
+                errors.append((rel, 1, f"built-in pet pack author must be 'lllhr94', got {data.get('author')!r}"))
+            anims = data.get("animations")
+            if isinstance(anims, dict):
+                for anim_name, anim in anims.items():
+                    if not isinstance(anim, dict):
+                        continue
+                    sheet = anim.get("sheet")
+                    if isinstance(sheet, str) and sheet and not (pack_path.parent / sheet).is_file():
+                        errors.append((rel, 1, f"pet animation {anim_name!r} references missing sheet {sheet!r}"))
+                    frames = anim.get("frames")
+                    if isinstance(frames, list):
+                        for frame in frames:
+                            if isinstance(frame, dict):
+                                fname = frame.get("file")
+                                if isinstance(fname, str) and fname and not (pack_path.parent / fname).is_file():
+                                    errors.append((rel, 1, f"pet animation {anim_name!r} references missing frame {fname!r}"))
+
+    # 3. Font OFL license & reserved-name guard under App/Fonts/.
+    fonts_root = ROOT / "App/Fonts"
+    if fonts_root.is_dir():
+        for font_path in sorted(fonts_root.iterdir()):
+            if not font_path.is_file() or font_path.suffix.lower() not in {".ttf", ".otf"}:
+                continue
+            rel = font_path.relative_to(ROOT)
+            if RESERVED_FONT_NAMES.search(font_path.name):
+                errors.append((rel, 1, "subset/modified font must not use reserved font name (LXGW / 霞鹜)"))
+            family = font_path.stem.split("-", 1)[0]
+            license_file = fonts_root / f"OFL-{family}.txt"
+            if not license_file.is_file():
+                errors.append((rel, 1, f"missing matching OFL license file App/Fonts/OFL-{family}.txt"))
+
+    # 4. App/project.yml version parity across Clio, ClioWidget, and ClioShare.
+    project_yml = ROOT / "App/project.yml"
+    if project_yml.is_file():
+        lines = project_yml.read_text(encoding="utf-8").splitlines()
+        target_versions = {}
+        current_target = None
+        for lineno, line in enumerate(lines, 1):
+            t_match = re.match(r'^  (Clio|ClioWidget|ClioShare):\s*$', line)
+            if t_match:
+                current_target = t_match.group(1)
+                target_versions.setdefault(current_target, {})
+                continue
+            if re.match(r'^  [A-Za-z]', line) or re.match(r'^[A-Za-z]', line):
+                current_target = None
+                continue
+            if current_target:
+                v_match = re.match(r'^\s*(CFBundleShortVersionString|CFBundleVersion):\s*"?([^"\s]+)"?', line)
+                if v_match:
+                    target_versions[current_target][v_match.group(1)] = (v_match.group(2), lineno)
+        for field in ("CFBundleShortVersionString", "CFBundleVersion"):
+            found = {t: info[field] for t, info in target_versions.items() if field in info}
+            unique_vals = {val for val, _ in found.values()}
+            if len(unique_vals) > 1:
+                summary = ", ".join(f"{t}={val}" for t, (val, _) in sorted(found.items()))
+                first_line = min(ln for _, ln in found.values())
+                errors.append((Path("App/project.yml"), first_line, f"{field} mismatch across targets ({summary})"))
+
+    # 5. CLAUDE.md pointer integrity.
+    claude_md = ROOT / "CLAUDE.md"
+    agents_md = ROOT / "AGENTS.md"
+    if agents_md.is_file():
+        if not claude_md.exists():
+            errors.append((Path("CLAUDE.md"), 1, "CLAUDE.md is missing; keep it pointing to AGENTS.md"))
+        elif claude_md.is_symlink():
+            if claude_md.resolve() != agents_md.resolve():
+                errors.append((Path("CLAUDE.md"), 1, "CLAUDE.md symlink does not point to AGENTS.md"))
+        else:
+            pointer = claude_md.read_text(encoding="utf-8").strip()
+            if pointer != "AGENTS.md":
+                errors.append((Path("CLAUDE.md"), 1, f"CLAUDE.md must point to AGENTS.md, got {pointer!r}"))
+
+    return errors
+
+
 def main():
     perf_errors = perf_checks()
     ui_errors, ui_warnings = ui_craft_checks()
-    errors = [*dictionaries(), *used_dictionary_keys(), *swift_sources(), *perf_errors, *ui_errors]
+    integrity_errors = repo_integrity_checks()
+    errors = [*dictionaries(), *used_dictionary_keys(), *swift_sources(), *perf_errors, *ui_errors, *integrity_errors]
     warnings = [*literary_warnings(), *ui_warnings]
     for path, line, message in warnings:
         print(f"warning: {path}:{line}: {message}", file=sys.stderr)
     for path, line, message in errors:
         print(f"{path}:{line}: {message}", file=sys.stderr)
     if not errors:
-        print(f"Clio lint passed ({len(warnings)} warnings, 0 perf/ui errors).")
+        print(f"Clio lint passed ({len(warnings)} warnings, 0 perf/ui/integrity errors).")
     return int(bool(errors))
 
 
