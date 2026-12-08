@@ -23,7 +23,7 @@
 | `App/Sources/Pet/` | 宠物：状态、动作、气泡、宠物包导入 |
 | `App/Den/` | 斗室（iSH）相关 |
 | `tools/` | 辅助脚本，例如把动图做成宠物包 |
-| `docs/` | 现状与交接（`STATUS.md`）、设计需求（`DESIGN-BRIEF.md`） |
+| `docs/releases/` | 用户发版说明 |
 
 ## 构建与安装
 
@@ -44,7 +44,7 @@ gh api -X POST repos/lllhr94/Clio/actions/workflows/build.yml/dispatches \
 
 ## 参与协作
 
-不论人还是 AI（Claude、Codex、Gemini），动手前先读 [`AGENTS.md`](AGENTS.md)（规则和约定），再读 [`docs/STATUS.md`](docs/STATUS.md)（做到哪了、接下来做什么）。设计类工作看 [`docs/DESIGN-BRIEF.md`](docs/DESIGN-BRIEF.md)。
+不论人还是 AI，动手前先读 [`AGENTS.md`](AGENTS.md)，改动后运行 `python3 tools/lint.py` 及相关单测。
 
 ## 许可
 
