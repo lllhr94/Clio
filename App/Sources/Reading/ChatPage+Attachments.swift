@@ -766,8 +766,14 @@ extension ChatPage {
         let diagSource: FileImportDiag.Source = request.origin == .casual ? .casual : .formal
         FileImportDiag.logCallbackFailed(opID: request.opID, source: diagSource, error: error)
         Haptics.lock()
+        let message: String
+        if case .noFilesReturned? = error as? ChatDocumentPickerCoordinator.PickerError {
+            message = error.localizedDescription
+        } else {
+            message = L.t("chat.filePickerUnavailable")
+        }
         ToastCenter.shared.show(
-            L.t("chat.filePickerUnavailable"),
+            message,
             symbol: "exclamationmark.triangle",
             tint: Ink.stop,
             duration: 3.6
