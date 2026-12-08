@@ -186,6 +186,11 @@ SECRET_PATTERNS = re.compile(
     r'(?:sk-[A-Za-z0-9]{20,}|ghp_[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16}|-----BEGIN [A-Z ]*PRIVATE KEY-----)'
 )
 RESERVED_FONT_NAMES = re.compile(r'LXGW|霞鹜', re.IGNORECASE)
+BARE_INK_FONT_FN = re.compile(r'\.\s*font\s*\(\s*Ink\s*\.\s*(?:body|mark|serif|mono|uiMono)(?:\s*\)|\s*\.)')
+INVALID_L_F_CALL = re.compile(r'\bL\s*\.\s*f\s*\(')
+L_T_EXTRA_ARGS = re.compile(r'\bL\s*\.\s*t\s*\(\s*"[^"\\\n]+"\s*,')
+INVALID_INK_CAPTION = re.compile(r'\bInk\s*\.\s*caption\b')
+MD_LOCAL_LINK = re.compile(r'\[[^\]]+\]\(([^)#\s]+\.md)\)')
 
 
 def _scan_swift_string(text, pos, n, out, hashes):
@@ -475,6 +480,37 @@ def ui_craft_checks():
                         lineno,
                         "Ink.seal / Ink.sealFill are reserved for ClioSeal (or // lint:ui-ok)",
                     ))
+
+        # 10. Catch recurring Swift API misuses observed in ablation (bare Ink font fn, L.f(, L.t with args, Ink.caption).
+        for match in BARE_INK_FONT_FN.finditer(stripped):
+            lineno = stripped.count("\n", 0, match.start()) + 1
+            ui_errors.append((
+                path,
+                lineno,
+                "Ink.body/mark/serif/mono/uiMono is a function; pass a size (e.g. Ink.body(Ink.Size.body))",
+            ))
+        for match in INVALID_L_F_CALL.finditer(stripped):
+            lineno = stripped.count("\n", 0, match.start()) + 1
+            ui_errors.append((
+                path,
+                lineno,
+                "use L.format(...) instead of non-existent L.f(...)",
+            ))
+        for match in INVALID_INK_CAPTION.finditer(stripped):
+            lineno = stripped.count("\n", 0, match.start()) + 1
+            ui_errors.append((
+                path,
+                lineno,
+                "Ink.caption does not exist; use Ink.footnote or Ink.body(Ink.Size.small)",
+            ))
+        cleaned_l = _strip_comments_keeping_code_and_l_calls(text)
+        for match in L_T_EXTRA_ARGS.finditer(cleaned_l):
+            lineno = cleaned_l.count("\n", 0, match.start()) + 1
+            ui_errors.append((
+                path,
+                lineno,
+                "L.t(...) takes a single key; use L.format(key, args...) for formatted strings",
+            ))
 
     return ui_errors, ui_warnings
 
@@ -878,6 +914,20 @@ def repo_integrity_checks():
             pointer = claude_md.read_text(encoding="utf-8").strip()
             if pointer != "AGENTS.md":
                 errors.append((Path("CLAUDE.md"), 1, f"CLAUDE.md must point to AGENTS.md, got {pointer!r}"))
+
+    # 6. Local Markdown link integrity in root AGENTS.md and README.md.
+    for doc_name in ("AGENTS.md", "README.md"):
+        doc_path = ROOT / doc_name
+        if not doc_path.is_file():
+            continue
+        doc_text = doc_path.read_text(encoding="utf-8")
+        for match in MD_LOCAL_LINK.finditer(doc_text):
+            target = match.group(1)
+            if target.startswith(("http://", "https://")):
+                continue
+            if not (doc_path.parent / target).exists():
+                lineno = doc_text.count("\n", 0, match.start()) + 1
+                errors.append((Path(doc_name), lineno, f"broken local markdown link {target!r}"))
 
     return errors
 

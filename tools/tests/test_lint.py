@@ -153,6 +153,35 @@ targets:
         self.assertTrue(any("CFBundleVersion mismatch" in m for m in msgs))
         self.assertTrue(any("CLAUDE.md must point to AGENTS.md" in m for m in msgs))
 
+    def test_ablation_failure_mode_guards_and_doc_links(self):
+        self._write(
+            "App/Sources/ApiMisuse.swift",
+            """
+            import SwiftUI
+            struct ApiMisuse: View {
+                var body: some View {
+                    Text(L.f("a.b", 1))
+                        .font(Ink.body)
+                    Text(L.t("a.b", 2))
+                        .font(Ink.caption)
+                    Text(L.format("a.b", 3))
+                        .font(Ink.body(Ink.Size.body))
+                }
+            }
+            """,
+        )
+        self._write("AGENTS.md", "See [missing](docs/DOES-NOT-EXIST.md).\n")
+        self._write("CLAUDE.md", "AGENTS.md\n")
+        ui_errors, _ = lint.ui_craft_checks()
+        ui_msgs = [m for _, _, m in ui_errors]
+        self.assertEqual(len(ui_errors), 4)
+        self.assertTrue(any("Ink.body/mark/serif/mono/uiMono" in m for m in ui_msgs))
+        self.assertTrue(any("L.format" in m and "L.f" in m for m in ui_msgs))
+        self.assertTrue(any("single key" in m for m in ui_msgs))
+        self.assertTrue(any("Ink.caption" in m for m in ui_msgs))
+        repo_errors = lint.repo_integrity_checks()
+        self.assertTrue(any("broken local markdown link" in m for _, _, m in repo_errors))
+
     def test_real_repository_passes_cleanly(self):
         lint.ROOT = ROOT
         self.assertEqual(lint.main(), 0)
